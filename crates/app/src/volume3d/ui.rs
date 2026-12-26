@@ -9,6 +9,7 @@ use super::editor::{self, editor};
 use super::eye::SIDES;
 use super::fly_ui;
 use super::gpu::Detail;
+use super::measure;
 use super::planes;
 use super::scene::{Mode, Panel, Scene, Tool};
 use super::stereo::How;
@@ -88,6 +89,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                         .show(ui, |ui| match panel {
                             Panel::Editor => edit_curve(ui, scene),
                             Panel::Fly => fly_ui::panel(ui, scene, f),
+                            Panel::Measure => measure::panel(ui, scene, f),
                             _ => surface(ui, scene),
                         });
                 });
@@ -190,6 +192,14 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
             scene.tool = tool;
         }
     }
+    for (key, tool) in [(Key::L, Tool::Length), (Key::X, Tool::Point)] {
+        if pressed(key) % 2 == 1 {
+            match scene.tool == tool {
+                true => scene.tool = Tool::Turn,
+                false => scene.measure_with(tool),
+            }
+        }
+    }
     if scene.mode != Mode::Volume && pressed(Key::I) % 2 == 1 {
         scene.look.invert = !scene.look.invert;
     }
@@ -200,10 +210,20 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
         scene.reset();
     }
     let with = |key| of_3d(Modifiers::COMMAND, key);
-    if with(Key::Z) > 0 && scene.cuts.state.undo > 0 {
+    let (undo, redo) = (with(Key::Z) > 0, with(Key::Y) > 0);
+    // What the panel at the side shows is what is undone.
+    if scene.panel == Some(Panel::Measure) {
+        if undo || redo {
+            scene.undo_measure(undo);
+        }
+        if pressed(Key::Delete) + pressed(Key::Backspace) > 0
+            && let Some(m) = scene.chosen_measure()
+        {
+            scene.remove_measures(|other| other.uid == m.uid);
+        }
+    } else if undo && scene.cuts.state.undo > 0 {
         scene.cut(Action::Undo);
-    }
-    if with(Key::Y) > 0 && scene.cuts.state.redo > 0 {
+    } else if redo && scene.cuts.state.redo > 0 {
         scene.cut(Action::Redo);
     }
     if scene.outline.is_some() {
@@ -214,6 +234,9 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
             scene.outline = None;
         }
     }
+    if scene.tool.measures() && pressed(Key::Escape) > 0 {
+        scene.stop_measuring();
+    }
     if f.full_screen && pressed(Key::Escape) > 0 {
         f.wishes.push(Wish::LeaveFullScreen);
     }
@@ -221,7 +244,7 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
 
 // Side
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
@@ -318,7 +341,7 @@ fn surface(ui: &mut Ui, scene: &mut Scene) {
     }
 }
 
-fn small(ui: &mut Ui, text: &str) {
+pub fn small(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
 

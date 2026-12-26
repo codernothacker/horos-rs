@@ -516,9 +516,6 @@ pub fn view(
     if with_lines && input.mouse_position && scene.grab.is_none() {
         pointer(&painter, scene, out, place);
     }
-    if has_picture || input.gfx.is_none() {
-        scene.paint_measures(&painter, out, place);
-    }
     if input.framed && scene.active == out.view {
         let line = Stroke::new(FRAME, colour(out.view));
         painter.rect_stroke(rect, 0.0, line, StrokeKind::Inside);
@@ -553,6 +550,11 @@ pub fn view(
         scales(&painter, out, place, &mut taken);
     }
     banner(&painter, rect, &marks, &mut taken);
+    if has_picture || input.gfx.is_none() {
+        // Names that somebody has typed can be those of persons.
+        let names = input.patient.is_some();
+        scene.paint_measures(&painter, out, place, names, &mut taken);
+    }
     if with_lines {
         painter.set(behind, lines(out, place, &texts));
     }

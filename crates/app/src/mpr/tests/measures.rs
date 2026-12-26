@@ -249,3 +249,22 @@ fn a_length_of_one_phase_is_marked_in_the_others() {
     until(&mut p, "the phase", settled);
     assert_eq!(lies(&mut p), Some(Lies::On));
 }
+
+/// In a low view with its texts below, the only room for a label can be above.
+#[test]
+fn a_label_finds_the_room_above_what_is_written() {
+    use super::super::measure::free;
+    use eframe::egui::{Rect, vec2};
+    let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0));
+    let text = Rect::from_min_size(pos2(20.0, 120.0), vec2(80.0, 30.0));
+    assert_eq!(free(text, view, &[]), text);
+    let low = Rect::from_min_max(pos2(0.0, 135.0), pos2(300.0, 200.0));
+    let there = free(text, view, &[low]);
+    assert!(
+        view.contains_rect(there) && !there.intersects(low),
+        "{there}"
+    );
+    let top = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 70.0));
+    let there = free(text, view, &[top, text]);
+    assert!(there.top() >= text.bottom() && view.contains_rect(there));
+}

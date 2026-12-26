@@ -6,6 +6,7 @@
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
 //! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
 //! - `fusion.rs`: another series on top,
+//! - `measure.rs`: lengths and named points, which MPR has too,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
 //! - `bar.rs`, `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`, `planes.rs`, `fly_ui.rs`:
@@ -34,6 +35,9 @@ mod fusion;
 mod fusion_tests;
 mod gpu;
 mod icons;
+mod measure;
+#[cfg(test)]
+mod measure_tests;
 mod planes;
 pub mod save;
 mod scene;
@@ -163,8 +167,11 @@ impl Volume3d {
         });
     }
 
-    /// Learns which volumes MPR has. Before the logic of each frame.
-    pub fn know(&mut self, mpr: &Mpr) {
+    /// Learns which volumes MPR has, and which measurements. Before the logic of each frame.
+    pub fn know(&mut self, mpr: &mut Mpr) {
+        for window in self.windows.values_mut() {
+            window.share_measures(mpr);
+        }
         self.known.clear();
         self.used = 0;
         if self.windows.is_empty() {
@@ -296,6 +303,7 @@ impl Feature for Volume3d {
             }
             for window in windows.values_mut() {
                 window.logic(env);
+                window.write_measures(env.services);
                 window.was_drawn = std::mem::take(&mut window.drawn);
             }
         });
@@ -354,6 +362,7 @@ impl Feature for Volume3d {
             wishes: Vec::new(),
         };
         ui::window(ui, window, &mut frame);
+        window.write_measures(cx.services);
         let this = FeatureTab(Kind::Volume3d, tab);
         for wish in frame.wishes {
             let request = match wish {

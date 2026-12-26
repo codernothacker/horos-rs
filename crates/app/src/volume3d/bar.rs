@@ -50,6 +50,7 @@ enum What {
     Reset,
     Cuts,
     Surface,
+    Measure,
     Text,
     Fit,
     /// Of the endoscope.
@@ -135,6 +136,8 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         if !inside {
             entries.push(item(W::Perspective, "Perspective", Usual, 10, false));
         }
+        let measure = is(Panel::Measure);
+        entries.push(item(W::Measure, "Measure", Usual, 13, measure));
         entries.push(item(W::Fusion, "Fusion", Usual, 12, scene.over.is_some()));
         let stereo = scene.stereo.is_on();
         entries.push(item(W::Stereo, "Stereo", Usual, 3, stereo));
@@ -295,6 +298,16 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         What::Surface => {
             let hint = "Surface: triangles for other programs, as STL or OBJ";
             panel(ui, scene, "Surface", Panel::Surface, hint);
+        }
+        What::Measure => {
+            let on = scene.panel == Some(Panel::Measure);
+            let hint = "Measure: lengths and named points in the volume, saved with the study (L)";
+            if toolbar::button(ui, "Measure", Panel::Measure, on, hint).clicked() {
+                match on {
+                    true => (scene.panel, scene.tool) = (None, Tool::Turn),
+                    false => scene.measure_with(Tool::Length),
+                }
+            }
         }
         What::Text => {
             let on = f.settings.text;

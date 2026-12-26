@@ -790,3 +790,32 @@ fn gaps_between_slices_are_always_told() {
     let partly = |i| (i > 0).then_some(4.0);
     assert_eq!(warnings(partly, 5.0), [gaps(5.0, 4.0), unknown]);
 }
+
+/// The place of a pixel in the file says which image it is on, whatever the order of the files.
+#[test]
+fn a_point_is_on_the_image_whose_file_has_it() {
+    for (name, size, planes) in stacks() {
+        let built = Phantom::new(size, planes.clone(), ramp).build().unwrap();
+        for (i, plane) in planes.iter().enumerate() {
+            let at = pixel(plane, 7.25, 3.0);
+            let found = built.image_at(at).expect(name);
+            assert_eq!(found.frame, Some(i), "{name}");
+            let [c, r] = found.pixel;
+            assert!((c - 7.25).abs() < 1e-6 && (r - 3.0).abs() < 1e-6, "{name}");
+        }
+        assert_eq!(built.image_at([500.0, 0.0, 0.0]), None);
+    }
+    let heights = [20.0, 0.0, 5.0, 10.0, 25.0];
+    let built = Phantom::new([12, 9], axial(&heights), ramp).build();
+    let built = built.unwrap();
+    let frame = |z| built.image_at([1.0, 1.0, z]).unwrap().frame;
+    for (z, wanted) in [
+        (1.0, Some(1)),
+        (11.0, Some(3)),
+        (15.0, None),
+        (20.0, Some(0)),
+        (26.0, Some(4)),
+    ] {
+        assert_eq!(frame(z), wanted, "{z}");
+    }
+}

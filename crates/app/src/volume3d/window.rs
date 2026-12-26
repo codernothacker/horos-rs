@@ -7,7 +7,9 @@ use super::scene::{Mode, SavedScene, Scene};
 use crate::browser::date;
 use crate::feature::{Command, Kind, Request};
 use crate::mpr::Loaded;
-use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load};
+use crate::mpr::Mpr;
+use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load, phases_with};
+use crate::mpr::measure::Store;
 use crate::roi::AsOf;
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use viewer_engine::person_name;
-use viewer_library::{SeriesId, SeriesRow};
+use viewer_library::{SeriesId, SeriesRow, StudyId};
 use viewer_mpr::{BuildError, BuildOptions, Frames, Job, Selection, SeriesVolume, Split, TimePlan};
 use viewer_render::GpuVolume;
 
@@ -103,6 +105,10 @@ pub struct Window {
     pub first: First,
     /// When the volume shows only a part of the series.
     note: Option<String>,
+    /// Which one of a series in time that is, from 0.
+    phase: Option<u32>,
+    /// The measurements of the study, and whether they are those of all windows already.
+    measures: Option<(StudyId, Arc<Store>, bool)>,
     pub(super) requests: u64,
     /// When its volume was asked for.
     as_of: AsOf,
@@ -187,6 +193,8 @@ impl Window {
             saved: None,
             first: First::Mode(Mode::default()),
             note: None,
+            phase: None,
+            measures: None,
             requests: 0,
             as_of: AsOf::now(env.services.library.root()),
             cuts_file: cuts_file(env.services.library.root(), tab),
@@ -231,7 +239,7 @@ impl Window {
         self.requests += 1;
         self.stage = Stage::Finding;
         self.as_of = AsOf::now(env.services.library.root());
-        self.note = None;
+        (self.note, self.phase, self.measures) = (None, None, None);
         find(
             env.services,
             self.series,
@@ -304,9 +312,18 @@ impl Window {
             }
         };
         self.study = found.study.take();
+        if let (Some(study), Some(store)) = (&self.study, found.measures.take()) {
+            self.measures = Some((study.row.id, store, false));
+        }
         // The library shows each phase as a series, and this one was chosen.
         if !found.phases.is_empty() {
             found.phases.clear();
+            let phases = self
+                .study
+                .as_ref()
+                .map(|s| phases_with(&s.series, self.series));
+            let at = phases.and_then(|p| p.iter().position(|id| *id == self.series));
+            self.phase = at.map(|at| at as u32);
             let row = self.study.as_ref().and_then(|s| s.series(self.series));
             let label = row.map(|r| r.split_label.clone()).unwrap_or_default();
             self.note = Some(only(&label));
@@ -319,6 +336,31 @@ impl Window {
         }
         let work = load(env.services, &mut found, env.options(), env.wake());
         self.stage = Stage::Loading(work);
+    }
+
+    /// All windows of a study have the same measurements, also those of MPR.
+    pub fn share_measures(&mut self, mpr: &mut Mpr) {
+        if let Some((study, store, shared @ false)) = &mut self.measures {
+            *store = mpr.shared(*study, store);
+            *shared = true;
+            let kept = Some((*study, Arc::clone(store)));
+            if let Stage::Ready(scene) = &mut self.stage {
+                scene.measures.store = kept;
+            }
+        }
+    }
+
+    /// Before the window can be closed, so that nothing gets lost.
+    pub fn write_measures(&mut self, services: Services) {
+        let Stage::Ready(scene) = &mut self.stage else {
+            return;
+        };
+        let changes = std::mem::take(&mut scene.measures.changes);
+        if let Some((study, store)) = &scene.measures.store {
+            for change in changes {
+                store.write(*study, change, services);
+            }
+        }
     }
 
     /// Opens a part of a series that has several.
@@ -354,6 +396,7 @@ impl Window {
                 )
             }
         };
+        self.phase = matches!(parts, Parts::Time(_)).then_some(part as u32);
         self.note = Some(note);
         self.part = Some(part);
         self.stage = Stage::Loading(job);
@@ -403,6 +446,9 @@ impl Window {
         scene.short = row.map(short_name).unwrap_or_else(|| "Series".into());
         scene.note = self.note.clone();
         scene.ids = self.study.as_ref().map(|s| (s.row.id, self.series));
+        scene.measures.phase = self.phase;
+        let shared = self.measures.as_ref().filter(|m| m.2);
+        scene.measures.store = shared.map(|m| (m.0, Arc::clone(&m.1)));
         scene.wake = Arc::clone(&self.wake);
         scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
         match self.first {

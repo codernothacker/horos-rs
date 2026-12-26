@@ -36,8 +36,8 @@ pub struct Input<'a> {
 
 /// Pixels of the picture and points of the window.
 #[derive(Clone, Copy)]
-struct Place {
-    rect: Rect,
+pub(super) struct Place {
+    pub rect: Rect,
     scale: f32,
 }
 
@@ -62,7 +62,7 @@ impl Place {
     }
 
     /// Pixel centres are whole numbers.
-    fn point(&self, pixel: [f64; 2]) -> Pos2 {
+    pub fn point(&self, pixel: [f64; 2]) -> Pos2 {
         self.rect.min + vec2(pixel[0] as f32 + 0.5, pixel[1] as f32 + 0.5) / self.scale
     }
 
@@ -78,7 +78,7 @@ pub fn shown_in(scene: &Scene, rect: Rect, scale: f32) -> Rect {
 }
 
 /// Text that stays readable on any image.
-fn image_text(
+pub(super) fn image_text(
     painter: &Painter,
     at: Pos2,
     align: Align2,
@@ -174,7 +174,7 @@ pub fn mouse(
             Grab::Window
         } else {
             match scene.tool {
-                Tool::Turn | Tool::Connected => Grab::Turn,
+                Tool::Turn | Tool::Connected | Tool::Length | Tool::Point => Grab::Turn,
                 // An outline belongs to one view, and here are two.
                 Tool::Scissor if scene.stereo.is_on() => Grab::Turn,
                 Tool::Window => Grab::Window,
@@ -392,6 +392,16 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     letters(&painter, scene, rect, &mut taken);
     scale(&painter, scene, place, rect, &mut taken);
     banner(&painter, rect, &marks, &mut taken);
+    if has_picture || input.gfx.is_none() {
+        let pointer = response.hover_pos();
+        scene.paint_measures(
+            &painter,
+            place,
+            input.patient.is_some(),
+            pointer,
+            &mut taken,
+        );
+    }
     if let Some(part) = picture.progress() {
         // The picture gets better: a thin line that is in nobody's way.
         let end = rect.left() + rect.width() * part;
@@ -463,6 +473,7 @@ pub fn saved(
     letters(painter, scene, rect, &mut taken);
     scale(painter, scene, place, rect, &mut taken);
     banner(painter, rect, marks, &mut taken);
+    scene.paint_measures(painter, place, patient.is_some(), None, &mut taken);
 }
 
 fn crop_box(painter: &Painter, scene: &Scene, place: Place) {
@@ -597,7 +608,10 @@ fn corners(
     write(&left, Align2::LEFT_TOP);
     let mut lines = Vec::new();
     if scene.seen_mode() == Mode::Volume {
-        lines.push("Rendering: not for measurements".to_owned());
+        lines.push(match scene.shows_measures() {
+            true => "Rendering: ends of lengths depend on what it shows".to_owned(),
+            false => "Rendering: not for measurements".to_owned(),
+        });
     }
     lines.extend(marked);
     write(&lines, Align2::LEFT_BOTTOM);

@@ -379,6 +379,8 @@ fn a_measurement_stays_with_the_images_it_was_made_in() {
         points: vec![[1.0, 2.0, 3.0]],
         slab: 0.0,
         phase: None,
+        name: String::new(),
+        sight: None,
     };
     let all = [
         measure("m1", "9.1"),

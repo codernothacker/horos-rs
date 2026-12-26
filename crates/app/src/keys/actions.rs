@@ -472,6 +472,8 @@ const VOLUME: &[Line] = &[
     ("3d.zoom", "Mouse: zoom", &[(NONE, Key::Z)]),
     ("3d.scissor", "Mouse: scissor", &[(NONE, Key::S)]),
     ("3d.bone", "Mouse: bone removal", &[(NONE, Key::B)]),
+    ("3d.length", "Length", &[(NONE, Key::L)]),
+    ("3d.point", "Point", &[(NONE, Key::X)]),
     ("3d.side.1", "Look from the front", &[(NONE, Key::Num1)]),
     ("3d.side.2", "Look from the back", &[(NONE, Key::Num2)]),
     ("3d.side.3", "Look from the left", &[(NONE, Key::Num3)]),
@@ -481,8 +483,16 @@ const VOLUME: &[Line] = &[
     ("3d.invert", "Invert", &[(NONE, Key::I)]),
     ("3d.fit", "Fit", &[(NONE, Key::F)]),
     ("3d.reset", "Reset", &[(NONE, Key::R)]),
-    ("3d.undo", "Undo the last cut", &[(COMMAND, Key::Z)]),
-    ("3d.redo", "Redo the cut", &[(COMMAND, Key::Y)]),
+    (
+        "3d.undo",
+        "Undo the last cut, or measurement",
+        &[(COMMAND, Key::Z)],
+    ),
+    (
+        "3d.redo",
+        "Redo the cut, or measurement",
+        &[(COMMAND, Key::Y)],
+    ),
 ];
 
 /// They depend on what is going on, or are the same in all programs.

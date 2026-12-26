@@ -4,7 +4,7 @@
 use super::draw::{Drag, mode_name};
 use super::icons::Icon;
 use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets, unit_of};
-use super::measure::Kind;
+use super::measure::{Kind, unsure};
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
@@ -440,7 +440,7 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
                             gone = Some(m.uid.clone());
                         }
                     });
-                    let color = if m.slab > 0.0 {
+                    let color = if m.slab > 0.0 || unsure(m).is_some() {
                         theme::WARN
                     } else {
                         theme::DIM

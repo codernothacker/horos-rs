@@ -53,6 +53,16 @@ impl Symbol for Tool {
                     painter.circle_stroke(at(x, 4.8), 2.4, stroke);
                 }
             }
+            Self::Length => {
+                painter.line_segment([at(-6.0, 5.0), at(6.0, -5.0)], stroke);
+                for (x, y) in [(-6.0, 5.0), (6.0, -5.0)] {
+                    painter.circle_filled(at(x, y), 2.2, color);
+                }
+            }
+            Self::Point => {
+                painter.circle_stroke(center, 5.5, stroke);
+                painter.circle_filled(center, 2.0, color);
+            }
             // A bone with a cross.
             Self::Connected => {
                 painter.line_segment([at(-3.0, 4.0), at(3.0, -2.0)], Stroke::new(3.4, color));
@@ -101,6 +111,7 @@ impl Symbol for Panel {
                 line(&[left, at(-0.6, -0.4), right]);
                 line(&[top, at(-0.6, -0.4), low]);
             }
+            Self::Measure => crate::mpr::icons::Icon::Measure.draw(painter, center, color),
             Self::Presets => {
                 for (x, y) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
                     let part = Rect::from_min_size(at(x, y), vec2(6.0, 6.0));

@@ -25,11 +25,11 @@ use viewer_render::{ViewFrom, headless, memory, wgpu};
 use viewer_surface::Format;
 use viewer_types::Vec3;
 
-fn program(folder: &Path) -> Program {
+pub fn program(folder: &Path) -> Program {
     testing::with_data(folder, data::STUDIES, data::make)
 }
 
-fn series(p: &mut Program, study: u32, description: &str) -> SeriesId {
+pub fn series(p: &mut Program, study: u32, description: &str) -> SeriesId {
     let found = app(p).with_features(|_, cx| {
         let library = cx.services.library;
         let uid = format!("2.25.301794261948172.{study}");
@@ -53,7 +53,7 @@ fn start(p: &mut Program, study: u32, description: &str) -> u32 {
     app(p).features.volume3d.last
 }
 
-fn open(p: &mut Program, study: u32, description: &str) -> u32 {
+pub fn open(p: &mut Program, study: u32, description: &str) -> u32 {
     let tab = start(p, study, description);
     until(p, "the 3D window", settled);
     p.step();
@@ -84,7 +84,7 @@ pub fn at(scene: &Scene, pixel: [f64; 2]) -> Pos2 {
     )
 }
 
-fn pixel_of(scene: &Scene, point: Vec3) -> [f64; 2] {
+pub fn pixel_of(scene: &Scene, point: Vec3) -> [f64; 2] {
     let camera = scene.seen();
     camera.pixel_of(scene.size(), point).unwrap().unwrap()
 }

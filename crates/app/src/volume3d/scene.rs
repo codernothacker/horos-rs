@@ -9,6 +9,7 @@ use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
 use super::fly::{Fly, SavedFly};
 use super::fusion::{Over, SavedOver};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
+use super::measure::{Aim, Measuring};
 use super::planes::Planes;
 use super::save::Saving;
 use super::stereo::{How as StereoHow, Right, Stereo};
@@ -88,6 +89,10 @@ pub enum Tool {
     Scissor,
     /// A click hides what is connected, such as bone.
     Connected,
+    /// A click finds an end.
+    Length,
+    /// A click finds a place, which gets a name.
+    Point,
 }
 
 /// What is open at the side.
@@ -96,6 +101,7 @@ pub enum Panel {
     Editor,
     Surface,
     Fly,
+    Measure,
     // Only icons.
     Crop,
     Presets,
@@ -158,6 +164,14 @@ struct Bone {
     how: Cutting,
 }
 
+/// What a click was for.
+#[derive(Clone, Copy)]
+enum Why {
+    Mark,
+    Bone(Bone),
+    Measure(Aim),
+}
+
 /// How the cuts are made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cutting {
@@ -211,7 +225,8 @@ pub struct Scene {
     pub marked: Option<Marked>,
     /// The picture that the button of the mouse went down on.
     pressed: Option<Wanted>,
-    picking: Option<(Picking, Option<Bone>)>,
+    picking: Option<(Picking, Why)>,
+    pub measures: Measuring,
     pub cuts: Cuts,
     pub cutting: Cutting,
     pub outline: Option<Outline>,
@@ -276,6 +291,7 @@ impl Scene {
             marked: None,
             pressed: None,
             picking: None,
+            measures: Measuring::default(),
             cuts: Cuts::default(),
             cutting: Cutting {
                 not_behind: false,
@@ -542,23 +558,40 @@ impl Scene {
             self.marked = Some(Marked::Nothing(text.into()));
             return;
         }
-        let ray = shown.wanted.camera.ray(shown.wanted.size, pixel);
-        let ray = ray.ok().filter(|_| connected);
-        let bone = ray.map(|r| Bone {
-            ray: r.direction,
-            crop: shown.wanted.crop,
-            how: self.cutting,
-        });
-        let picking = Picking::start(gfx, shown.wanted.clone(), pixel);
-        self.picking = Some((picking, bone));
+        let mut wanted = shown.wanted.clone();
+        let ray = wanted.camera.ray(wanted.size, pixel);
+        let why = match ray {
+            Ok(ray) if connected => Why::Bone(Bone {
+                ray: ray.direction,
+                crop: wanted.crop,
+                how: self.cutting,
+            }),
+            _ if self.tool.measures() => match self.aim(&wanted, pixel) {
+                Ok(aim) => {
+                    // The images that say where it is are those of the volume.
+                    wanted.top = None;
+                    Why::Measure(aim)
+                }
+                Err(text) => {
+                    self.marked = Some(Marked::Nothing(text));
+                    return;
+                }
+            },
+            _ => Why::Mark,
+        };
+        self.picking = Some((Picking::start(gfx, wanted, pixel), why));
     }
 
     /// The position in the patient, once, when a click has found one.
     pub fn picked(&mut self) -> Option<Vec3> {
-        let (picking, bone) = self.picking.as_ref()?;
-        let (result, bone) = (picking.result()?.clone(), *bone);
+        let (picking, why) = self.picking.as_ref()?;
+        let (result, why) = (picking.result()?.clone(), *why);
         self.picking = None;
-        if let (Ok(Some(pick)), Some(Bone { ray, crop, how })) = (&result, bone) {
+        if let (Ok(Some(pick)), Why::Measure(aim)) = (&result, why) {
+            self.found_end(aim, pick.position);
+            return Some(pick.position);
+        }
+        if let (Ok(Some(pick)), Why::Bone(Bone { ray, crop, how })) = (&result, why) {
             self.cut(Action::Connected(Connected {
                 at: pick.position,
                 ray,
@@ -698,6 +731,7 @@ impl Scene {
             let there = self.offered.take().filter(|_| self.detail == Detail::Full);
             self.on_gpu = Some(OnGpu::start(gfx, &self.volume, self.detail, there));
         }
+        self.learn_measures();
         self.surface.logic();
         self.saving.logic();
         self.came_inside();
@@ -875,7 +909,7 @@ impl Scene {
     }
 
     /// The picture hides what is hidden now.
-    fn cuts_are_shown(&self) -> bool {
+    pub(super) fn cuts_are_shown(&self) -> bool {
         let number = self.on_gpu.as_ref().map_or(0, |g| g.number);
         let Ok(mask) = self.cuts.mask(number) else {
             return self.cuts.mask_error().is_some();

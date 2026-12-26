@@ -1754,7 +1754,7 @@ impl App {
         self.features.plugins = plugins;
         self.with_features(|features, cx| {
             features.cpr.know(&features.mpr);
-            features.volume3d.know(&features.mpr);
+            features.volume3d.know(&mut features.mpr);
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);
             }

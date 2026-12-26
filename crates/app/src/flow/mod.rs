@@ -42,6 +42,7 @@ mod script;
 mod serve;
 mod settings;
 mod share;
+mod space3d;
 mod tools;
 mod video;
 mod viewer;
@@ -517,6 +518,7 @@ impl Flow {
             FlowPart::Volume3d => volume3d::steps(),
             FlowPart::Fly => fly::steps(),
             FlowPart::Fused3d => fused3d::steps(),
+            FlowPart::Space3d => space3d::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),

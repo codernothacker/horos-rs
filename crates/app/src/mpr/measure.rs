@@ -9,11 +9,12 @@ use super::scene::{Scene, position};
 use crate::feature::Request;
 use crate::tasks::{Message, Services, lock};
 use crate::theme;
+use crate::toolbar::floating::settle;
 use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use viewer_library::{SpaceMeasure, StudyId};
-use viewer_mpr::{Command, Moment, View, ViewOutput};
+use viewer_library::{SeriesId, SpaceMeasure, StudyId};
+use viewer_mpr::{Command, Moment, SeriesVolume, View, ViewOutput, distances};
 use viewer_types::{Vec3, cross, dot};
 
 /// Ends that are nearer than this on the screen are one, in points.
@@ -24,6 +25,9 @@ const NEAR: f32 = 7.0;
 const HISTORY: usize = 200;
 /// Of a step to the next slice: as near as this a plane goes through a measurement.
 const ON: f64 = 0.25;
+/// Texts that go out of the way of each other, with those of the view. With more there is no
+/// room for that.
+const SETTLED: usize = 60;
 const COLOR: Color32 = Color32::from_rgb(120, 230, 120);
 const CHOSEN: Color32 = Color32::from_rgb(255, 235, 90);
 
@@ -37,7 +41,7 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Self; 3] = [Self::Length, Self::Angle, Self::Point];
 
-    fn of(points: usize) -> Self {
+    pub fn of(points: usize) -> Self {
         match points {
             1 => Self::Point,
             2 => Self::Length,
@@ -66,6 +70,8 @@ impl Kind {
 #[derive(Default)]
 pub struct Store {
     all: Mutex<Vec<SpaceMeasure>>,
+    /// Grows with every change of `all`.
+    revision: AtomicU64,
     writing: AtomicUsize,
     /// What is shown is not what the library has.
     failed: AtomicBool,
@@ -83,7 +89,14 @@ impl Store {
         self.writing.load(Ordering::Acquire) > 0
     }
 
-    fn change(&self, change: &Change) {
+    /// Those that have the coordinates of `space`, the oldest first.
+    pub fn all(&self, space: &str) -> Vec<SpaceMeasure> {
+        let all = lock(&self.all);
+        all.iter().filter(|m| m.space == space).cloned().collect()
+    }
+
+    /// For the screen, before the library has it.
+    pub fn change(&self, change: &Change) {
         let mut all = lock(&self.all);
         all.retain(|m| !change.remove.contains(&m.uid));
         for new in &change.put {
@@ -92,6 +105,12 @@ impl Store {
                 None => all.push(new.clone()),
             }
         }
+        self.revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The same number as before means the same measurements.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     /// Writes on another thread, one after the other.
@@ -111,6 +130,7 @@ impl Store {
                 && let Ok(all) = library.space_measures(study)
             {
                 *lock(&store.all) = all;
+                store.revision.fetch_add(1, Ordering::AcqRel);
             }
             store.writing.fetch_sub(1, Ordering::AcqRel);
             bus.ctx().request_repaint_of(eframe::egui::ViewportId::ROOT);
@@ -122,6 +142,22 @@ impl Store {
 pub struct Change {
     put: Vec<SpaceMeasure>,
     remove: Vec<String>,
+}
+
+impl Change {
+    pub fn new(before: &[SpaceMeasure], after: &[SpaceMeasure]) -> Self {
+        let gone = |m: &&SpaceMeasure| after.iter().all(|a| a.uid != m.uid);
+        Self {
+            put: after.to_vec(),
+            remove: before.iter().filter(gone).map(|m| m.uid.clone()).collect(),
+        }
+    }
+}
+
+/// Names the coordinates of a volume.
+pub fn space_of(volume: &SeriesVolume, series: SeriesId) -> String {
+    let uid = volume.space().frame_of_reference_uid;
+    uid.unwrap_or_else(|| format!("series {}", series.0))
 }
 
 /// One for undo: the same measurements before and afterwards, as far as they were there.
@@ -202,6 +238,48 @@ fn words(points: &[Vec3]) -> Option<String> {
     })
 }
 
+/// The shortest and the longest that a length can be, when its ends are not certain.
+pub fn range(m: &SpaceMeasure) -> Option<[f64; 2]> {
+    let [a, b] = m.sight.as_ref()?.reach[..] else {
+        return None;
+    };
+    let range = distances(a, b);
+    // What is less than the last digit that is shown is no doubt.
+    (range[1] - range[0] >= 0.05).then_some(range)
+}
+
+/// How far a place is uncertain in the line of sight, mm.
+pub fn depth(reach: &[Vec3; 2]) -> f64 {
+    length(sub(reach[1], reach[0]))
+}
+
+/// What is not certain about points that were found in a 3D picture.
+pub fn unsure(m: &SpaceMeasure) -> Option<String> {
+    if let Some([low, high]) = range(m) {
+        return Some(format!("Ends not certain: {low:.1} to {high:.1} mm"));
+    }
+    let deepest = m.sight.as_ref()?.reach.iter().map(depth);
+    let deepest = deepest.fold(0.0, f64::max);
+    (deepest > 0.0).then(|| format!("Depth not certain: {deepest:.1} mm"))
+}
+
+/// Where it was made, when that was not in a plane.
+fn source(m: &SpaceMeasure) -> Option<&'static str> {
+    Some(match m.sight.as_ref()?.projection {
+        true => "Made in a 3D projection",
+        false => "Made in a volume rendering",
+    })
+}
+
+/// Puts an end to a place in a plane, which is certain.
+fn moved(m: &mut SpaceMeasure, end: usize, to: Vec3) {
+    m.points[end] = to;
+    if let Some(sight) = &mut m.sight {
+        sight.reach[end] = [to; 2];
+    }
+    m.sight.take_if(|s| s.reach.iter().all(|[a, b]| a == b));
+}
+
 /// What a slab does to a measurement: it lies in the plane in its middle, and what is seen can
 /// be anywhere between its faces.
 fn doubt(kind: Kind) -> &'static str {
@@ -244,11 +322,7 @@ impl Measures {
     }
 
     fn write(&mut self, before: &[SpaceMeasure], after: &[SpaceMeasure]) {
-        let gone = |m: &&SpaceMeasure| after.iter().all(|a| a.uid != m.uid);
-        let change = Change {
-            put: after.to_vec(),
-            remove: before.iter().filter(gone).map(|m| m.uid.clone()).collect(),
-        };
+        let change = Change::new(before, after);
         if let Some((_, store)) = &self.store {
             store.change(&change);
         }
@@ -274,8 +348,7 @@ impl Measures {
 impl Scene {
     /// Names the coordinates of the base.
     fn space(&self) -> Option<String> {
-        let uid = self.base.volume.as_ref()?.space().frame_of_reference_uid;
-        Some(uid.unwrap_or_else(|| format!("series {}", self.base.series.0)))
+        Some(space_of(self.base.volume.as_ref()?, self.base.series))
     }
 
     fn phase(&self) -> Option<u32> {
@@ -287,8 +360,7 @@ impl Scene {
         let (Some((_, store)), Some(space)) = (&self.measures.store, self.space()) else {
             return Vec::new();
         };
-        let all = lock(&store.all);
-        all.iter().filter(|m| m.space == space).cloned().collect()
+        store.all(&space)
     }
 
     /// The distance from a plane to the next slice.
@@ -421,7 +493,7 @@ impl Scene {
             return;
         };
         if let Some(at) = at {
-            after.points[*i] = self.point_at(view, place, at);
+            moved(&mut after, *i, self.point_at(view, place, at));
         }
         after.slab = after.slab.max(self.planes.get().slab(view).0);
         if !last {
@@ -439,6 +511,14 @@ impl Scene {
             let now = self.planes.get().moment();
             self.measures.keep(now, vec![before], vec![after]);
         }
+    }
+
+    #[cfg(test)]
+    pub fn put_end(&mut self, m: &SpaceMeasure, end: usize, to: Vec3) {
+        let mut after = m.clone();
+        moved(&mut after, end, to);
+        let now = self.planes.get().moment();
+        self.measures.keep(now, vec![m.clone()], vec![after]);
     }
 
     fn point_at(&self, view: View, place: Place, at: Pos2) -> Vec3 {
@@ -523,6 +603,8 @@ impl Scene {
             points,
             slab: self.planes.get().slab(view).0,
             phase: self.phase(),
+            name: String::new(),
+            sight: None,
         };
         self.measures.chosen = Some(made.uid.clone());
         let now = self.planes.get().moment();
@@ -657,7 +739,12 @@ impl Scene {
     /// For the list: what it is, and what has to be known about it.
     pub fn about(&self, m: &SpaceMeasure) -> (String, String) {
         let kind = Kind::of(m.points.len());
-        let title = format!("{}   {}", kind.name(), self.value_of(&m.points));
+        let name = if m.name.is_empty() {
+            kind.name()
+        } else {
+            &m.name
+        };
+        let title = format!("{name}   {}", self.value_of(&m.points));
         let n = m.points.len() as f64;
         let middle = std::array::from_fn(|i| m.points.iter().map(|p| p[i]).sum::<f64>() / n);
         let mut about = position(middle);
@@ -666,6 +753,9 @@ impl Scene {
         }
         if m.slab > 0.0 {
             about += &format!("\nMade in a {:.1} mm slab: {}", m.slab, doubt(kind));
+        }
+        for line in source(m).map(str::to_owned).into_iter().chain(unsure(m)) {
+            about += &format!("\n{line}");
         }
         if View::ALL.iter().all(|v| self.lies(*v, m).is_none()) {
             about += "\nNot in sight. Click to go there";
@@ -685,11 +775,22 @@ impl Scene {
             if m.slab > 0.0 {
                 text += ", made in a slab";
             }
+            if let Some(unsure) = unsure(&m) {
+                text += &format!(", {}", unsure.to_lowercase());
+            }
         }
         text
     }
 
-    pub fn paint_measures(&self, painter: &Painter, out: &ViewOutput, place: Place) {
+    /// Labels stay beside what is `taken`: the texts of the view.
+    pub fn paint_measures(
+        &self,
+        painter: &Painter,
+        out: &ViewOutput,
+        place: Place,
+        names: bool,
+        taken: &mut Vec<Rect>,
+    ) {
         let on_screen = |p: &Vec3| {
             let (c, r, _) = out.plane.patient_to_pixel(*p);
             place.point([c, r])
@@ -698,6 +799,10 @@ impl Scene {
             let points: Vec<Pos2> = m.points.iter().map(on_screen).collect();
             let chosen = self.measures.chosen.as_ref() == Some(&m.uid);
             let mut text = vec![(self.value_of(&m.points), None)];
+            if names && !m.name.is_empty() {
+                text.insert(0, (m.name.clone(), None));
+            }
+            text.extend(unsure(&m).map(|t| (t, Some(theme::WARN))));
             if m.slab > 0.0 {
                 let doubt = doubt(Kind::of(m.points.len()));
                 text.push((format!("{:.1} mm slab: {doubt}", m.slab), Some(theme::WARN)));
@@ -706,7 +811,7 @@ impl Scene {
                 text.push(("Beside this plane".into(), Some(theme::DIM)));
             }
             let color = if chosen { CHOSEN } else { COLOR };
-            draw(painter, &points, lies, color, &text);
+            draw(painter, &points, lies, color, &text, taken);
         }
         if let Some(begun) = self.measures.begun.as_ref().filter(|b| b.view == out.view) {
             let mut points = begun.points.clone();
@@ -715,18 +820,31 @@ impl Scene {
             }
             let text = words(&points).map(|w| (w, None));
             let points: Vec<Pos2> = points.iter().map(on_screen).collect();
-            draw(painter, &points, Lies::On, CHOSEN, text.as_slice());
+            draw(painter, &points, Lies::On, CHOSEN, text.as_slice(), taken);
         }
     }
 }
 
 /// Lines from point to point, and the text beside the lowest one, inside the view.
+/// Below what is there already, or above it where there is no room.
+pub fn free(text: Rect, view: Rect, taken: &[Rect]) -> Rect {
+    let clear = |r: &Rect| !taken.iter().any(|t| t.shrink(0.5).intersects(*r));
+    let below = settle(text, view, false, taken);
+    let up = text.translate(vec2(0.0, -text.height() - 10.0));
+    let above = || Some(settle(up, view, true, taken)).filter(clear);
+    match clear(&below) {
+        true => below,
+        false => above().unwrap_or(below),
+    }
+}
+
 fn draw(
     painter: &Painter,
     points: &[Pos2],
     lies: Lies,
     color: Color32,
     text: &[(String, Option<Color32>)],
+    taken: &mut Vec<Rect>,
 ) {
     let (width, faint) = match lies {
         Lies::On => (1.6, color),
@@ -772,6 +890,13 @@ fn draw(
     let x = (lowest.x + 8.0).min(view.right() - all.x).max(view.left());
     let y = (lowest.y + 5.0).min(view.bottom() - all.y).max(view.top());
     let behind = Rect::from_min_size(pos2(x, y), all).expand(2.0);
+    // Two that end at the same place are read one below the other.
+    let behind = match taken.len() < SETTLED {
+        true => free(behind, view, taken),
+        false => behind,
+    };
+    let (x, y) = (behind.left() + 2.0, behind.top() + 2.0);
+    taken.push(behind);
     painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(170));
     for (i, (text, own)) in text.iter().enumerate() {
         let at = pos2(x, y + i as f32 * (size + 3.0));

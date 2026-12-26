@@ -231,6 +231,8 @@ fn key_positions_bring_back_exactly_what_was_seen() {
     let mut p = program(folder.path());
     let tab = open(&mut p, Command::OpenRendering);
     p.set_size(vec2(1600.0, 1000.0));
+    // Until the bar has its new width.
+    p.run_steps(2);
     tool(
         &mut p,
         "Fly Thru: key positions, and the flight between them",

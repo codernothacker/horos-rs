@@ -8,7 +8,7 @@
 //! graphics card that is busy with one of them for two seconds. How large they may be is measured
 //! with the heaviest rays when a shader is made: see [`Preparation`].
 
-mod scene;
+pub(crate) mod scene;
 #[cfg(test)]
 mod timing;
 mod transfer;

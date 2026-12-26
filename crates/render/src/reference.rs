@@ -84,7 +84,7 @@ pub fn render(
     Ok(out)
 }
 
-fn trilinear(volume: &Volume, v: [f64; 3]) -> f64 {
+pub(crate) fn trilinear(volume: &Volume, v: [f64; 3]) -> f64 {
     let lo = v.map(f64::floor);
     let f: [f64; 3] = std::array::from_fn(|i| v[i] - lo[i]);
     let mut sum = 0.0;

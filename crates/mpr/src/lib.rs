@@ -27,6 +27,7 @@ mod grid;
 mod job;
 mod math;
 mod overlay;
+mod place;
 mod planes;
 mod slab;
 mod source;
@@ -38,6 +39,7 @@ pub use fusion::{Fusion, PointPair, Reading, RegistrationError, Residuals, Rigid
 pub use grid::Grid;
 pub use job::{Job, Progress};
 pub use overlay::slice_for;
+pub use place::{OnImage, distances};
 pub use planes::{Command, Moment, MprPlanes, Start, View};
 pub use slab::{SlabError, slab_facts, slab_reach};
 pub use source::{Frames, Selection, SeriesFrames, SourceFrames};

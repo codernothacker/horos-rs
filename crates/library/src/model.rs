@@ -191,6 +191,20 @@ pub struct SpaceMeasure {
     pub slab: f64,
     /// Of a series in time, from 0.
     pub phase: Option<u32>,
+    /// Given by the user, or empty. It can name a patient.
+    pub name: String,
+    /// `None` when the points were made in a plane.
+    pub sight: Option<Sight>,
+}
+
+/// About points that were found by looking into a volume from outside, as in 3D.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sight {
+    /// In a projection of the largest or smallest value. Otherwise in a volume rendering.
+    pub projection: bool,
+    /// For each point between which places in the line of sight the thing lies that was
+    /// clicked, mm. Both are the point itself when there is no doubt.
+    pub reach: Vec<[[f64; 3]; 2]>,
 }
 
 /// A file that belongs to a study, for example a report as a text document.

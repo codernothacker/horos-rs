@@ -34,6 +34,7 @@ pub mod memory;
 mod raycast;
 pub mod reference;
 mod reslice;
+mod sight;
 mod support;
 mod upload;
 mod view;
@@ -53,6 +54,7 @@ pub use reslice::{
     HALF_TOLERANCE, MAX_SLAB_SAMPLES, PASS_SAMPLES, ResliceJob, ReslicePlane, ResliceTarget,
     Reslicer, SOFTWARE_PASS_SAMPLES, Slab, SlabMode,
 };
+pub use sight::{Sight, look_along};
 pub use support::Support;
 pub use upload::{GpuImage, ScalarFormat, UploadOptions};
 pub use view::{Affine2, ViewTransform, plane_pixel_map};

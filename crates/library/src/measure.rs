@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 
 use rusqlite::params;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::inner::now;
 use crate::library::Library;
-use crate::model::{SpaceMeasure, StudyId};
+use crate::model::{Sight, SpaceMeasure, StudyId};
 use crate::{merge, parse};
 
 fn is_valid(m: &SpaceMeasure) -> bool {
@@ -15,12 +16,56 @@ fn is_valid(m: &SpaceMeasure) -> bool {
         && m.points.iter().flatten().all(|v| v.is_finite())
         && m.slab.is_finite()
         && m.slab >= 0.0
+        && m.name.len() <= LONGEST_NAME
+        && m.sight.as_ref().is_none_or(|s| {
+            s.reach.len() == m.points.len()
+                && s.reach.iter().flatten().flatten().all(|v| v.is_finite())
+        })
 }
 
-fn read(bytes: &[u8]) -> Vec<[f64; 3]> {
-    let (values, _) = bytes.as_chunks::<8>();
+/// Bytes.
+const LONGEST_NAME: usize = 1024;
+
+/// Three numbers behind the points of a measurement that has a [`More`]. They are no place, so
+/// that a program that does not know about it leaves the measurement out and does not show it
+/// without what has to be known.
+const MARK: [u8; 24] = [0xFF; 24];
+
+/// What not every measurement has, behind its points.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct More {
+    name: String,
+    sight: Option<Sight>,
+}
+
+/// `None` for something that a newer program has written.
+fn read(bytes: &[u8]) -> Option<(Vec<[f64; 3]>, More)> {
+    let places = bytes.chunks(MARK.len());
+    let known = places.take_while(|c| **c != MARK).count() * MARK.len();
+    let (points, more) = bytes.split_at(known.min(bytes.len()));
+    let more = match more.get(MARK.len()..) {
+        Some(more) => serde_json::from_slice(more).ok()?,
+        None => More::default(),
+    };
+    let (values, _) = points.as_chunks::<8>();
     let values: Vec<f64> = values.iter().map(|b| f64::from_le_bytes(*b)).collect();
-    values.as_chunks::<3>().0.to_vec()
+    Some((values.as_chunks::<3>().0.to_vec(), more))
+}
+
+fn written(m: &SpaceMeasure) -> Result<Vec<u8>> {
+    let values = m.points.iter().flatten();
+    let mut bytes: Vec<u8> = values.flat_map(|v| v.to_le_bytes()).collect();
+    if !m.name.is_empty() || m.sight.is_some() {
+        let more = More {
+            name: m.name.clone(),
+            sight: m.sight.clone(),
+        };
+        let more = serde_json::to_vec(&more);
+        bytes.extend(MARK);
+        bytes.extend(more.map_err(|_| Error::NotFound("place of a measurement"))?);
+    }
+    Ok(bytes)
 }
 
 impl Library {
@@ -33,16 +78,21 @@ impl Library {
              ORDER BY date, id",
         )?;
         let rows = query.query_map([study], |r| {
-            Ok(SpaceMeasure {
+            let Some((points, more)) = read(&r.get::<_, Vec<u8>>(2)?) else {
+                return Ok(None);
+            };
+            Ok(Some(SpaceMeasure {
                 uid: r.get(0)?,
                 space: r.get(1)?,
-                points: read(&r.get::<_, Vec<u8>>(2)?),
+                points,
                 slab: r.get(3)?,
                 phase: r.get(4)?,
-            })
+                name: more.name,
+                sight: more.sight,
+            }))
         })?;
         let all = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(all.into_iter().filter(is_valid).collect())
+        Ok(all.into_iter().flatten().filter(is_valid).collect())
     }
 
     /// Adds these measurements to a study, or moves those that it has, and removes others by
@@ -70,8 +120,7 @@ impl Library {
                 )?;
             }
             for (m, study) in put.iter().zip(&owners) {
-                let values = m.points.iter().flatten();
-                let points: Vec<u8> = values.flat_map(|v| v.to_le_bytes()).collect();
+                let points = written(m)?;
                 tx.execute(
                     "INSERT INTO space_measure (uid, study, space, points, slab, phase, date)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
