@@ -46,7 +46,7 @@ mod words;
 mod work;
 
 pub use card::series_thumbnail;
-pub use importing::{Importing, Report};
+pub use importing::{Importing, Report, Wish};
 pub use papers::Papers;
 #[cfg(test)]
 pub use papers::copy_to;

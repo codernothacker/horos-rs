@@ -195,7 +195,7 @@ impl Column {
             Self::Modality => ColumnInfo {
                 series: |s| or_unknown(&s.modality),
                 ..column("Modality", S::Modality, 65.0, 65.0, |r| {
-                    r.modalities.join("\\")
+                    r.modalities.join(", ")
                 })
             },
             Self::Number => ColumnInfo {

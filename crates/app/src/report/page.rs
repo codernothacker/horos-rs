@@ -334,7 +334,7 @@ impl ReportPage {
             Some(Stage::Writing { .. }) => "writing",
             None => "idle",
         };
-        format!("{stage}, {} finished", self.versions.len())
+        format!("{stage}, {} finished", self.reports().count())
     }
 
     pub fn ui(&mut self, ui: &mut Ui, more: More) -> Vec<Wanted> {
@@ -542,7 +542,7 @@ impl ReportPage {
         wanted: &mut Vec<Wanted>,
     ) {
         title(ui, "Finished");
-        if self.versions.is_empty() {
+        if self.reports().next().is_none() {
             hint(ui, "There is no finished report.");
         } else {
             hint(ui, "They are never changed, and none of them is signed.");
@@ -550,7 +550,7 @@ impl ReportPage {
         if self.unreadable > 0 {
             warn(ui, "Some documents of the study cannot be read.");
         }
-        for shown in &self.versions {
+        for shown in self.reports() {
             let version = &shown.version;
             let uid = &version.object.sop_instance_uid;
             ui.horizontal_wrapped(|ui| {
@@ -582,6 +582,36 @@ impl ReportPage {
                 }
             });
         }
+        let mut documents = self.versions.iter().filter(|s| s.is_document()).peekable();
+        if documents.peek().is_none() {
+            return;
+        }
+        title(ui, "Documents from elsewhere");
+        hint(
+            ui,
+            "They were imported or received with the study, and are no reports of this program.",
+        );
+        for shown in documents {
+            ui.horizontal_wrapped(|ui| {
+                let name = match shown.version.title.as_str() {
+                    "" => "Document",
+                    title => title,
+                };
+                let made = made(&shown.version.made);
+                ui.label(match made.as_str() {
+                    "" => name.to_owned(),
+                    made => format!("{name}, {made}"),
+                });
+                if button(ui, "Open", loaded).clicked() {
+                    wanted.push(Wanted::Open(shown.path.clone()));
+                }
+            });
+        }
+    }
+
+    /// Without the documents that were brought along.
+    fn reports(&self) -> impl Iterator<Item = &Shown> {
+        self.versions.iter().filter(|s| !s.is_document())
     }
 
     fn finishing_ui(&mut self, ui: &mut Ui, row: &StudyRow, more: &More, wanted: &mut Vec<Wanted>) {

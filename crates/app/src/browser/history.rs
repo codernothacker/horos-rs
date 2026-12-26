@@ -160,7 +160,7 @@ fn history_row(ui: &mut Ui, row: &StudyRow, color: Color32, on: bool) -> egui::R
         "" => "unknown",
         text => text,
     };
-    let modality = row.modalities.join("\\");
+    let modality = row.modalities.join(", ");
     let date = dates::taken(&row.study_date, &row.study_time);
     let count = words::count(row.frame_count.into(), "image", "images");
     response.widget_info(|| {

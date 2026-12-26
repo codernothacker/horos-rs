@@ -10,7 +10,7 @@ use crate::adapter;
 use crate::args::Args;
 use crate::arrange::workspaces::{Draft, Opened};
 use crate::backup::{Backups, Completion};
-use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
+use crate::browser::{self, Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::films;
@@ -1741,10 +1741,15 @@ impl App {
             view.end_frame();
         }
         if show_report
-            && let Some(report) = &self.report
-            && report.ui(ui.ctx())
+            && let Some(report) = &mut self.report
+            && let Some(wish) = report.ui(ui.ctx())
         {
             self.close_report();
+            if let browser::Wish::Form(paths) = wish {
+                self.set_full_screen(None);
+                self.show_studies();
+                self.browser.open_formats(paths);
+            }
         }
         self.drop_hint(ui.ctx());
     }

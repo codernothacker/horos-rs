@@ -22,7 +22,7 @@ const FIELD: f32 = 226.0;
 /// Rows of the list of files.
 const ROW: f32 = theme::CONTROL;
 /// At once. Each file is opened to see what is in it.
-const MOST: usize = 5000;
+pub const MOST: usize = 5000;
 
 const SEXES: [(&str, &str); 4] = [
     ("", "Not known"),

@@ -72,6 +72,9 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         size(1000.0),
         step("the-other-position", other_position, is_settled),
         Box::new(Yes("added", added)),
+        Box::new(File("folder-with-others", open_folder, left_out)),
+        size(1600.0),
+        step("form-for-them", say_whose, is_settled),
     ]
 }
 
@@ -217,6 +220,38 @@ fn open_second(app: &mut App, dir: &Path) -> Result<(), String> {
     let path = dir.join("formats/second.nii");
     std::fs::write(&path, nifti([0.9, 1.1, 1.0], true)).map_err(|e| e.to_string())?;
     app.browser.open_formats(vec![path]);
+    Ok(())
+}
+
+/// A folder with one image that is known already, pictures and a document.
+fn open_folder(app: &mut App, dir: &Path) -> Result<(), String> {
+    let from = dir.join("formats");
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    for name in ["photo 2.jpg", "photo 10.jpg", "letter.pdf", "head.nii"] {
+        std::fs::copy(from.join(name), folder.join(name)).map_err(|e| e.to_string())?;
+    }
+    app.report = None;
+    app.import(vec![folder]);
+    Ok(())
+}
+
+fn left_out(app: &mut App) -> Result<Option<String>, String> {
+    let Some(report) = &app.report else {
+        return Ok(None);
+    };
+    let text = report.others.text().unwrap_or_default();
+    match text.as_str() {
+        "2 pictures, 1 PDF, 1 NIfTI volume" => Ok(Some(text)),
+        other => Err(format!("left out: {other}")),
+    }
+}
+
+fn say_whose(app: &mut App) -> Result<(), String> {
+    let report = app.report.as_mut().ok_or("no report")?;
+    let paths = report.take_others();
+    app.report = None;
+    app.browser.open_formats(paths);
     Ok(())
 }
 

@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Align2, Layout, Ui};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
+use viewer_formats::Kind;
 use viewer_library::{
     FileIssue, ImportEvent, ImportJob, ImportOptions, ImportSummary, Library, StopReason,
 };
@@ -26,13 +27,63 @@ pub struct Importing {
     scanning: bool,
     cancelled: bool,
     issues: Vec<FileIssue>,
+    others: Others,
     refreshed: Instant,
+}
+
+/// Files in a folder that the form can make DICOM files of. Nobody has said whose they are, so
+/// they are left out.
+#[derive(Default)]
+pub struct Others {
+    /// As many as the form takes at once.
+    paths: Vec<PathBuf>,
+    pictures: u64,
+    documents: u64,
+    volumes: u64,
+}
+
+impl Others {
+    fn add(&mut self, path: PathBuf) {
+        match Kind::of_name(&path) {
+            Some(Kind::Jpeg | Kind::Png | Kind::Tiff) => self.pictures += 1,
+            Some(Kind::Pdf) => self.documents += 1,
+            Some(Kind::Nifti) => self.volumes += 1,
+            None => return,
+        }
+        if self.paths.len() < super::formats::MOST {
+            self.paths.push(path);
+        }
+    }
+
+    /// Such as "3 pictures, 1 PDF".
+    pub fn text(&self) -> Option<String> {
+        let some = |n: u64, one: &str, more: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {more}")),
+        };
+        let all = [
+            some(self.pictures, "picture", "pictures"),
+            some(self.documents, "PDF", "PDFs"),
+            some(self.volumes, "NIfTI volume", "NIfTI volumes"),
+        ];
+        let all: Vec<String> = all.into_iter().flatten().collect();
+        (!all.is_empty()).then(|| all.join(", "))
+    }
 }
 
 /// Shown until the user closes it.
 pub struct Report {
     pub summary: ImportSummary,
     pub issues: Vec<FileIssue>,
+    pub others: Others,
+}
+
+/// What the user wants of a report.
+pub enum Wish {
+    Close,
+    /// Opens the form for the files that were left out.
+    Form(Vec<PathBuf>),
 }
 
 impl Importing {
@@ -45,7 +96,11 @@ impl Importing {
         let events = std::mem::replace(&mut job.events, channel().1);
         tasks.detached("import-events", move |bus| {
             for event in events {
-                bus.send(Message::Import(event));
+                // There can be very many that nobody asks for.
+                match &event {
+                    ImportEvent::LeftOut(file) if Kind::of_name(&file.path).is_none() => {}
+                    _ => bus.send(Message::Import(event)),
+                }
             }
         })?;
         Ok(Self {
@@ -57,6 +112,7 @@ impl Importing {
             scanning: true,
             cancelled: false,
             issues: Vec::new(),
+            others: Others::default(),
             refreshed: Instant::now(),
         })
     }
@@ -84,6 +140,7 @@ impl Importing {
                 scanning,
             } => (self.found, self.done, self.scanning) = (found, done, scanning),
             ImportEvent::FileFailed(issue) if self.issues.len() < LISTED => self.issues.push(issue),
+            ImportEvent::LeftOut(file) => self.others.add(file.path),
             // Counted in the summary.
             ImportEvent::FileFailed(_)
             | ImportEvent::Conflict { .. }
@@ -97,6 +154,7 @@ impl Importing {
         Report {
             summary,
             issues: self.issues,
+            others: self.others,
         }
     }
 
@@ -190,9 +248,13 @@ impl Report {
         lines
     }
 
-    /// Returns whether to close it.
-    pub fn ui(&self, ctx: &egui::Context) -> bool {
-        let mut close = false;
+    /// For the form.
+    pub fn take_others(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.others.paths)
+    }
+
+    pub fn ui(&mut self, ctx: &egui::Context) -> Option<Wish> {
+        let mut wish = None;
         egui::Window::new("import-report")
             .title_bar(false)
             .resizable(false)
@@ -202,12 +264,22 @@ impl Report {
                 ui.horizontal(|ui| {
                     ui.strong(self.title());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        close =
-                            theme::tool(ui, theme::Close, false, "Close import summary").clicked();
+                        if theme::tool(ui, theme::Close, false, "Close import summary").clicked() {
+                            wish = Some(Wish::Close);
+                        }
                     });
                 });
                 for line in self.lines() {
                     ui.label(line);
+                }
+                if let Some(text) = self.others.text() {
+                    ui.add_space(4.0);
+                    ui.label(format!(
+                        "Left out: {text}. They do not say whose they are, so somebody has to."
+                    ));
+                    if ui.button("Say whose they are\u{2026}").clicked() {
+                        wish = Some(Wish::Form(self.take_others()));
+                    }
                 }
                 if self.issues.is_empty() {
                     return;
@@ -237,6 +309,6 @@ impl Report {
                         }
                     });
             });
-        close
+        wish
     }
 }

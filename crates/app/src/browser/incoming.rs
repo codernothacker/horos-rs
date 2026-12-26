@@ -218,6 +218,7 @@ mod tests {
                 stopped,
                 failed,
                 ..ImportSummary::default()
+            others: Default::default(),
             },
             issues: problem
                 .into_iter()

@@ -189,7 +189,7 @@ struct Found {
 enum Message {
     Ready(Prepared),
     Duplicate,
-    NotDicom,
+    NotDicom(PathBuf),
     Failed(FileIssue),
     /// Imported by somebody else.
     Skipped,
@@ -398,7 +398,7 @@ fn handle(shared: &Shared, found: Found) -> Message {
             }
         }
     } else if problem == FileProblem::NotDicom && !found.named {
-        return Message::NotDicom;
+        return Message::NotDicom(path.clone());
     }
     Message::Failed(FileIssue {
         path: path.clone(),
@@ -435,7 +435,11 @@ fn collect(
                 batch.push(item);
             }
             Some(Message::Duplicate) => summary.duplicates += 1,
-            Some(Message::NotDicom) => summary.not_dicom += 1,
+            Some(Message::NotDicom(path)) => {
+                summary.not_dicom += 1;
+                let problem = FileProblem::NotDicom;
+                let _ = events.send(ImportEvent::LeftOut(FileIssue { path, problem }));
+            }
             Some(Message::Failed(issue)) => {
                 summary.failed += 1;
                 let _ = events.send(ImportEvent::FileFailed(issue));

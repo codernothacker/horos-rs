@@ -393,7 +393,7 @@ impl Run<'_> {
                 }),
                 ImportEvent::Imported(images) => self.new.extend(images.iter().map(|i| i.0)),
                 // Counted in the summary, and listed in the library.
-                ImportEvent::Conflict { .. } => {}
+                ImportEvent::Conflict { .. } | ImportEvent::LeftOut(_) => {}
                 ImportEvent::FileFailed(issue) => {
                     let kind = IssueKind::FileFailed(issue.problem);
                     self.report.issues.add_path(kind, issue.path);

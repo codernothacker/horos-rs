@@ -400,6 +400,49 @@ fn more_files_for_a_study_that_is_there() {
     assert!(there.iter().all(|f| now.contains(f)));
 }
 
+/// A folder with other things than images: they are named, and nothing is made of them until
+/// somebody has filled in the form.
+#[test]
+fn what_a_folder_has_besides_dicom_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    app(&mut p).report = None;
+    let more = folder.path().join("more/inside");
+    std::fs::create_dir_all(&more).unwrap();
+    for (name, bytes) in [
+        ("a.JPG", &b"a"[..]),
+        ("b.png", b"b"),
+        ("c.pdf", b"%PDF-1.4\n%%EOF\n"),
+        ("notes.txt", b"d"),
+    ] {
+        std::fs::write(more.join(name), bytes).unwrap();
+    }
+    std::fs::copy(example("two-places.nii"), more.join("e.nii")).unwrap();
+    let before = files(&folder.path().join("library"));
+    app(&mut p).import(vec![folder.path().join("more")]);
+    until(&mut p, "report", |a| a.report.is_some());
+    let report = app(&mut p).report.as_ref().unwrap();
+    assert_eq!(report.summary.not_dicom, 5);
+    let text = report.others.text().unwrap();
+    assert_eq!(text, "2 pictures, 1 PDF, 1 NIfTI volume");
+    p.get_by_label_contains("Left out: 2 pictures, 1 PDF, 1 NIfTI volume.");
+    assert!(!app(&mut p).browser.asks());
+    click(&mut p, "Say whose they are\u{2026}");
+    formats_ready(&mut p);
+    assert!(app(&mut p).report.is_none());
+    for name in ["a.JPG", "b.png", "c.pdf", "e.nii"] {
+        assert!(
+            p.query_all_by_label_contains(name).next().is_some(),
+            "{name}"
+        );
+    }
+    assert!(p.query_by_label_contains("notes.txt").is_none());
+    click(&mut p, "Cancel");
+    idle(&mut p);
+    assert_eq!(total(&mut p), 1);
+    assert_eq!(files(&folder.path().join("library")), before);
+}
+
 /// The whole way: raw data, copies without the patient, and the letters on their images.
 #[test]
 fn copies_without_the_patient_still_say_that_the_sides_are_a_guess() {
