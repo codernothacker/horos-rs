@@ -158,7 +158,7 @@ impl Stage {
     fn near_dock(&self, shown: bool, panel: Panel) -> Rect {
         let above = match panel {
             _ if !shown => 24.0,
-            Panel::Rois | Panel::Subtract => 170.0,
+            Panel::Rois | Panel::Subtract => self.card + 30.0,
             _ => self.size.segments() + 40.0,
         };
         let half = (self.all.width() / 2.0).min(480.0);
@@ -330,7 +330,13 @@ impl StudyView {
         // Nothing moves while the mouse draws, a menu is open or a value is typed.
         let used =
             options.shown && (egui::Popup::is_any_open(ctx) || ctx.egui_wants_keyboard_input());
-        if !down && !used {
+        // Several clicks make an angle or a polygon, and it may lie there.
+        let draws = self.rois.is_drawing();
+        if draws {
+            options.shown = false;
+        } else if self.rois.is_to_be_written() {
+            options.shown = true;
+        } else if !down && !used {
             options.shown = pointer.is_some_and(|p| near.contains(p)) || now < options.until;
         }
         if now < options.until {

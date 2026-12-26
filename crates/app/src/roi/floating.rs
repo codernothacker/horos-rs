@@ -50,6 +50,20 @@ impl Rois {
         self.floating_with_foot(ui, side, [name, title], &mut (), content, nothing)
     }
 
+    /// At first on this side of the image, and with content of this width.
+    pub(super) fn floating_wide(
+        &self,
+        ui: &Ui,
+        side: Align,
+        title: &'static str,
+        width: f32,
+        content: impl FnOnce(&mut Ui),
+    ) -> bool {
+        let nothing = |_: &mut Ui, (): &mut ()| {};
+        let content = |ui: &mut Ui, (): &mut ()| content(ui);
+        self.floating_of(ui, side, [title, title], width, &mut (), content, nothing)
+    }
+
     /// `foot` is what is said and pressed at the end. It is always seen, also when the window is
     /// too low for all of `content`.
     pub(super) fn floating_with_foot<S>(
@@ -57,6 +71,20 @@ impl Rois {
         ui: &Ui,
         side: Align,
         [name, title]: [&'static str; 2],
+        state: &mut S,
+        content: impl FnOnce(&mut Ui, &mut S),
+        foot: impl FnOnce(&mut Ui, &mut S),
+    ) -> bool {
+        self.floating_of(ui, side, [name, title], WIDTH, state, content, foot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn floating_of<S>(
+        &self,
+        ui: &Ui,
+        side: Align,
+        [name, title]: [&'static str; 2],
+        width: f32,
         state: &mut S,
         content: impl FnOnce(&mut Ui, &mut S),
         foot: impl FnOnce(&mut Ui, &mut S),
@@ -115,9 +143,15 @@ impl Rois {
         let mut moved = before.is_some_and(|b| b.moved);
         // It stays where the user has put it, but not over the ROI that it tells about.
         let mut to = None;
-        if resized && !(moved && rect.is_some_and(|r| !covers(r))) {
+        // Another ROI can be selected or drawn below it. It does not go away from the pointer.
+        let rests = ctx.input(|i| {
+            let at = i.pointer.latest_pos();
+            !i.pointer.any_down() && !at.zip(rect).is_some_and(|(at, r)| r.contains(at))
+        });
+        let hides = !resized && !moved && rests && rect.is_some_and(&covers);
+        if hides || resized && !(moved && rect.is_some_and(|r| !covers(r))) {
             moved = false;
-            let size = rect.map_or(vec2(WIDTH + 24.0, may.height()), |r| r.size());
+            let size = rect.map_or(vec2(width + 24.0, may.height()), |r| r.size());
             let middle = |of: Rect, side: Align| match side {
                 Align::Max => (of.right_center() - vec2(26.0, 0.0), Align2::RIGHT_CENTER),
                 _ => (of.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER),
@@ -141,8 +175,10 @@ impl Rois {
                 Rect::from_min_size(egui::pos2(x, y), size)
             };
             let best = places.iter().find(|place| !covers(rect_at(**place)));
-            let best = best.copied().unwrap_or((at, pivot));
-            to = Some(best);
+            to = match best.copied() {
+                None if hides => None,
+                best => Some(best.unwrap_or((at, pivot))),
+            };
         }
         let (at, mut pivot) = match to {
             Some(to) => to,
@@ -168,7 +204,7 @@ impl Rois {
         let shown = area.show(ctx, |ui| {
             viewer::floating_style(ui);
             widgets::card(ui, |ui| {
-                ui.set_width(WIDTH);
+                ui.set_width(width.min(may.width() - 24.0));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(title).strong());
                     let right = egui::Layout::right_to_left(egui::Align::Center);

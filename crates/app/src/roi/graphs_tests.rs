@@ -616,3 +616,51 @@ fn xml_that_is_no_file_of_rois_changes_nothing() {
     }
     assert_eq!(by_image(&mut p), [0; 5]);
 }
+
+/// The picture gets as large as somebody wants it, and says how much its highest bar is.
+#[test]
+fn the_histogram_can_be_made_larger() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, 0);
+    take(&mut p, Key::Q);
+    pull(&mut p, &[(169.5, 39.5), (179.5, 44.5)]);
+    settle(&mut p);
+    rois(&mut p).start_graph(Kind::Histogram);
+    found(&mut p, Kind::Histogram);
+    p.run_steps(5);
+    let most = {
+        let graph = rois(&mut p).graphs[0].as_ref().unwrap();
+        let Some(Found::Histogram(h)) = graph.result() else {
+            panic!()
+        };
+        *h.counts.iter().max().unwrap()
+    };
+    let said = super::store::count(most as usize, "pixel", "pixels");
+    let window = p.ctx.content_rect();
+    let texts = crate::testing::texts(&p, window);
+    assert!(texts.contains(&said), "{said}: {texts:?}");
+
+    let panel = p.get_by_label("Histogram of Selected ROI").rect();
+    let grip = p.get_by_label(super::graphs::GRIP).rect().center();
+    p.hover_at(grip);
+    p.step();
+    button(&mut p, grip, true, Modifiers::NONE);
+    for by in [10.0, 60.0, 120.0] {
+        p.hover_at(grip + vec2(by, by / 2.0));
+        p.step();
+    }
+    button(&mut p, grip + vec2(120.0, 60.0), false, Modifiers::NONE);
+    p.run_steps(3);
+    let size = rois(&mut p).graph_size;
+    assert!(
+        (size - super::graphs::USUAL - vec2(120.0, 60.0)).length() < 12.0,
+        "{size}"
+    );
+    // Its beginning stays where it was.
+    let now = p.get_by_label("Histogram of Selected ROI").rect();
+    assert!(
+        (now.left_top() - panel.left_top()).length() < 1.0,
+        "{panel} {now}"
+    );
+}

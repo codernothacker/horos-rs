@@ -317,6 +317,8 @@ pub struct Rois {
     table: Option<commands::Table>,
     /// Histogram and plot.
     graphs: [Option<graphs::Graph>; 2],
+    /// How large their pictures are.
+    graph_size: Vec2,
     /// Where the pointer is in the plot.
     marked: Option<(ImageKey, Point)>,
     /// To be saved for Horos while a name for the file is chosen.
@@ -430,6 +432,7 @@ impl Rois {
             volume: None,
             table: None,
             graphs: [None, None],
+            graph_size: graphs::USUAL,
             marked: None,
             said_at: None,
             offered: None,

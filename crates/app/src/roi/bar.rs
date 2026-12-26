@@ -235,6 +235,16 @@ impl Rois {
         }
     }
 
+    /// An ROI is begun and not finished, or moved.
+    pub fn is_drawing(&self) -> bool {
+        self.editor.is_active()
+    }
+
+    /// A text was put on the image, and its field in the bar gets the keyboard.
+    pub fn is_to_be_written(&self) -> bool {
+        self.form.is_to_be_written()
+    }
+
     /// The end of a tab or of the program needs an answer.
     pub fn leaving_question(&mut self, ui: &Ui) {
         if !self.asks() {

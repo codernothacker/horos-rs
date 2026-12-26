@@ -798,3 +798,59 @@ fn ctrl_moves_and_alt_windows_while_a_tool_is_on() {
     assert_eq!(held(Modifiers::ALT), windowed);
     assert_eq!(held(Modifiers::NONE), drawn);
 }
+
+/// Everything that belongs to an ROI is in sight in a narrow window, and nothing comes over the
+/// image while something is drawn on it.
+#[test]
+fn the_bar_is_whole_and_not_in_the_way() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    take(&mut p, Key::L);
+    pull(&mut p, &[(40.0, 40.0), (90.0, 40.0)]);
+    settle(&mut p);
+    for width in [700.0, 830.0, 1000.0, 1600.0] {
+        p.set_size(vec2(width, 760.0));
+        rois(&mut p).set_tool(Some(Tool::Select));
+        p.run_steps(4);
+        let window = p.ctx.content_rect();
+        // The dock, above the status line.
+        p.hover_at(window.center_bottom() - vec2(0.0, 90.0));
+        p.run_steps(3);
+        let place = p.get_by_label("Locked").rect();
+        p.hover_at(place.center());
+        p.run_steps(3);
+        for name in ["Locked", "Smooth", "Delete"] {
+            // Its key is a part of the last one's name.
+            let Some(there) = p.query_all_by_label_contains(name).next() else {
+                assert_eq!(name, "Smooth");
+                continue;
+            };
+            let there = there.rect();
+            assert!(window.contains_rect(there), "{width}: {name} {there}");
+            let bars = crate::viewer::places_taken(&p.ctx);
+            assert!(
+                bars.iter().any(|b| b.contains_rect(there)),
+                "{width}: {name} {there} {bars:?}"
+            );
+        }
+    }
+
+    // The second of three clicks is where the bar would come.
+    take(&mut p, Key::A);
+    click(&mut p, 60.0, 60.0);
+    let shown = |p: &Program| {
+        p.query_by_label("Locked")
+            .or(p.query_by_label("New ROIs"))
+            .is_some()
+    };
+    assert!(!shown(&p));
+    let low = p.ctx.content_rect().center_bottom() - vec2(0.0, 90.0);
+    p.hover_at(low);
+    p.run_steps(3);
+    assert!(!shown(&p));
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    p.hover_at(low);
+    p.run_steps(3);
+    assert!(shown(&p));
+}
