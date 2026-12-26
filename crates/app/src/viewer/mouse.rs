@@ -87,6 +87,8 @@ pub struct Scrolling {
     pub round: bool,
     /// After the last image comes the next series.
     pub next_series: bool,
+    /// The same for radiographs, mammograms and the like only.
+    pub next_projection: bool,
     /// Zoom about the place under the pointer, or about the middle of the image.
     pub at_pointer: bool,
 }
@@ -97,6 +99,7 @@ impl Default for Scrolling {
             reversed: false,
             round: false,
             next_series: false,
+            next_projection: true,
             at_pointer: true,
         }
     }

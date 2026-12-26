@@ -9,16 +9,20 @@ use crate::tasks::{Bus, Message, Services};
 use eframe::egui::Ui;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
-    Command, DisplayUnit, Grid, HangingProtocol, OpeningWindow, Previous, SeriesGeometry,
-    SeriesSummary, Slice, StudySummary, WindowChoice, fitting_protocols, hang, select_protocol,
+    Command, DisplayUnit, FrameSource, Grid, HangingProtocol, OpeningWindow, Previous,
+    SeriesGeometry, SeriesSummary, Slice, StudySummary, WindowChoice, fitting_protocols, hang,
+    select_protocol,
 };
 use viewer_library::{PatientDifference, SeriesId, SeriesRow, StudyId, StudyRow};
 use viewer_types::{Vec3, Window};
 
 /// More are not read from a file.
 const MOST: usize = 500;
+/// Studies with more series of them are not of the usual kind, and would open late.
+const MOST_MAMMOGRAMS: usize = 40;
 
 /// Those of the user, in their order. The list may be empty.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -49,6 +53,22 @@ impl<'de> Deserialize<'de> for Protocols {
     }
 }
 
+/// Side and projection of the first image, for series of mammograms.
+pub(super) type Sides = HashMap<SeriesId, (Option<char>, Option<String>)>;
+
+/// Reads one header for each of the mammograms, as the library does not have the sides. Not on
+/// the thread of the windows.
+pub(super) fn sides_of(series: &[SeriesRow]) -> Sides {
+    let source = viewer_engine::DicomSource::default();
+    let mammograms = series.iter().filter(|s| s.modality == "MG");
+    let first = mammograms.filter_map(|s| Some((s.id, s.representative.as_ref()?)));
+    let read = first.take(MOST_MAMMOGRAMS).filter_map(|(id, image)| {
+        let file = source.header(&image.source).ok()?.file;
+        Some((id, (file.laterality, file.projection.clone())))
+    });
+    read.collect()
+}
+
 /// What a protocol wants for a view, until it is done.
 #[derive(Default)]
 pub(super) struct Hung {
@@ -73,6 +93,7 @@ impl Hung {
     pub fn shown_as_saved(&mut self) {
         *self = Self {
             protocols: Arc::clone(&self.protocols),
+            sides: std::mem::take(&mut self.sides),
             keeps_empty: true,
             alone: true,
             ..Self::default()
@@ -132,6 +153,8 @@ impl StudyView {
             description: Some(s.description.clone()),
             modality: Some(s.modality.clone()),
             plane: None,
+            laterality: self.hung.sides.get(&s.id).and_then(|s| s.0),
+            projection: self.hung.sides.get(&s.id).and_then(|s| s.1.clone()),
             frames: s.frame_count as usize,
         };
         let with_images = self.series.iter().filter(|s| is_shown_first(s));

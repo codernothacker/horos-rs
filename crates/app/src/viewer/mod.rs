@@ -148,9 +148,12 @@ pub enum ViewRequest {
     MenuBar,
 }
 
+/// A study, its series, and what mammograms are placed by.
+type Opened = (StudyRow, Vec<SeriesRow>, hanging::Sides);
+
 /// Results of work on other threads. The numbers tell whether somebody still waits for them.
 pub enum Answer {
-    Study(u64, Result<Box<(StudyRow, Vec<SeriesRow>)>, String>),
+    Study(u64, Result<Box<Opened>, String>),
     /// Images for a tile.
     Frames(u64, Result<Vec<FrameEntry>, String>),
     Arrived(u64, Result<Box<arrivals::Arrived>, String>),
@@ -403,13 +406,18 @@ impl StudyView {
         self.following = None;
         let library = services.library.clone();
         let (view, request, study) = (self.id, self.requests, self.study);
+        let to_hang = !self.laid_out;
         services.tasks.query(move |bus: &Bus| {
             let read = || -> Result<_, viewer_library::Error> {
                 let row = library.study(study)?;
                 let row = row.ok_or(viewer_library::Error::NotFound("study"))?;
                 Ok((row, library.series(study)?))
             };
-            let result = read().map(Box::new).map_err(|e| e.to_string());
+            let result = read().map_err(|e| e.to_string());
+            let result = result.map(|(row, series)| {
+                let sides = to_hang.then(|| hanging::sides_of(&series));
+                Box::new((row, series, sides.unwrap_or_default()))
+            });
             bus.send(Message::View(view, Answer::Study(request, result)));
         });
     }
@@ -475,14 +483,11 @@ impl StudyView {
         }
     }
 
-    fn study_arrived(
-        &mut self,
-        result: Result<Box<(StudyRow, Vec<SeriesRow>)>, String>,
-        services: Services,
-    ) {
+    fn study_arrived(&mut self, result: Result<Box<Opened>, String>, services: Services) {
         match result {
             Ok(study) => {
-                let (row, series) = *study;
+                let (row, series, sides) = *study;
+                self.hung.sides.extend(sides);
                 self.rois.set_locked(row.locked);
                 if self.row.is_some() {
                     self.rois.look_again();

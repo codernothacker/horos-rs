@@ -113,6 +113,8 @@ impl StudyView {
             ui.checkbox(&mut s.reversed, "Wheel the Other Way Round");
             ui.checkbox(&mut s.round, "First Image after the Last One");
             ui.checkbox(&mut s.next_series, "Next Series after the Last Image");
+            let one = "Next Radiograph or Mammogram after the Last Image";
+            ui.checkbox(&mut s.next_projection, one);
             ui.checkbox(&mut s.at_pointer, "Zoom about the Pointer");
         });
         ui.separator();

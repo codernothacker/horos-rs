@@ -51,6 +51,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("viewer.scrolling.reversed", Listed, ""),
     ("viewer.scrolling.round", Listed, ""),
     ("viewer.scrolling.next_series", Listed, ""),
+    ("viewer.scrolling.next_projection", Listed, ""),
     ("viewer.scrolling.at_pointer", Listed, ""),
     ("viewer.sync_window", Listed, ""),
     ("viewer.sync_zoom", Listed, ""),

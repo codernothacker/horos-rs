@@ -243,6 +243,7 @@ fn series_are_hung_by_rule_and_then_by_number() {
         number: Some(number),
         frames: 20,
         plane: PlaneKind::of([0.1, 0.0, -0.99]),
+        ..SeriesSummary::default()
     };
     let series = [
         s(9, "t1 ax GD"),
@@ -268,6 +269,52 @@ fn series_are_hung_by_rule_and_then_by_number() {
     assert_eq!(hang(&brain, &[], 1.6).grid, Grid::new(1, 3));
     assert_eq!(PlaneKind::of([0.0, 0.7, 0.7]), None);
     assert_eq!(PlaneKind::of([0.0, 0.0, 0.0]), None);
+}
+
+/// R CC and L CC in the first row, R MLO and L MLO below, in whatever order they were taken.
+#[test]
+fn mammograms_hang_by_view_and_side() {
+    let study = StudySummary {
+        modalities: vec!["MG".into()],
+        description: None,
+    };
+    let protocols = HangingProtocol::defaults();
+    let protocol = select_protocol(&protocols, &study).unwrap();
+    let hung = |views: &[(char, &'static str)]| {
+        let of = |(i, (side, view)): (usize, &(char, &str))| SeriesSummary {
+            modality: Some("MG".into()),
+            number: Some(i as i32),
+            laterality: Some(*side),
+            projection: Some((*view).into()),
+            frames: 1,
+            ..SeriesSummary::default()
+        };
+        let series: Vec<_> = views.iter().enumerate().map(of).collect();
+        let found = hang(protocol, &series, 1.6);
+        let shown = found.viewports.iter().map(|v| views[v.series.unwrap()]);
+        (found.grid, shown.collect::<Vec<_>>(), found.unplaced)
+    };
+    let usual = [('R', "CC"), ('L', "CC"), ('R', "MLO"), ('L', "MLO")];
+    let taken = [('L', "MLO"), ('L', "CC"), ('R', "MLO"), ('R', "CC")];
+    assert_eq!(hung(&taken), (Grid::new(2, 2), usual.to_vec(), vec![]));
+    // What was taken in addition comes after them, by number.
+    let more = [
+        ('R', "XCCL"),
+        ('L', "ML"),
+        ('L', "MLO"),
+        ('L', "CC"),
+        ('L', "CC"),
+        ('R', "MLO"),
+        ('R', "CC"),
+    ];
+    let found = hung(&more);
+    assert_eq!((found.1, found.2), (usual.to_vec(), vec![0, 1, 4]));
+    // One breast.
+    let one = hung(&[('L', "MLO"), ('L', "CC")]);
+    assert_eq!(one.1, [('L', "CC"), ('L', "MLO")]);
+    // Not known: as they were made.
+    let unknown = [('B', "MLO"), ('R', "SPOT")];
+    assert_eq!(hung(&unknown).1, unknown);
 }
 
 #[test]

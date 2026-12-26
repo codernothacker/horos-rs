@@ -22,6 +22,56 @@ pub struct SeriesSummary {
     pub frames: usize,
     /// See [`PlaneKind::of`].
     pub plane: Option<PlaneKind>,
+    /// `L` or `R`, and how it was taken, such as `CC`. Needed for mammograms only.
+    pub laterality: Option<char>,
+    pub projection: Option<String>,
+}
+
+impl SeriesSummary {
+    /// Place of a mammogram as they hang everywhere: R CC and L CC above R MLO and L MLO, so
+    /// that the breasts lie back to back. The usual views come before others from above or
+    /// from the side.
+    fn place_of_mammogram(&self) -> Option<(u8, bool)> {
+        if self.modality.as_deref() != Some("MG") {
+            return None;
+        }
+        let view = self.projection.as_deref()?.trim().to_uppercase();
+        let left = u8::from(match self.laterality? {
+            'R' => false,
+            'L' => true,
+            _ => return None,
+        });
+        match view.as_str() {
+            "MLO" | "ML" | "LM" | "LMO" => Some((2 + left, view != "MLO")),
+            _ if view.contains("CC") => Some((left, view != "CC")),
+            _ => None,
+        }
+    }
+}
+
+/// The order in which series are placed that no rule names: by number, and mammograms by view
+/// and side, one of each before the second ones.
+fn in_order(series: &[SeriesSummary]) -> Vec<usize> {
+    let by_number = |i: &usize| (series[*i].number.is_none(), series[*i].number, *i);
+    let mut all: Vec<usize> = (0..series.len()).collect();
+    all.sort_by_key(by_number);
+    let places: Vec<_> = series
+        .iter()
+        .map(SeriesSummary::place_of_mammogram)
+        .collect();
+    let mut first = Vec::new();
+    for place in 0..4 {
+        let here = all
+            .iter()
+            .filter(|i| places[**i].is_some_and(|p| p.0 == place));
+        first.extend(
+            here.min_by_key(|i| (places[**i].map(|p| p.1), by_number(i)))
+                .copied(),
+        );
+    }
+    all.retain(|i| !first.contains(i));
+    first.extend(all);
+    first
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,7 +268,7 @@ impl HangingProtocol {
     }
 
     /// Layouts to open with unless the user has others. They leave the order of the series
-    /// alone; only a PET/CT study begins with its CT.
+    /// alone; only a PET/CT study begins with its CT, and mammograms hang by view and side.
     pub fn defaults() -> Vec<Self> {
         let protocol = |name: &str, modalities: &[&str], layout: LayoutRule| Self {
             modalities: modalities.iter().map(|m| (*m).to_owned()).collect(),
@@ -303,10 +353,10 @@ pub struct Hanging {
 }
 
 /// Places series in viewports. Rules come first; the rest fill the remaining cells by series
-/// number. `aspect` is the width / height of the area, for [`LayoutRule::AllSeries`].
+/// number, and mammograms by view and side. `aspect` is the width / height of the area, for [`LayoutRule::AllSeries`].
 pub fn hang(protocol: &HangingProtocol, series: &[SeriesSummary], aspect: f64) -> Hanging {
-    let mut waiting: Vec<usize> = (0..series.len()).collect();
-    waiting.sort_by_key(|i| (series[*i].number.is_none(), series[*i].number));
+    let order = in_order(series);
+    let mut waiting = order.clone();
     let mut viewports = Vec::new();
     for rule in &protocol.series {
         let found = waiting.iter().position(|i| rule.matches(&series[*i]));
@@ -329,7 +379,7 @@ pub fn hang(protocol: &HangingProtocol, series: &[SeriesSummary], aspect: f64) -
     for extra in viewports.drain(grid.cells().min(viewports.len())..) {
         waiting.extend(extra.series);
     }
-    waiting.sort_by_key(|i| (series[*i].number.is_none(), series[*i].number, *i));
+    waiting.sort_by_key(|i| order.iter().position(|o| o == i));
     let shown = viewports.iter().filter_map(|v| v.series);
     let mut again: Vec<usize> = shown.chain(waiting.iter().copied()).collect();
     again.truncate(if protocol.repeat { grid.cells() } else { 0 });

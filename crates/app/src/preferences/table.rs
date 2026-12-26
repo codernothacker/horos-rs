@@ -333,6 +333,8 @@ pub static ENTRIES: &[Entry] = &[
         viewer.scrolling.round),
     switch!(Mouse, "Next series after the last image", "wheel scroll", "",
         viewer.scrolling.next_series),
+    switch!(Mouse, "Next radiograph or mammogram after the last image", "wheel scroll series",
+        "CR, DR, DX, MG, RF and OT", viewer.scrolling.next_projection),
     switch!(Mouse, "Zoom about the pointer", "wheel scroll centre center",
         "Otherwise about the middle of the image.", viewer.scrolling.at_pointer),
     number!(Mouse, "Magnifying glass enlarges", "magnifier loupe", "",
