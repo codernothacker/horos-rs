@@ -518,14 +518,14 @@ fn distances(inside: &[bool], wanted: bool, width: usize, height: usize) -> Vec<
 
 /// The lowest of many parabolas.
 #[derive(Default)]
-struct Lower {
+pub(crate) struct Lower {
     tops: Vec<usize>,
     from: Vec<f64>,
     out: Vec<f64>,
 }
 
 impl Lower {
-    fn transform(&mut self, f: &[f64]) -> &[f64] {
+    pub(crate) fn transform(&mut self, f: &[f64]) -> &[f64] {
         self.tops.clear();
         self.from.clear();
         for q in 0..f.len() {

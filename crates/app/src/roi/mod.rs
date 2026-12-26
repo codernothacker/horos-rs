@@ -58,7 +58,10 @@ mod sheet;
 mod store;
 pub use store::{SavedRois, images_with_rois, measured};
 mod slab;
-pub use values::of_measurement as value_of;
+pub mod solid;
+pub use values::{
+    area as area_text, length as length_text, number as number_text, of_measurement as value_of,
+};
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
@@ -82,7 +85,7 @@ pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
 pub use list::{WIDTH as LIST_WIDTH, kind};
-pub use paper::{Drawing, InLibrary, Sheet};
+pub use paper::{Drawing, InLibrary, InVolume, Sheet};
 pub use places::left_out;
 pub use settings::{Names, Settings};
 pub use worker::Answer;
@@ -90,7 +93,9 @@ pub use worker::Answer;
 #[cfg(test)]
 pub use paper::save_elsewhere;
 #[cfg(test)]
-pub use store_tests::{printed_kinds as all_kinds, save_one_on_every_image, saved_regions};
+pub use store_tests::{
+    printed_kinds as all_kinds, save_on_images, save_one_on_every_image, saved_regions,
+};
 
 pub use bar::{TOOLS, usual_key};
 

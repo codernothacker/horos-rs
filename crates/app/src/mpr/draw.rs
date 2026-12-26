@@ -234,7 +234,7 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
     let plane = scene.planes.output(view).plane;
     scene.pointer = Some((view, plane.pixel_to_patient(pixel[0], pixel[1])));
     if scene.grab.is_none() {
-        scene.aim(view, place, pointer);
+        scene.aim(view, place, pointer, false);
     }
     let zoom = ui.input(|i| i.zoom_delta());
     if zoom != 1.0 {
@@ -382,7 +382,7 @@ fn drag(ui: &Ui, scene: &mut Scene, view: View, grab: Grab, place: Place, respon
             scene.wheel += by.y / POINTS_PER_SLICE;
             scroll(scene, view);
         }
-        Grab::Measure => scene.aim(view, place, pointer),
+        Grab::Measure => scene.aim(view, place, pointer, true),
         // Also when the pointer stands still, see there.
         Grab::End => {}
     }
@@ -516,9 +516,6 @@ pub fn view(
     if with_lines && input.mouse_position && scene.grab.is_none() {
         pointer(&painter, scene, out, place);
     }
-    if has_picture || input.gfx.is_none() {
-        scene.paint_measures(&painter, out, place);
-    }
     if input.framed && scene.active == out.view {
         let line = Stroke::new(FRAME, colour(out.view));
         painter.rect_stroke(rect, 0.0, line, StrokeKind::Inside);
@@ -553,6 +550,11 @@ pub fn view(
         scales(&painter, out, place, &mut taken);
     }
     banner(&painter, rect, &marks, &mut taken);
+    if has_picture || input.gfx.is_none() {
+        // Names that somebody has typed can be those of persons.
+        let names = input.patient.is_some();
+        scene.paint_measures(&painter, out, place, names, &mut taken);
+    }
     if with_lines {
         painter.set(behind, lines(out, place, &texts));
     }

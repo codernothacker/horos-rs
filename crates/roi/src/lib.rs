@@ -43,6 +43,7 @@
 //! [`Shape`] take it as it is, straight between its points.
 
 mod archiver;
+mod body;
 mod fill;
 pub mod horos;
 mod layer;
@@ -59,6 +60,7 @@ pub mod typedstream;
 mod ultrasound;
 mod volume;
 
+pub use body::{Bodies, MOST_BODIES, bodies};
 pub use layer::{Layer, Picture, PictureError};
 pub use mask::Mask;
 pub use measure::{

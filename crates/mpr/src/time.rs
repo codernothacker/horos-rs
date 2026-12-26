@@ -356,6 +356,11 @@ impl PhaseStore {
         &self.plan
     }
 
+    /// The same for a thread that reads the phases on its own.
+    pub fn shared_plan(&self) -> Arc<TimePlan> {
+        Arc::clone(&self.plan)
+    }
+
     /// Number of phases that are kept at once.
     pub fn capacity(&self) -> usize {
         self.capacity

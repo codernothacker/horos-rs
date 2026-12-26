@@ -6,6 +6,7 @@
 
 mod arrange;
 mod base;
+mod beat3d;
 mod browser;
 mod combine;
 mod compare;
@@ -46,6 +47,7 @@ mod serve;
 mod settings;
 mod share;
 mod shutter;
+mod space3d;
 mod tools;
 mod video;
 mod viewer;
@@ -524,6 +526,9 @@ impl Flow {
             FlowPart::Volume3d => volume3d::steps(),
             FlowPart::Fly => fly::steps(),
             FlowPart::Fused3d => fused3d::steps(),
+            FlowPart::Space3d => space3d::steps(),
+            FlowPart::Bodies3d => space3d::bodies(),
+            FlowPart::Beat3d => beat3d::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),

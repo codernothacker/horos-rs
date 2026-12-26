@@ -20,6 +20,41 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, channel,
 use viewer_flight::Key;
 use viewer_library::{SeriesId, StudyId};
 
+/// Asks for a file for a film, or for a folder where films cannot be written.
+pub fn ask_file(
+    title: &str,
+    name: &str,
+    services: &Services,
+    wake: impl Fn() + Send + 'static,
+) -> Result<(Format, Receiver<Option<PathBuf>>), String> {
+    let format = match encoder() {
+        Ok(()) => Format::Mp4,
+        Err(_) => Format::Png,
+    };
+    // Made on this thread, as macOS demands, and awaited on another one.
+    let dialog = rfd::AsyncFileDialog::new();
+    let dialog: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> = match format {
+        Format::Mp4 => Box::pin(
+            dialog
+                .set_title(title)
+                .add_filter("MP4", &["mp4"])
+                .set_file_name(name)
+                .save_file(),
+        ),
+        _ => Box::pin(
+            dialog
+                .set_title("No MP4 on this computer: where to make a folder for the images")
+                .pick_folder(),
+        ),
+    };
+    let (sender, answer) = channel();
+    services.tasks.detached("film-dialog", move |_| {
+        let _ = sender.send(pollster::block_on(dialog).map(|f| f.path().to_owned()));
+        wake();
+    })?;
+    Ok((format, answer))
+}
+
 /// Pictures that wait for being written. Each holds textures.
 const WAITING: usize = 2;
 
@@ -30,8 +65,8 @@ pub struct Turning {
     pub seconds: f64,
     asking: Option<Receiver<Option<PathBuf>>>,
     format: Format,
-    /// The question is about the flight.
-    of_flight: bool,
+    /// What the question is about.
+    of: Route,
     /// What needs no question.
     given: Option<(Goal, Route)>,
     film: Option<Film>,
@@ -46,7 +81,7 @@ impl Default for Turning {
             seconds: 6.0,
             asking: None,
             format: Format::default(),
-            of_flight: false,
+            of: Route::Turn,
             given: None,
             film: None,
             job: None,
@@ -62,6 +97,8 @@ pub enum Route {
     Turn,
     /// Along the keys of Fly Thru.
     Flight,
+    /// Each phase of a series in time once, seen from where the window looks.
+    Phases,
 }
 
 /// Where the pictures go.
@@ -77,6 +114,7 @@ struct Before {
     eye: Eye,
     key: Box<Key<KeyState>>,
     frame: u32,
+    phase: usize,
 }
 
 struct Film {
@@ -118,39 +156,15 @@ impl Scene {
     /// Asks for a file, or for a folder where films cannot be written.
     pub fn ask_for_film(&mut self, route: Route, services: &Services) -> Result<(), String> {
         let turning = &mut self.turning;
-        turning.of_flight = route == Route::Flight;
+        turning.of = route;
         let (title, name) = match route {
             Route::Turn => ("Save the turning picture", "3d-turning.mp4"),
             Route::Flight => ("Save the flight", "fly-thru.mp4"),
+            Route::Phases => ("Save the phases", "3d-phases.mp4"),
         };
-        turning.format = match encoder() {
-            Ok(()) => Format::Mp4,
-            Err(_) => Format::Png,
-        };
-        // Made on this thread, as macOS demands, and awaited on another one.
-        let dialog = rfd::AsyncFileDialog::new();
-        let dialog: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> =
-            match turning.format {
-                Format::Mp4 => Box::pin(
-                    dialog
-                        .set_title(title)
-                        .add_filter("MP4", &["mp4"])
-                        .set_file_name(name)
-                        .save_file(),
-                ),
-                _ => Box::pin(
-                    dialog
-                        .set_title("No MP4 on this computer: where to make a folder for the images")
-                        .pick_folder(),
-                ),
-            };
-        let (sender, answer) = channel();
         let wake = Arc::clone(&self.wake);
-        services.tasks.detached("3d-film-dialog", move |_| {
-            let _ = sender.send(pollster::block_on(dialog).map(|f| f.path().to_owned()));
-            wake();
-        })?;
-        turning.asking = Some(answer);
+        let (format, answer) = ask_file(title, name, services, move || wake())?;
+        (turning.format, turning.asking) = (format, Some(answer));
         turning.said = None;
         Ok(())
     }
@@ -165,10 +179,7 @@ impl Scene {
             return None;
         }
         self.turning.asking = None;
-        let route = match self.turning.of_flight {
-            true => Route::Flight,
-            false => Route::Turn,
-        };
+        let route = self.turning.of;
         let goal = Goal::File(picked.ok()??, self.turning.format);
         Some((goal, route))
     }
@@ -198,11 +209,21 @@ impl Scene {
                 f64::from(turn) / self.turning.seconds.clamp(1.0, 60.0),
             ),
             Route::Flight => (self.fly.flight.count(), self.fly.rate.clamp(0.5, 60.0)),
+            Route::Phases => match &self.phases {
+                Some(p) => (p.len() as u32, p.per_second.clamp(0.5, 60.0)),
+                None => return Err("This is not a series in time.".into()),
+            },
         };
         if count == 0 {
             return Err("A flight needs two key positions.".into());
         }
         self.fly.stop();
+        self.play_phases(false);
+        // What the pictures have to look like, whatever is changed until they are taken.
+        let asked = self.wanted(gfx).filter(|_| route == Route::Phases);
+        if route == Route::Phases && asked.is_none() {
+            return Err("The picture is not finished yet.".into());
+        }
         let (sender, drawings) = sync_channel::<Box<Drawing>>(WAITING);
         let (done, job) = channel();
         let (gfx, wake) = (Arc::clone(gfx), Arc::clone(&self.wake));
@@ -248,7 +269,11 @@ impl Scene {
                         let failed = |e: String| Trouble::Failed(e);
                         let sources = Sources::open(&library, *series, top);
                         let sources = sources.map_err(failed)?;
-                        let mut made = Series::new(&library, "Fly Thru").map_err(failed)?;
+                        let (name, what) = match route {
+                            Route::Phases => ("3D phases", "The phases are"),
+                            _ => ("Fly Thru", "The flight is"),
+                        };
+                        let mut made = Series::new(&library, name).map_err(failed)?;
                         for _ in 0..count {
                             let (pixels, about) = next()?;
                             made.add(&sources, &pixels, &about).map_err(failed)?;
@@ -256,7 +281,7 @@ impl Scene {
                         // Not before all of them are there, so that no part of a flight can be
                         // taken for the whole.
                         made.take_in(&library, sources.study).map_err(failed)?;
-                        Ok("The flight is in the study, in the series \"Fly Thru\".".into())
+                        Ok(format!("{what} in the study, in the series \"{name}\"."))
                     };
                     let result = write();
                     bus.send(Message::Request(Request::LibraryChanged));
@@ -274,18 +299,21 @@ impl Scene {
                 eye: self.eye,
                 key: Box::new(self.key()),
                 frame: self.fly.frame,
+                phase: self.phases.as_ref().map_or(0, |p| p.shown()),
             },
             held: self.eye,
             count,
             done: 0,
             to: Some(sender),
             next: None,
-            asked: None,
+            asked,
             scale,
             patient: patient.map(str::to_owned),
         });
-        if route == Route::Flight {
-            self.go_to_frame(0);
+        match route {
+            Route::Flight => self.go_to_frame(0),
+            Route::Phases => self.go_to_phase(0),
+            Route::Turn => {}
         }
         (self.turning.job, self.turning.said) = (Some(job), None);
         Ok(())
@@ -297,7 +325,16 @@ impl Scene {
             self.show_key(&before.key.pose, &before.key.state);
             self.fly.frame = before.frame;
         }
+        if route == Route::Phases {
+            self.go_to_phase(before.phase);
+        }
         self.eye = before.eye;
+    }
+
+    fn go_to_phase(&mut self, phase: usize) {
+        if let Some(phases) = &mut self.phases {
+            phases.go(phase);
+        }
     }
 
     pub fn stop_film(&mut self) {
@@ -336,7 +373,13 @@ impl Scene {
         if let Some(drawing) = drawing {
             // The first picture is as the window was.
             let now = self.wanted(gfx);
-            let same = now.is_some() && (film.done == 0 || film.asked == now);
+            let same = match (&film.asked, &now) {
+                (Some(asked), Some(now)) if film.route == Route::Phases => {
+                    let phase = self.phases.as_ref().map(|p| p.shown());
+                    now.is_alike(asked) && phase == Some(film.done as usize)
+                }
+                (asked, now) => now.is_some() && (film.done == 0 || asked == now),
+            };
             if !same {
                 // What the user has done stays.
                 if film.route == Route::Turn {
@@ -365,8 +408,12 @@ impl Scene {
                                 self.eye.turn_by(part * std::f64::consts::TAU, &self.body);
                             }
                             Route::Flight => self.go_to_frame(film.done),
+                            Route::Phases => self.go_to_phase(film.done as usize),
                         }
-                        film.asked = self.wanted(gfx);
+                        // The next phase is another volume, seen in the same way.
+                        if film.route != Route::Phases {
+                            film.asked = self.wanted(gfx);
+                        }
                     }
                 }
                 // The writer wakes this window when it has room.

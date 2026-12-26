@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use viewer_types::{PlaneGeometry, dot};
 
 /// Slices closer than this are at the same position.
-const SAME_POSITION_MM: f64 = 1e-4;
+pub(crate) const SAME_POSITION_MM: f64 = 1e-4;
 
 /// Area of an ROI on one slice.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -216,39 +216,35 @@ pub fn volume_over_series(
 /// Most pixels that the overlap check looks at, which needs one bit for each.
 const MAX_CHECKED: u64 = 1 << 30;
 
+/// Whole-pixel box around a shape: left, top, right, bottom.
+pub(crate) fn edges(shape: &Shape) -> [f64; 4] {
+    if let Shape::Brush(m) = shape {
+        let (x, y, w, h) = m.bounds();
+        let (x, y) = (f64::from(x), f64::from(y));
+        return [x, y, x + f64::from(w), y + f64::from(h)];
+    }
+    let none = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    shape.handles().into_iter().fold(none, |b, p| {
+        [
+            b[0].min(p.x.floor()),
+            b[1].min(p.y.floor()),
+            b[2].max(p.x.ceil() + 1.0),
+            b[3].max(p.y.ceil() + 1.0),
+        ]
+    })
+}
+
 /// Whether any two shapes share a pixel, also outside the image.
 fn overlap(shapes: &[&Shape]) -> Result<bool, VolumeError> {
     if shapes.len() < 2 {
         return Ok(false);
     }
-    // Whole-pixel box around each shape: left, top, right, bottom.
-    let mut boxes = Vec::with_capacity(shapes.len());
-    for shape in shapes {
-        let b = match shape {
-            Shape::Brush(m) => {
-                let (x, y, w, h) = m.bounds();
-                let (x, y) = (f64::from(x), f64::from(y));
-                [x, y, x + f64::from(w), y + f64::from(h)]
-            }
-            _ => shape.handles().into_iter().fold(
-                [
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                ],
-                |b, p| {
-                    [
-                        b[0].min(p.x.floor()),
-                        b[1].min(p.y.floor()),
-                        b[2].max(p.x.ceil() + 1.0),
-                        b[3].max(p.y.ceil() + 1.0),
-                    ]
-                },
-            ),
-        };
-        boxes.push(b);
-    }
+    let boxes: Vec<[f64; 4]> = shapes.iter().map(|s| edges(s)).collect();
     let meet =
         |a: &[f64; 4], b: &[f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
     // Only shapes whose boxes meet another box can overlap.

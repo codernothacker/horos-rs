@@ -3,6 +3,7 @@
 
 use super::crop::{Crop, Side};
 use super::curve::Curve;
+use super::draw::spot;
 use super::gpu::{Detail, Shown, display, plain};
 use super::save::{Pixels, with_extension, write_png};
 use super::scene::{Chosen, Marked};
@@ -25,11 +26,11 @@ use viewer_render::{ViewFrom, headless, memory, wgpu};
 use viewer_surface::Format;
 use viewer_types::Vec3;
 
-fn program(folder: &Path) -> Program {
+pub fn program(folder: &Path) -> Program {
     testing::with_data(folder, data::STUDIES, data::make)
 }
 
-fn series(p: &mut Program, study: u32, description: &str) -> SeriesId {
+pub fn series(p: &mut Program, study: u32, description: &str) -> SeriesId {
     let found = app(p).with_features(|_, cx| {
         let library = cx.services.library;
         let uid = format!("2.25.301794261948172.{study}");
@@ -53,7 +54,7 @@ fn start(p: &mut Program, study: u32, description: &str) -> u32 {
     app(p).features.volume3d.last
 }
 
-fn open(p: &mut Program, study: u32, description: &str) -> u32 {
+pub fn open(p: &mut Program, study: u32, description: &str) -> u32 {
     let tab = start(p, study, description);
     until(p, "the 3D window", settled);
     p.step();
@@ -84,9 +85,9 @@ pub fn at(scene: &Scene, pixel: [f64; 2]) -> Pos2 {
     )
 }
 
-fn pixel_of(scene: &Scene, point: Vec3) -> [f64; 2] {
+pub fn pixel_of(scene: &Scene, point: Vec3) -> [f64; 2] {
     let camera = scene.seen();
-    camera.pixel_of(scene.size(), point).unwrap().unwrap()
+    camera.pixel_of(scene.seen_size(), point).unwrap().unwrap()
 }
 
 fn letters(scene: &Scene) -> [String; 4] {
@@ -770,7 +771,7 @@ fn a_click_finds_the_point_and_moves_mpr() {
     p.run_steps(3);
     let press = |p: &mut Program, point| {
         let s = scene(p, tab);
-        let to = at(s, pixel_of(s, point));
+        let to = spot(s, pixel_of(s, point));
         p.hover_at(to);
         for pressed in [true, false] {
             p.event(Event::PointerButton {
@@ -867,7 +868,7 @@ fn a_click_belongs_to_the_picture_that_was_clicked() {
     };
     let place = |p: &mut Program| {
         let s = scene(p, tab);
-        at(s, pixel_of(s, data::SPHERE))
+        spot(s, pixel_of(s, data::SPHERE))
     };
     let answer = |p: &mut Program| {
         until(p, "the point", |a| {
@@ -917,15 +918,15 @@ fn a_click_belongs_to_the_picture_that_was_clicked() {
 
     // The button goes down on this picture and up on the next one.
     // Not with events, as egui takes a long press for no click.
-    scene(&mut p, tab).press();
+    let pixel = pixel_of(scene(&mut p, tab), data::SPHERE);
+    scene(&mut p, tab).press(Some(pixel));
     gfx.no_rendering.store(false, Ordering::Relaxed);
     until(&mut p, "the picture", settled);
     assert_eq!(
         scene(&mut p, tab).title(),
         "Volume rendering. From the patient's left"
     );
-    let pixel = pixel_of(scene(&mut p, tab), data::SPHERE);
-    scene(&mut p, tab).pick(&gfx, pixel);
+    scene(&mut p, tab).pick(&gfx);
     assert!(matches!(answer(&mut p), Marked::Nothing(_)));
 
     // On a draft, while something else is wanted already.
@@ -939,9 +940,9 @@ fn a_click_belongs_to_the_picture_that_was_clicked() {
     s.look_from(ViewFrom::Left);
     let to = place(&mut p);
     p.hover_at(to);
-    scene(&mut p, tab).press();
     let pixel = pixel_of(scene(&mut p, tab), data::SPHERE);
-    scene(&mut p, tab).pick(&gfx, pixel);
+    scene(&mut p, tab).press(Some(pixel));
+    scene(&mut p, tab).pick(&gfx);
     let found = from_middle(answer(&mut p));
     assert!(is_front(found), "{found:?}");
 
@@ -953,6 +954,93 @@ fn a_click_belongs_to_the_picture_that_was_clicked() {
     button(&mut p, to, false);
     let found = from_middle(answer(&mut p));
     assert!(is_left(found), "{found:?}");
+}
+
+/// The volume can get another place while the picture for it is still being made. A click then
+/// belongs to what was under the pointer when the button went down.
+#[test]
+fn a_click_is_where_the_picture_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let event = |p: &mut Program, pos, pressed| {
+        p.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    };
+    let found = |p: &mut Program| {
+        until(p, "the point", |a| {
+            let scene = a.features.volume3d.window(tab).and_then(|w| w.scene());
+            scene.is_some_and(|s| s.marked.is_some())
+        });
+        match scene(p, tab).marked.take().unwrap() {
+            Marked::Point(at, _) => [at[0], at[2]],
+            Marked::Nothing(why) => panic!("{why}"),
+        }
+    };
+    let is_there = |what: &str, [x, z]: [f64; 2]| {
+        let [to_x, _, to_z] = data::SPHERE;
+        assert!((x - to_x).hypot(z - to_z) < 1.0, "{what}: {x} {z}");
+    };
+    // No other picture can come from here on.
+    gfx.no_rendering.store(true, Ordering::Relaxed);
+    let s = scene(&mut p, tab);
+    let then = s.size();
+    s.mode = Mode::Volume;
+    // The panel takes a part of the width: the old picture is smaller now, and in the middle.
+    p.key_press(Key::X);
+    p.run_steps(4);
+    let to = |p: &mut Program| {
+        let s = scene(p, tab);
+        spot(s, pixel_of(s, data::SPHERE))
+    };
+    let s = scene(&mut p, tab);
+    assert!(
+        s.size() != then && s.seen_size() == then,
+        "{:?} {then:?}",
+        s.size()
+    );
+    s.tool = super::scene::Tool::Turn;
+    // On the old picture at its new place.
+    let pos = to(&mut p);
+    p.hover_at(pos);
+    event(&mut p, pos, true);
+    p.step();
+    event(&mut p, pos, false);
+    p.step();
+    is_there("moved before", found(&mut p));
+
+    // The place changes between down and up.
+    let pos = to(&mut p);
+    event(&mut p, pos, true);
+    p.step();
+    p.set_size(SMALL - vec2(80.0, 30.0));
+    p.step();
+    assert!(to(&mut p).distance(pos) > 10.0);
+    event(&mut p, pos, false);
+    p.step();
+    is_there("moved between", found(&mut p));
+
+    // And in the frame in which the button goes down.
+    let pos = to(&mut p);
+    p.hover_at(pos);
+    p.step();
+    p.set_size(SMALL);
+    event(&mut p, pos, true);
+    p.step();
+    assert!(to(&mut p).distance(pos) > 10.0);
+    event(&mut p, pos, false);
+    p.step();
+    is_there("moved at the same time", found(&mut p));
+    assert_eq!(scene(&mut p, tab).seen_size(), then);
+    gfx.no_rendering.store(false, Ordering::Relaxed);
 }
 
 /// Until there is a picture for the new size, the old one is shown in its own shape, and all
@@ -1219,7 +1307,7 @@ fn a_click_removes_bone_and_only_that() {
     until(&mut p, "the picture", settled);
     let press = |p: &mut Program, point| {
         let s = scene(p, tab);
-        let to = at(s, pixel_of(s, point));
+        let to = spot(s, pixel_of(s, point));
         p.hover_at(to);
         for pressed in [true, false] {
             p.event(Event::PointerButton {
@@ -1291,8 +1379,8 @@ fn a_click_goes_through_soft_tissue_to_the_bone_behind() {
     let click_on = |p: &mut Program, point: Vec3| {
         let s = scene(p, tab);
         let pixel = pixel_of(s, point);
-        s.press();
-        s.pick(&gfx, pixel);
+        s.press(Some(pixel));
+        s.pick(&gfx);
         until(p, "the answer", settled);
         p.step();
         until(p, "the cut", settled);

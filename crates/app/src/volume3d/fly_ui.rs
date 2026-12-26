@@ -24,8 +24,6 @@ fn small(ui: &mut Ui, text: &str) {
 }
 
 pub fn panel(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
-    // The boxes and the rail of the slider would have the colour of the panel.
-    ui.visuals_mut().widgets.inactive.bg_fill = theme::PRESSED;
     // A flight that is being written changes the view all the time.
     let busy = scene.turning.is_busy();
     if scene.endo.is_some() {

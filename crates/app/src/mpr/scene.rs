@@ -285,6 +285,7 @@ pub struct Scene {
     pub tool: Drag,
     pub measures: Measures,
     pub saving: Saving,
+    pub filming: super::film::Filming,
     /// Whether a view shows the lines of the other planes.
     pub axis: [bool; 3],
     /// See [`super::Settings::sync_zoom`].
@@ -325,6 +326,7 @@ impl Scene {
             tool: Drag::Levels,
             measures: Measures::default(),
             saving: Saving::default(),
+            filming: super::film::Filming::default(),
             axis: [true; 3],
             sync_zoom: false,
             pointer: None,

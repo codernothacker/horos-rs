@@ -24,11 +24,12 @@ use viewer_mpr::SeriesVolume;
 use viewer_render::wgpu;
 use viewer_render::{
     Affine2, Camera, CropBox, DisplayParams, FULL, Glass, GpuClut, GpuImage, GpuVolume,
-    Interpolation, Layer, Overlay, Pick, Preparation, Quality, RayMode, RaycastJob, RaycastPasses,
-    RaycastTarget, Raycaster, RenderError, Renderer, ScalarFormat, Top, TransferFunction, ViewSlot,
-    ViewTransform, VolumeMask, VolumeOptions, VolumeShape, headless,
+    Interpolation, Isosurface, Layer, MOST_BODIES, MOST_SURFACES, Overlay, Pick, Preparation,
+    Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, RenderError, Renderer,
+    ScalarFormat, Shading, Solids, Top, TransferFunction, ViewSlot, ViewTransform, VolumeMask,
+    VolumeOptions, VolumeShape, headless,
 };
-use viewer_types::Volume;
+use viewer_types::{Vec3, Volume};
 
 /// How much work the adapter gets, in samples as `viewer-render` counts them.
 #[derive(Clone, Copy, Debug)]
@@ -124,10 +125,11 @@ pub struct Gfx {
     /// Of [`CLUTS`], those that were needed until now.
     cluts: Mutex<BTreeMap<(usize, Opacity), GpuClut>>,
     pace: Pace,
-    /// For projections, for volume rendering, and for that with another series in it.
-    speeds: Mutex<[Speed; 3]>,
+    /// For projections, for volume rendering, for that with another series in it, and for that
+    /// with bodies or surfaces.
+    speeds: Mutex<[Speed; 4]>,
     /// What `viewer-render` measured, samples in a second.
-    trials: Mutex<[Option<f64>; 3]>,
+    trials: Mutex<[Option<f64>; 4]>,
     /// How many pictures were handed out.
     pictures: AtomicU64,
     /// Somebody waits for the shader for volume rendering.
@@ -136,6 +138,9 @@ pub struct Gfx {
     making_pair: AtomicBool,
     /// It could not be made. Then the picture says why.
     no_pair: AtomicBool,
+    /// The same for bodies and surfaces.
+    making_solids: AtomicBool,
+    no_solids: AtomicBool,
     /// As if the shader for volume rendering was still being made.
     #[cfg(test)]
     pub no_rendering: AtomicBool,
@@ -217,6 +222,7 @@ impl Speed {
 const PROJECTION: usize = 0;
 const RENDERING: usize = 1;
 const TOGETHER: usize = 2;
+const WITHIN: usize = 3;
 
 /// Volumes and pictures cannot be compared, so each gets a number.
 static NUMBERS: AtomicU64 = AtomicU64::new(1);
@@ -243,12 +249,14 @@ impl Gfx {
             caster,
             cluts: Mutex::default(),
             pace,
-            speeds: Mutex::new([Speed::START; 3]),
+            speeds: Mutex::new([Speed::START; 4]),
             trials: Mutex::default(),
             pictures: AtomicU64::new(0),
             rendering_wanted: AtomicBool::new(false),
             making_pair: AtomicBool::new(false),
             no_pair: AtomicBool::new(false),
+            making_solids: AtomicBool::new(false),
+            no_solids: AtomicBool::new(false),
             #[cfg(test)]
             no_rendering: AtomicBool::new(false),
             device: device.clone(),
@@ -320,6 +328,42 @@ impl Gfx {
             .caster
             .prepare_with_top(device, queue, volume, top, masked)?;
         self.learn(made, TOGETHER);
+        Ok(())
+    }
+
+    /// The same for bodies and surfaces, which have a shader of their own.
+    pub fn is_ready_with_solids(self: &Arc<Self>, wanted: &Wanted) -> bool {
+        let masked = wanted.mask.is_some();
+        if wanted.within.is_none()
+            || self.caster.is_ready_with_solids(&wanted.volume, masked)
+            || self.no_solids.load(Ordering::Relaxed)
+        {
+            return true;
+        }
+        if !self.making_solids.swap(true, Ordering::Relaxed) {
+            let (gfx, volume) = (Arc::clone(self), wanted.volume.clone());
+            let thread = std::thread::Builder::new().name("3d-solids".into());
+            let started = thread.spawn(move || {
+                let made = caught(|| gfx.prepare_solids(&volume, masked));
+                drop(volume);
+                gfx.no_solids.store(made.is_err(), Ordering::Relaxed);
+                gfx.making_solids.store(false, Ordering::Relaxed);
+                (gfx.wake)();
+            });
+            if started.is_err() {
+                self.no_solids.store(true, Ordering::Relaxed);
+            }
+        }
+        false
+    }
+
+    /// Makes that shader. Waits for it.
+    pub fn prepare_solids(&self, volume: &GpuVolume, masked: bool) -> Result<(), RenderError> {
+        let (device, queue) = (&self.device, &self.queue);
+        let made = self
+            .caster
+            .prepare_with_solids(device, queue, volume, masked)?;
+        self.learn(made, WITHIN);
         Ok(())
     }
 
@@ -601,6 +645,8 @@ pub struct Wanted {
     pub mask: Option<(VolumeMask, u64)>,
     /// Another series.
     pub top: Option<OnTop>,
+    /// ROIs as bodies, and surfaces. Never beside a series on top.
+    pub within: Option<Within>,
     pub size: [u32; 2],
 }
 
@@ -610,6 +656,54 @@ pub struct OnTop {
     pub volume: GpuVolume,
     pub number: u64,
     pub how: How,
+}
+
+/// Bodies on the graphics device, and what they were made of. The number tells them from others.
+#[derive(Clone)]
+pub struct SentBodies {
+    pub bodies: viewer_render::Bodies,
+    pub shape: Arc<viewer_roi::Bodies>,
+    pub number: u64,
+}
+
+/// Bodies and surfaces in a volume rendering.
+#[derive(Clone)]
+pub struct Within {
+    pub sent: Option<SentBodies>,
+    pub paints: [viewer_render::Paint; MOST_BODIES],
+    pub surfaces: [Option<Isosurface>; MOST_SURFACES],
+    pub light: Shading,
+    /// Without the volume around them.
+    pub alone: bool,
+}
+
+impl PartialEq for Within {
+    fn eq(&self, other: &Self) -> bool {
+        let number = |w: &Self| w.sent.as_ref().map(|s| s.number);
+        number(self) == number(other)
+            && self.paints == other.paints
+            && self.surfaces == other.surfaces
+            && self.light == other.light
+            && self.alone == other.alone
+    }
+}
+
+impl Within {
+    pub fn solids(&self) -> Solids<'_> {
+        Solids {
+            bodies: self.sent.as_ref().map(|s| &s.bodies),
+            paints: self.paints,
+            surfaces: self.surfaces,
+            light: self.light,
+            alone: self.alone,
+        }
+    }
+
+    /// How deep a place is inside of each body.
+    pub fn depth(&self, at: Vec3) -> [f64; MOST_BODIES] {
+        let sent = self.sent.as_ref();
+        sent.map_or([-0.5; MOST_BODIES], |s| s.shape.at(at))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -635,6 +729,7 @@ impl PartialEq for Wanted {
             && self.crop == other.crop
             && self.cuts() == other.cuts()
             && self.top == other.top
+            && self.within == other.within
             && self.size == other.size
     }
 }
@@ -645,8 +740,19 @@ impl Wanted {
         self.mask.as_ref().map(|m| m.1)
     }
 
+    /// The same view of what may be another volume with the same grid.
+    pub fn is_alike(&self, other: &Self) -> bool {
+        let number = self.number;
+        let other = Self {
+            number,
+            ..other.clone()
+        };
+        *self == other
+    }
+
     fn kind(&self) -> usize {
         match (&self.mode, &self.top) {
+            _ if self.within.is_some() => WITHIN,
             (RayMode::Projection { .. }, _) => PROJECTION,
             (RayMode::Volume(_), None) => RENDERING,
             (RayMode::Volume(_), Some(_)) => TOGETHER,
@@ -658,6 +764,7 @@ impl Wanted {
         let job = RaycastJob {
             crop: self.crop,
             mask: self.mask.as_ref().map(|m| &m.0),
+            solids: self.within.as_ref().map(Within::solids),
             ..RaycastJob::new(&self.volume, self.camera, self.mode.clone(), quality)
         };
         match &self.top {
@@ -705,7 +812,11 @@ impl Wanted {
             RayMode::Projection { .. } => 1,
             RayMode::Volume(look) if look.shading.is_some() => 8,
             RayMode::Volume(_) => 2,
-        } + if job.top.is_some() { 2 } else { 0 };
+        } + if job.top.is_some() || job.solids.is_some() {
+            2
+        } else {
+            0
+        };
         let [w, h] = quality.size(self.size).map(u64::from);
         w * h * each * ((job.longest() / job.gap).ceil() as u64 + 1)
     }

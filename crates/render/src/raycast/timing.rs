@@ -114,6 +114,7 @@ fn measure_way(
     let started = Instant::now();
     let text = source(kind, places, way);
     let all = Places {
+        solids: false,
         bricks: places,
         masked: false,
         top: 0,

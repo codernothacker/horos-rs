@@ -3,11 +3,14 @@
 use super::cuts::Cuts;
 use super::fusion::{Adding, SavedOver};
 use super::gpu::{Detail, Gfx};
+use super::phases::Phases;
 use super::scene::{Mode, SavedScene, Scene};
 use crate::browser::date;
 use crate::feature::{Command, Kind, Request};
 use crate::mpr::Loaded;
-use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load};
+use crate::mpr::Mpr;
+use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load, phases_with};
+use crate::mpr::measure::Store;
 use crate::roi::AsOf;
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
@@ -15,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use viewer_engine::person_name;
-use viewer_library::{SeriesId, SeriesRow};
+use viewer_library::{SeriesId, SeriesRow, StudyId};
 use viewer_mpr::{BuildError, BuildOptions, Frames, Job, Selection, SeriesVolume, Split, TimePlan};
 use viewer_render::GpuVolume;
 
@@ -82,6 +85,8 @@ pub enum Stage {
     Finding,
     Loading(Loading),
     Parts(Parts),
+    /// All of them, one after the other. The first one is on its way.
+    Phases(Box<Phases>),
     /// Why there is nothing to show, and whether another try can help.
     Failed(String, bool),
     Ready(Box<Scene>),
@@ -98,11 +103,21 @@ pub struct Window {
     pub(super) saved_over: Option<SavedOver>,
     /// The one that was picked.
     part: Option<usize>,
+    /// All phases are to be shown, beginning with this one.
+    pub(super) in_time: Option<usize>,
+    /// Why they cannot be.
+    pub no_phases: Option<String>,
     saved: Option<SavedScene>,
     /// Without anything saved.
     pub first: First,
+    /// The name of the ROIs that it was opened for.
+    pub body: Option<String>,
     /// When the volume shows only a part of the series.
     note: Option<String>,
+    /// Which one of a series in time that is, from 0.
+    pub(super) phase: Option<u32>,
+    /// The measurements of the study, and whether they are those of all windows already.
+    measures: Option<(StudyId, Arc<Store>, bool)>,
     pub(super) requests: u64,
     /// When its volume was asked for.
     as_of: AsOf,
@@ -120,6 +135,9 @@ pub struct SavedWindow {
     series: i64,
     #[serde(default)]
     part: Option<usize>,
+    /// Of a series whose phases follow each other.
+    #[serde(default)]
+    phase: Option<usize>,
     #[serde(default)]
     scene: Option<SavedScene>,
     #[serde(default)]
@@ -184,9 +202,14 @@ impl Window {
             adding: Adding::Nothing,
             saved_over: None,
             part: None,
+            in_time: None,
+            no_phases: None,
             saved: None,
             first: First::Mode(Mode::default()),
+            body: None,
             note: None,
+            phase: None,
+            measures: None,
             requests: 0,
             as_of: AsOf::now(env.services.library.root()),
             cuts_file: cuts_file(env.services.library.root(), tab),
@@ -200,7 +223,7 @@ impl Window {
 
     pub fn again(saved: SavedWindow, env: &Env) -> Self {
         let mut window = Self::open(saved.tab, SeriesId(saved.series), env);
-        window.part = saved.part;
+        (window.part, window.in_time) = (saved.part, saved.phase);
         window.saved_over = saved.scene.as_ref().and_then(|s| s.over.clone());
         window.saved = saved.scene;
         if saved.inside {
@@ -214,6 +237,7 @@ impl Window {
             tab: self.tab,
             series: self.series.0,
             part: self.part,
+            phase: self.phases().map_or(self.in_time, |p| Some(p.shown())),
             inside: self.first == First::Inside,
             scene: match &self.stage {
                 Stage::Ready(scene) => {
@@ -231,7 +255,7 @@ impl Window {
         self.requests += 1;
         self.stage = Stage::Finding;
         self.as_of = AsOf::now(env.services.library.root());
-        self.note = None;
+        (self.note, self.phase, self.measures) = (None, None, None);
         find(
             env.services,
             self.series,
@@ -259,6 +283,23 @@ impl Window {
         parts.join("  ")
     }
 
+    /// It shows the whole series as one volume.
+    pub fn note_is_none(&self) -> bool {
+        self.note.is_none() && self.phases().is_none()
+    }
+
+    /// For another start of the same window.
+    pub(super) fn keep_view(&mut self) {
+        if let Stage::Ready(scene) = &self.stage {
+            self.saved = Some(scene.save());
+        }
+    }
+
+    /// The series has several phases, whether they are all here or not.
+    pub fn is_in_time(&self) -> bool {
+        self.phase.is_some()
+    }
+
     pub fn scene(&self) -> Option<&Scene> {
         match &self.stage {
             Stage::Ready(scene) => Some(scene),
@@ -275,7 +316,7 @@ impl Window {
 
     /// For other windows, when it is the whole series, and as the images are now.
     pub fn loaded(&self) -> Option<Loaded> {
-        let scene = self.scene().filter(|s| s.note.is_none())?;
+        let scene = self.scene().filter(|_| self.note_is_none())?;
         if !self.as_of.is_current() {
             return None;
         }
@@ -304,9 +345,18 @@ impl Window {
             }
         };
         self.study = found.study.take();
+        if let (Some(study), Some(store)) = (&self.study, found.measures.take()) {
+            self.measures = Some((study.row.id, store, false));
+        }
         // The library shows each phase as a series, and this one was chosen.
-        if !found.phases.is_empty() {
+        if !found.phases.is_empty() && self.in_time.is_none() {
             found.phases.clear();
+            let phases = self
+                .study
+                .as_ref()
+                .map(|s| phases_with(&s.series, self.series));
+            let at = phases.and_then(|p| p.iter().position(|id| *id == self.series));
+            self.phase = at.map(|at| at as u32);
             let row = self.study.as_ref().and_then(|s| s.series(self.series));
             let label = row.map(|r| r.split_label.clone()).unwrap_or_default();
             self.note = Some(only(&label));
@@ -319,6 +369,31 @@ impl Window {
         }
         let work = load(env.services, &mut found, env.options(), env.wake());
         self.stage = Stage::Loading(work);
+    }
+
+    /// All windows of a study have the same measurements, also those of MPR.
+    pub fn share_measures(&mut self, mpr: &mut Mpr) {
+        if let Some((study, store, shared @ false)) = &mut self.measures {
+            *store = mpr.shared(*study, store);
+            *shared = true;
+            let kept = Some((*study, Arc::clone(store)));
+            if let Stage::Ready(scene) = &mut self.stage {
+                scene.measures.store = kept;
+            }
+        }
+    }
+
+    /// Before the window can be closed, so that nothing gets lost.
+    pub fn write_measures(&mut self, services: Services) {
+        let Stage::Ready(scene) = &mut self.stage else {
+            return;
+        };
+        let changes = std::mem::take(&mut scene.measures.changes);
+        if let Some((study, store)) = &scene.measures.store {
+            for change in changes {
+                store.write(*study, change, services);
+            }
+        }
     }
 
     /// Opens a part of a series that has several.
@@ -354,12 +429,14 @@ impl Window {
                 )
             }
         };
+        self.phase = matches!(parts, Parts::Time(_)).then_some(part as u32);
         self.note = Some(note);
-        self.part = Some(part);
+        (self.part, self.in_time) = (Some(part), None);
         self.stage = Stage::Loading(job);
     }
 
     pub fn logic(&mut self, env: &Env) {
+        self.phases_logic();
         if let Stage::Loading(job) = &self.stage
             && let Some(result) = job.poll()
         {
@@ -373,12 +450,15 @@ impl Window {
                 Ok(Opened::Refused(reason)) => Stage::Failed(reason, false),
                 Err(e) => failed(&e),
             };
-            if let (Stage::Parts(_), Some(part)) = (&self.stage, self.part) {
+            if let (Stage::Parts(Parts::Time(plan)), Some(first)) = (&self.stage, self.in_time) {
+                self.begin_phases(Arc::clone(plan), first, env);
+            } else if let (Stage::Parts(_), Some(part)) = (&self.stage, self.part) {
                 self.pick(part, env);
             }
         }
         if let (Stage::Ready(scene), Adding::Nothing) = (&self.stage, &self.adding)
             && scene.over.is_none()
+            && scene.phases.is_none()
             && let Some(over) = &self.saved_over
         {
             self.fuse(over.series(), env);
@@ -386,6 +466,7 @@ impl Window {
         self.adding_logic(env);
         if let Stage::Ready(scene) = &mut self.stage {
             scene.logic(env.gfx);
+            scene.bodies_logic(env.gfx, env.services.library);
             if let Some(position) = scene.picked() {
                 let show = Command::ShowPosition(self.series, position);
                 env.services.ask(Request::To(Kind::Mpr, show));
@@ -393,7 +474,7 @@ impl Window {
         }
     }
 
-    fn ready(&mut self, volume: Arc<SeriesVolume>, on_gpu: Option<GpuVolume>) -> Stage {
+    pub(super) fn ready(&mut self, volume: Arc<SeriesVolume>, on_gpu: Option<GpuVolume>) -> Stage {
         let row = self.study.as_ref().and_then(|s| s.series(self.series));
         let name = row.map(series_name).unwrap_or_else(|| "Series".into());
         let mut scene = match Scene::new(name, volume, on_gpu) {
@@ -403,8 +484,14 @@ impl Window {
         scene.short = row.map(short_name).unwrap_or_else(|| "Series".into());
         scene.note = self.note.clone();
         scene.ids = self.study.as_ref().map(|s| (s.row.id, self.series));
+        scene.measures.phase = self.phase;
+        let shared = self.measures.as_ref().filter(|m| m.2);
+        scene.measures.store = shared.map(|m| (m.0, Arc::clone(&m.1)));
         scene.wake = Arc::clone(&self.wake);
         scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
+        if let Some(name) = self.body.take() {
+            scene.show_bodies(Some(name));
+        }
         match self.first {
             First::Mode(mode) => scene.mode = mode,
             First::Inside => scene.go_inside(viewer_flight::Fill::Air),
@@ -421,7 +508,7 @@ impl Window {
             return false;
         }
         match &self.stage {
-            Stage::Finding | Stage::Loading(_) => false,
+            Stage::Finding | Stage::Loading(_) | Stage::Phases(_) => false,
             Stage::Parts(_) | Stage::Failed(..) => true,
             Stage::Ready(scene) => !(self.drawn || self.was_drawn) || scene.settled(needs_gpu),
         }
@@ -441,6 +528,7 @@ impl Window {
             Stage::Finding => "finding".into(),
             Stage::Loading(_) => "loading".into(),
             Stage::Parts(_) => "asking for a part".into(),
+            Stage::Phases(_) => "loading the first phase".into(),
             Stage::Failed(..) => "failed".into(),
             Stage::Ready(scene) => scene.state(),
         };

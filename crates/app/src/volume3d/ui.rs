@@ -2,6 +2,7 @@
 //! no picture.
 
 use super::bar;
+use super::bodies;
 use super::curve::OwnPreset;
 use super::cuts::{Action, Cut};
 use super::draw;
@@ -9,6 +10,8 @@ use super::editor::{self, editor};
 use super::eye::SIDES;
 use super::fly_ui;
 use super::gpu::Detail;
+use super::measure;
+use super::phases;
 use super::planes;
 use super::scene::{Mode, Panel, Scene, Tool};
 use super::stereo::How;
@@ -83,11 +86,19 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                 .exact_size(PANEL)
                 .resizable(false)
                 .show(ui, |ui| {
+                    // Boxes, buttons and the rails of sliders would have the colour of the panel.
+                    let widgets = &mut ui.visuals_mut().widgets;
+                    widgets.inactive.bg_fill = theme::PRESSED;
+                    widgets.inactive.weak_bg_fill = theme::HOVER;
+                    widgets.hovered.weak_bg_fill = theme::PRESSED;
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| match panel {
                             Panel::Editor => edit_curve(ui, scene),
                             Panel::Fly => fly_ui::panel(ui, scene, f),
+                            Panel::Measure => measure::panel(ui, scene, f),
+                            Panel::Bodies => bodies::panel(ui, scene),
+                            Panel::Phases => phases::panel(ui, scene, f),
                             _ => surface(ui, scene),
                         });
                 });
@@ -148,6 +159,10 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
             true => scene.fly.stop(),
             false => scene.play(),
         }
+    } else if let Some(playing) = scene.phases.as_ref().map(|p| p.playing)
+        && pressed(Key::Space) % 2 == 1
+    {
+        scene.play_phases(!playing);
     }
     if scene.fly.placing.is_some() && pressed(Key::Escape) > 0 {
         scene.fly.placing = None;
@@ -190,6 +205,20 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
             scene.tool = tool;
         }
     }
+    for (key, tool) in [(Key::L, Tool::Length), (Key::X, Tool::Point)] {
+        if pressed(key) % 2 == 1 {
+            match scene.tool == tool {
+                true => scene.tool = Tool::Turn,
+                false => scene.measure_with(tool),
+            }
+        }
+    }
+    if pressed(Key::V) % 2 == 1 {
+        match scene.panel == Some(Panel::Bodies) {
+            true => scene.panel = None,
+            false => scene.show_bodies(None),
+        }
+    }
     if scene.mode != Mode::Volume && pressed(Key::I) % 2 == 1 {
         scene.look.invert = !scene.look.invert;
     }
@@ -200,10 +229,20 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
         scene.reset();
     }
     let with = |key| of_3d(Modifiers::COMMAND, key);
-    if with(Key::Z) > 0 && scene.cuts.state.undo > 0 {
+    let (undo, redo) = (with(Key::Z) > 0, with(Key::Y) > 0);
+    // What the panel at the side shows is what is undone.
+    if scene.panel == Some(Panel::Measure) {
+        if undo || redo {
+            scene.undo_measure(undo);
+        }
+        if pressed(Key::Delete) + pressed(Key::Backspace) > 0
+            && let Some(m) = scene.chosen_measure()
+        {
+            scene.remove_measures(|other| other.uid == m.uid);
+        }
+    } else if undo && scene.cuts.state.undo > 0 {
         scene.cut(Action::Undo);
-    }
-    if with(Key::Y) > 0 && scene.cuts.state.redo > 0 {
+    } else if redo && scene.cuts.state.redo > 0 {
         scene.cut(Action::Redo);
     }
     if scene.outline.is_some() {
@@ -214,6 +253,9 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
             scene.outline = None;
         }
     }
+    if scene.tool.measures() && pressed(Key::Escape) > 0 {
+        scene.stop_measuring();
+    }
     if f.full_screen && pressed(Key::Escape) > 0 {
         f.wishes.push(Wish::LeaveFullScreen);
     }
@@ -221,7 +263,7 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
 
 // Side
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
@@ -318,7 +360,7 @@ fn surface(ui: &mut Ui, scene: &mut Scene) {
     }
 }
 
-fn small(ui: &mut Ui, text: &str) {
+pub fn small(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
 
@@ -367,7 +409,7 @@ fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.own_window && !matches!(w.stage, Stage::Ready(_)) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
     }
-    let (mut again, mut picked) = (false, None);
+    let (mut again, mut picked, mut phases) = (false, None, false);
     match &mut w.stage {
         Stage::Finding => centred(ui, "Loading the series", "", theme::DIM, |ui| {
             if ui.button("Cancel").clicked() {
@@ -382,6 +424,16 @@ fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                 ui.add_space(6.0);
                 if ui.button("Cancel").clicked() {
                     job.cancel();
+                    f.wishes.push(Wish::Close);
+                }
+            });
+        }
+        Stage::Phases(phases) => {
+            let detail = format!("Reading {}", phases.label(phases.shown()));
+            centred(ui, "Loading the series", &detail, theme::DIM, |ui| {
+                theme::progress(ui, 220.0, Some(phases.progress()));
+                ui.add_space(6.0);
+                if ui.button("Cancel").clicked() {
                     f.wishes.push(Wish::Close);
                 }
             });
@@ -401,7 +453,19 @@ fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                 "They differ in {}. Which one should be shown?",
                 parts.attribute()
             );
+            let in_time = matches!(parts, super::window::Parts::Time(_));
+            let refused = w.no_phases.clone();
             centred(ui, title, &detail, theme::TEXT, |ui| {
+                if let Some(why) = &refused {
+                    ui.colored_label(theme::WARN, why);
+                    memory(ui, f);
+                }
+                if in_time {
+                    let hint = "The phases follow each other, like in the 4D Player of MPR";
+                    let all = ui.button("All phases in time").on_hover_text(hint);
+                    phases = all.clicked();
+                    ui.separator();
+                }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for i in 0..parts.count() {
                         if ui.button(parts.label(i)).clicked() {
@@ -419,6 +483,9 @@ fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if again {
         w.reload(&f.env);
     }
+    if phases {
+        w.all_phases(&f.env);
+    }
     if let Some(part) = picked {
         w.pick(part, &f.env);
     }
@@ -429,6 +496,7 @@ pub fn memory(ui: &mut Ui, f: &mut Frame) {
         ui.label("Memory for all volumes");
         let field = DragValue::new(&mut f.settings.memory_mb)
             .range(256..=65536)
+            .clamp_existing_to_range(false)
             .speed(32.0)
             .suffix(" MB");
         if ui.add(field).changed() {
@@ -468,6 +536,7 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
     let right = beside.then(|| rect.translate(vec2((max.x - min.x - width) / scale, 0.0)));
     scene.right.left = (max.x - width) as u32;
     scene.fly_on(ui.ctx());
+    scene.play_on(ui.ctx());
     let response = draw::mouse(ui, scene, rect, right, f.env.gfx);
     if let Some(gfx) = f.env.gfx {
         scene.draw(gfx, ui.ctx());
@@ -486,6 +555,7 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
         taken,
     };
     draw::view(ui, scene, rect, &response, &input);
+    scene.drawn_at = Some(draw::Place::of(scene, rect, scale));
     if let Some(right) = right {
         scene.swap_eyes();
         draw::view(ui, scene, right, &response, &input);

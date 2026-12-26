@@ -6,15 +6,20 @@
 use super::draw::{Place, distance, image_text};
 use super::look::reading;
 use super::scene::{Scene, position};
+use super::shapes::{self, Size, Values};
 use crate::feature::Request;
-use crate::roi::Drawing;
+use crate::roi::{Drawing, InVolume, area_text, length_text, number_text};
 use crate::tasks::{Message, Services, lock};
 use crate::theme;
-use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use viewer_library::{SpaceMeasure, StudyId};
-use viewer_mpr::{Command, Moment, View, ViewOutput};
+use crate::toolbar::floating::settle;
+use eframe::egui::{Align2, Color32, Key, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use viewer_engine::PixelUnit;
+use viewer_library::{MOST_POINTS, SeriesId, SpaceMeasure, SpaceShape, StudyId};
+use viewer_mpr::{Command, Moment, Sample, SeriesVolume, View, ViewOutput, distances};
 use viewer_types::{PlaneGeometry, Vec3, cross, dot};
 
 /// Ends that are nearer than this on the screen are one, in points.
@@ -25,6 +30,13 @@ const NEAR: f32 = 7.0;
 const HISTORY: usize = 200;
 /// Of a step to the next slice: as near as this a plane goes through a measurement.
 const ON: f64 = 0.25;
+/// Between two points of an outline that is drawn by hand, in points.
+const DRAWN: f32 = 2.0;
+/// Outlines whose values are read in one frame, at most. The others follow in the next ones.
+const READ: u32 = 2;
+/// Texts that go out of the way of each other, with those of the view. With more there is no
+/// room for that.
+const SETTLED: usize = 60;
 const COLOR: Color32 = Color32::from_rgb(120, 230, 120);
 const CHOSEN: Color32 = Color32::from_rgb(255, 235, 90);
 
@@ -33,24 +45,80 @@ pub enum Kind {
     Length,
     Angle,
     Point,
+    Shape(SpaceShape),
 }
 
-impl Kind {
-    pub const ALL: [Self; 3] = [Self::Length, Self::Angle, Self::Point];
+/// How a tool is used, and its key in the viewer, which it has here, too.
+pub const TOOLS: [(Kind, Key, &str); 10] = [
+    (Kind::Length, Key::L, "Length (L): drag from end to end"),
+    (
+        Kind::Angle,
+        Key::A,
+        "Angle (A): drag the first side, then click the end of the second",
+    ),
+    (Kind::Point, Key::X, "Point (X): the value at a place"),
+    (
+        Kind::Shape(SpaceShape::Rectangle),
+        Key::Q,
+        "Rectangle (Q): drag from corner to corner",
+    ),
+    (
+        Kind::Shape(SpaceShape::Oval),
+        Key::C,
+        "Oval (C): drag from the centre",
+    ),
+    (
+        Kind::Shape(SpaceShape::ClosedPolygon),
+        Key::G,
+        "Closed polygon (G): click for every point, twice for the last",
+    ),
+    (
+        Kind::Shape(SpaceShape::OpenPolygon),
+        Key::U,
+        "Open polygon (U): click for every point, twice for the last",
+    ),
+    (
+        Kind::Shape(SpaceShape::Pencil),
+        Key::D,
+        "Pencil (D): drag along the outline",
+    ),
+    (
+        Kind::Shape(SpaceShape::Arrow),
+        Key::W,
+        "Arrow (W): drag from the head to the tail",
+    ),
+    (
+        Kind::Shape(SpaceShape::Text),
+        Key::T,
+        "Text (T): click, then write",
+    ),
+];
 
-    fn of(points: usize) -> Self {
-        match points {
-            1 => Self::Point,
-            2 => Self::Length,
-            _ => Self::Angle,
+impl Kind {
+    pub fn of(m: &SpaceMeasure) -> Self {
+        match (m.shape, m.points.len()) {
+            (Some(shape), _) => Self::Shape(shape),
+            (None, 1) => Self::Point,
+            (None, 2) => Self::Length,
+            (None, _) => Self::Angle,
         }
     }
 
-    fn points(self) -> usize {
+    /// Points that end it. `None` when the user says where it ends.
+    fn points(self) -> Option<usize> {
+        use SpaceShape as S;
         match self {
-            Self::Point => 1,
-            Self::Length => 2,
-            Self::Angle => 3,
+            Self::Point | Self::Shape(S::Text) => Some(1),
+            Self::Length | Self::Shape(S::Arrow | S::Rectangle | S::Oval) => Some(2),
+            Self::Angle => Some(3),
+            Self::Shape(S::OpenPolygon | S::ClosedPolygon | S::Pencil) => None,
+        }
+    }
+
+    fn shape(self) -> Option<SpaceShape> {
+        match self {
+            Self::Shape(shape) => Some(shape),
+            _ => None,
         }
     }
 
@@ -59,6 +127,13 @@ impl Kind {
             Self::Length => "Length",
             Self::Angle => "Angle",
             Self::Point => "Point",
+            Self::Shape(SpaceShape::Rectangle) => "Rectangle",
+            Self::Shape(SpaceShape::Oval) => "Oval",
+            Self::Shape(SpaceShape::OpenPolygon) => "Open polygon",
+            Self::Shape(SpaceShape::ClosedPolygon) => "Closed polygon",
+            Self::Shape(SpaceShape::Pencil) => "Pencil",
+            Self::Shape(SpaceShape::Text) => "Text",
+            Self::Shape(SpaceShape::Arrow) => "Arrow",
         }
     }
 }
@@ -67,6 +142,8 @@ impl Kind {
 #[derive(Default)]
 pub struct Store {
     all: Mutex<Vec<SpaceMeasure>>,
+    /// Grows with every change of `all`.
+    revision: AtomicU64,
     writing: AtomicUsize,
     /// What is shown is not what the library has.
     failed: AtomicBool,
@@ -84,7 +161,14 @@ impl Store {
         self.writing.load(Ordering::Acquire) > 0
     }
 
-    fn change(&self, change: &Change) {
+    /// Those that have the coordinates of `space`, the oldest first.
+    pub fn all(&self, space: &str) -> Vec<SpaceMeasure> {
+        let all = lock(&self.all);
+        all.iter().filter(|m| m.space == space).cloned().collect()
+    }
+
+    /// For the screen, before the library has it.
+    pub fn change(&self, change: &Change) {
         let mut all = lock(&self.all);
         all.retain(|m| !change.remove.contains(&m.uid));
         for new in &change.put {
@@ -93,6 +177,12 @@ impl Store {
                 None => all.push(new.clone()),
             }
         }
+        self.revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The same number as before means the same measurements.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     /// Writes on another thread, one after the other.
@@ -112,6 +202,7 @@ impl Store {
                 && let Ok(all) = library.space_measures(study)
             {
                 *lock(&store.all) = all;
+                store.revision.fetch_add(1, Ordering::AcqRel);
             }
             store.writing.fetch_sub(1, Ordering::AcqRel);
             bus.ctx().request_repaint_of(eframe::egui::ViewportId::ROOT);
@@ -123,6 +214,22 @@ impl Store {
 pub struct Change {
     put: Vec<SpaceMeasure>,
     remove: Vec<String>,
+}
+
+impl Change {
+    pub fn new(before: &[SpaceMeasure], after: &[SpaceMeasure]) -> Self {
+        let gone = |m: &&SpaceMeasure| after.iter().all(|a| a.uid != m.uid);
+        Self {
+            put: after.to_vec(),
+            remove: before.iter().filter(gone).map(|m| m.uid.clone()).collect(),
+        }
+    }
+}
+
+/// Names the coordinates of a volume.
+pub fn space_of(volume: &SeriesVolume, series: SeriesId) -> String {
+    let uid = volume.space().frame_of_reference_uid;
+    uid.unwrap_or_else(|| format!("series {}", series.0))
 }
 
 /// One for undo: the same measurements before and afterwards, as far as they were there.
@@ -150,6 +257,21 @@ pub enum Lies {
     Beside,
 }
 
+/// What the mouse has of one that is being changed.
+#[derive(Clone, Copy, Debug)]
+enum Grip {
+    Point(usize),
+    /// All of it, from where the mouse went down.
+    All(Vec3),
+}
+
+/// What the values of an outline were read from.
+struct Read {
+    points: Vec<Vec3>,
+    from: Weak<SeriesVolume>,
+    values: Option<Values>,
+}
+
 /// Those of a window.
 #[derive(Default)]
 pub struct Measures {
@@ -157,8 +279,14 @@ pub struct Measures {
     /// What the mouse makes.
     tool: Option<Kind>,
     pub begun: Option<Begun>,
-    /// One that is being changed, as it was, and which of its points.
-    held: Option<(SpaceMeasure, usize)>,
+    /// One that is being changed, as it was.
+    held: Option<(SpaceMeasure, Grip)>,
+    /// The one whose name is being written, and what it is now.
+    pub naming: Option<(SpaceMeasure, String)>,
+    /// By UID, the values of outlines that are in sight.
+    read: RefCell<HashMap<String, Read>>,
+    /// Outlines whose values were read in this frame.
+    reads: Cell<u32>,
     pub chosen: Option<String>,
     pub hidden: bool,
     undo: Vec<Step>,
@@ -203,6 +331,82 @@ fn words(points: &[Vec3]) -> Option<String> {
     })
 }
 
+/// The size of an outline, or the length of a line. Nothing for a text and an arrow.
+pub fn sizes(shape: SpaceShape, points: &[Vec3]) -> Vec<String> {
+    let mm = viewer_roi::Spacing::millimetres(1.0, 1.0);
+    match (shapes::size(shape, points), mm) {
+        (Some(Size::Length(v)), Some(mm)) => vec![format!("Length {}", length_text(v, mm))],
+        (Some(Size::Area { area, .. }), Some(mm)) => vec![format!("Area {}", area_text(area, mm))],
+        _ => Vec::new(),
+    }
+}
+
+/// `Mean 40.10 SUVbw   SD 3.20`, and the extremes below it.
+fn statistics(values: &Values) -> [String; 2] {
+    let (stats, one) = (&values.stats, &values.one);
+    // The factor of the SUV is the same everywhere.
+    let suv = one.suv.zip(Some(one.value)).filter(|v| v.1 != 0.0);
+    let factor = suv.map_or(1.0, |(suv, value)| suv / value);
+    let unit = match (suv, &one.unit) {
+        (Some(_), _) | (None, PixelUnit::SuvBodyWeight) => " SUVbw".into(),
+        (None, unit) if unit.label().is_empty() => String::new(),
+        (None, unit) => format!(" {}", unit.label()),
+    };
+    let text = |v: f64| number_text(v * factor);
+    let mut mean = format!("Mean {}{unit}", text(stats.mean));
+    if let Some(sd) = stats.sd {
+        mean += &format!("   SD {}", text(sd));
+    }
+    [
+        mean,
+        format!("Min {}   Max {}", text(stats.min), text(stats.max)),
+    ]
+}
+
+/// The shortest and the longest that a length can be, when its ends are not certain.
+pub fn range(m: &SpaceMeasure) -> Option<[f64; 2]> {
+    let [a, b] = m.sight.as_ref()?.reach[..] else {
+        return None;
+    };
+    let range = distances(a, b);
+    // What is less than the last digit that is shown is no doubt.
+    (range[1] - range[0] >= 0.05).then_some(range)
+}
+
+/// How far a place is uncertain in the line of sight, mm.
+pub fn depth(reach: &[Vec3; 2]) -> f64 {
+    length(sub(reach[1], reach[0]))
+}
+
+/// What is not certain about points that were found in a 3D picture.
+pub fn unsure(m: &SpaceMeasure) -> Option<String> {
+    if let Some([low, high]) = range(m) {
+        return Some(format!("Ends not certain: {low:.1} to {high:.1} mm"));
+    }
+    let deepest = m.sight.as_ref()?.reach.iter().map(depth);
+    let deepest = deepest.fold(0.0, f64::max);
+    (deepest > 0.0).then(|| format!("Depth not certain: {deepest:.1} mm"))
+}
+
+/// Where it was made, when that was not in a plane.
+fn source(m: &SpaceMeasure) -> Option<&'static str> {
+    Some(match m.sight.as_ref()?.projection {
+        true => "Made in a 3D projection",
+        false => "Made in a volume rendering",
+    })
+}
+
+/// Puts an end to a place in a plane, which is certain.
+fn moved(m: &mut SpaceMeasure, end: usize, to: Vec3) {
+    if let Some(points) = shapes::with_point_at(m, end, to) {
+        m.points = points;
+    }
+    if let Some(sight) = &mut m.sight {
+        sight.reach[end] = [to; 2];
+    }
+    m.sight.take_if(|s| s.reach.iter().all(|[a, b]| a == b));
+}
+
 /// What a slab does to a measurement: it lies in the plane in its middle, and what is seen can
 /// be anywhere between its faces.
 fn doubt(kind: Kind) -> &'static str {
@@ -210,10 +414,54 @@ fn doubt(kind: Kind) -> &'static str {
         Kind::Length => "the true length can be greater",
         Kind::Angle => "the true angle can be another one",
         Kind::Point => "the depth is not certain",
+        Kind::Shape(SpaceShape::Text | SpaceShape::Arrow) => "what it shows can lie deeper",
+        Kind::Shape(SpaceShape::OpenPolygon) => "the true length can be greater",
+        Kind::Shape(_) => "size and values are those of its middle",
     }
 }
 
+impl Begun {
+    fn can_end(&self) -> bool {
+        let has = self.points.len();
+        match self.kind {
+            Kind::Shape(SpaceShape::Rectangle | SpaceShape::Oval) => has == 2,
+            Kind::Shape(shape) => shape.points().contains(&has),
+            kind => kind.points() == Some(has),
+        }
+    }
+
+    /// The points that are kept: of a rectangle all of its corners, with sides along the view.
+    fn shaped(&self, plane: &PlaneGeometry) -> Vec<Vec3> {
+        let &[a, b, ..] = &self.points[..] else {
+            return self.points.clone();
+        };
+        let ([ac, ar], [bc, br]) = (on_plane(plane, a), on_plane(plane, b));
+        let corners = match self.kind {
+            Kind::Shape(SpaceShape::Rectangle) => [[ac, ar], [bc, ar], [bc, br], [ac, br]],
+            // From its centre.
+            Kind::Shape(SpaceShape::Oval) => {
+                let (w, h) = ((bc - ac).abs(), (br - ar).abs());
+                let (left, right, top, low) = (ac - w, ac + w, ar - h, ar + h);
+                [[left, top], [right, top], [right, low], [left, low]]
+            }
+            _ => return self.points.clone(),
+        };
+        let there = corners.map(|[c, r]| plane.pixel_to_patient(c, r));
+        there.to_vec()
+    }
+}
+
+fn on_plane(plane: &PlaneGeometry, p: Vec3) -> [f64; 2] {
+    let (c, r, _) = plane.patient_to_pixel(p);
+    [c, r]
+}
+
 impl Measures {
+    /// Before the views are drawn.
+    pub fn new_frame(&self) {
+        self.reads.set(0);
+    }
+
     pub fn is_possible(&self) -> bool {
         self.store.is_some()
     }
@@ -245,11 +493,7 @@ impl Measures {
     }
 
     fn write(&mut self, before: &[SpaceMeasure], after: &[SpaceMeasure]) {
-        let gone = |m: &&SpaceMeasure| after.iter().all(|a| a.uid != m.uid);
-        let change = Change {
-            put: after.to_vec(),
-            remove: before.iter().filter(gone).map(|m| m.uid.clone()).collect(),
-        };
+        let change = Change::new(before, after);
         if let Some((_, store)) = &self.store {
             store.change(&change);
         }
@@ -275,8 +519,7 @@ impl Measures {
 impl Scene {
     /// Names the coordinates of the base.
     fn space(&self) -> Option<String> {
-        let uid = self.base.volume.as_ref()?.space().frame_of_reference_uid;
-        Some(uid.unwrap_or_else(|| format!("series {}", self.base.series.0)))
+        Some(space_of(self.base.volume.as_ref()?, self.base.series))
     }
 
     fn phase(&self) -> Option<u32> {
@@ -288,8 +531,7 @@ impl Scene {
         let (Some((_, store)), Some(space)) = (&self.measures.store, self.space()) else {
             return Vec::new();
         };
-        let all = lock(&store.all);
-        all.iter().filter(|m| m.space == space).cloned().collect()
+        store.all(&space)
     }
 
     /// The distance from a plane to the next slice.
@@ -313,19 +555,81 @@ impl Scene {
         }
     }
 
-    /// The value of a measurement: a length, an angle, or what the volume holds there.
-    pub fn value_of(&self, points: &[Vec3]) -> String {
-        words(points).unwrap_or_else(|| {
-            let point = points[0];
-            let sample = match (&self.over, &self.base.volume) {
-                (Some(over), Some(_)) if self.show == super::Show::Over => {
-                    over.fusion.read(point).overlay
-                }
-                (_, Some(base)) => base.sample(point),
-                _ => None,
-            };
+    /// What the volume that is shown holds at a place.
+    fn sample(&self, point: Vec3) -> Option<Sample> {
+        match (&self.over, &self.base.volume) {
+            (Some(over), Some(_)) if self.is_over() => over.fusion.read(point).overlay,
+            (_, Some(base)) => base.sample(point),
+            _ => None,
+        }
+    }
+
+    /// The values of points and outlines are those of the series on top.
+    fn is_over(&self) -> bool {
+        self.show == super::Show::Over
+    }
+
+    /// The value of a measurement: a length, an angle, a size, or what the volume holds there.
+    pub fn value_of(&self, m: &SpaceMeasure) -> String {
+        if let Some(shape) = m.shape {
+            return sizes(shape, &m.points).concat();
+        }
+        words(&m.points).unwrap_or_else(|| {
+            let sample = self.sample(m.points[0]);
             sample.map_or_else(|| "Outside the images".into(), |s| reading(&s))
         })
+    }
+
+    /// The values inside an outline, once they are read: `Some(None)` when it has none there.
+    fn values_of(&self, m: &SpaceMeasure, now: bool) -> Option<Option<Values>> {
+        let over = self.over.as_ref().filter(|_| self.is_over());
+        let layer = over.map_or(&self.base, |o| &o.layer);
+        let volume = layer.volume.as_ref()?;
+        let from = Arc::downgrade(volume);
+        let mut read = self.measures.read.borrow_mut();
+        if let Some(known) = read.get(&m.uid)
+            && known.points == m.points
+            && known.from.ptr_eq(&from)
+        {
+            return Some(known.values.clone());
+        }
+        if !now {
+            if self.measures.reads.get() >= READ {
+                return None;
+            }
+            self.measures.reads.update(|n| n + 1);
+        }
+        // Those of volumes that are gone are not kept.
+        read.retain(|_, r| r.from.strong_count() > 0);
+        let side = shapes::directions(&m.points)?.map(|a| volume.grid().voxel_size_along(a));
+        let values = shapes::values(m, side[0].min(side[1]), |p| self.sample(p));
+        let known = Read {
+            points: m.points.clone(),
+            from,
+            values: values.clone(),
+        };
+        read.insert(m.uid.clone(), known);
+        Some(values)
+    }
+
+    /// The lines about an outline: its size, and the values inside.
+    fn lines_of(&self, m: &SpaceMeasure, now: bool) -> Vec<String> {
+        let mut lines: Vec<String> = Some(self.value_of(m)).into_iter().collect();
+        lines.retain(|l| !l.is_empty());
+        if !m.shape.is_some_and(shapes::is_area) {
+            return lines;
+        }
+        match self.values_of(m, now) {
+            Some(Some(values)) => {
+                lines.extend(statistics(&values));
+                if values.outside > 0 {
+                    lines.push("Partly outside the images".into());
+                }
+            }
+            Some(None) => lines.push("Outside the images".into()),
+            None => lines.push("Reading the values\u{2026}".into()),
+        }
+        lines
     }
 
     // Undo
@@ -362,23 +666,41 @@ impl Scene {
 
     // The mouse
 
-    /// The end of a measurement of this very plane that is under the pointer.
-    fn end_at(&self, view: View, place: Place, at: Pos2) -> Option<(SpaceMeasure, usize)> {
+    /// The end of a measurement of this very plane that is under the pointer. An outline that
+    /// was drawn by hand has none.
+    fn end_at(&self, view: View, place: Place, at: Pos2) -> Option<(SpaceMeasure, Grip)> {
         let plane = self.planes.output(view).plane;
-        let mut nearest: Option<(f32, SpaceMeasure, usize)> = None;
-        for m in self.seen(view) {
-            if m.1 != Lies::On {
+        let on_screen = |p: &Vec3| {
+            let (c, r, _) = plane.patient_to_pixel(*p);
+            place.point([c, r])
+        };
+        let mut nearest: Option<(f32, SpaceMeasure, Grip)> = None;
+        for (m, lies) in self.seen(view) {
+            if lies != Lies::On {
                 continue;
             }
-            for (i, p) in m.0.points.iter().enumerate() {
-                let (c, r, _) = plane.patient_to_pixel(*p);
-                let d = place.point([c, r]).distance(at);
+            // One that is chosen can be moved by its line.
+            let chosen = self.measures.chosen.as_ref() == Some(&m.uid);
+            let line: Vec<Pos2> = match m.shape {
+                Some(_) if chosen => shapes::line(&m).iter().map(on_screen).collect(),
+                _ => Vec::new(),
+            };
+            let on_line = |w: &[Pos2]| distance(at, w[0], w[1]) <= NEAR;
+            if nearest.is_none() && line.windows(2).any(on_line) {
+                let from = self.point_at(view, place, at);
+                nearest = Some((f32::INFINITY, m.clone(), Grip::All(from)));
+            }
+            if m.shape == Some(SpaceShape::Pencil) {
+                continue;
+            }
+            for (i, p) in m.points.iter().enumerate() {
+                let d = on_screen(p).distance(at);
                 if d <= NEAR && nearest.as_ref().is_none_or(|(n, ..)| d < *n) {
-                    nearest = Some((d, m.0.clone(), i));
+                    nearest = Some((d, m.clone(), Grip::Point(i)));
                 }
             }
         }
-        nearest.map(|(_, m, i)| (m, i))
+        nearest.map(|(_, m, grip)| (m, grip))
     }
 
     fn seen(&self, view: View) -> Vec<(SpaceMeasure, Lies)> {
@@ -406,7 +728,7 @@ impl Scene {
 
     /// Moves the end that was taken. In the end it is a step for undo.
     pub fn drag_end(&mut self, view: View, place: Place, at: Option<Pos2>, last: bool) {
-        let Some((before, i)) = &self.measures.held else {
+        let Some((before, grip)) = &self.measures.held else {
             return;
         };
         let Some((_, store)) = &self.measures.store else {
@@ -422,7 +744,16 @@ impl Scene {
             return;
         };
         if let Some(at) = at {
-            after.points[*i] = self.point_at(view, place, at);
+            let to = self.point_at(view, place, at);
+            match grip {
+                Grip::Point(i) => moved(&mut after, *i, to),
+                Grip::All(from) => {
+                    let by = sub(to, *from);
+                    let there = before.points.iter();
+                    let there = there.map(|p| std::array::from_fn(|i| p[i] + by[i]));
+                    after.points = there.collect();
+                }
+            }
         }
         after.slab = after.slab.max(self.planes.get().slab(view).0);
         if !last {
@@ -440,6 +771,14 @@ impl Scene {
             let now = self.planes.get().moment();
             self.measures.keep(now, vec![before], vec![after]);
         }
+    }
+
+    #[cfg(test)]
+    pub fn put_end(&mut self, m: &SpaceMeasure, end: usize, to: Vec3) {
+        let mut after = m.clone();
+        moved(&mut after, end, to);
+        let now = self.planes.get().moment();
+        self.measures.keep(now, vec![m.clone()], vec![after]);
     }
 
     fn point_at(&self, view: View, place: Place, at: Pos2) -> Vec3 {
@@ -463,7 +802,7 @@ impl Scene {
                 next: point,
             });
         }
-        self.aim(view, place, at);
+        self.aim(view, place, at, false);
     }
 
     /// One that was begun ends in the same plane or not at all.
@@ -476,13 +815,26 @@ impl Scene {
         });
     }
 
-    /// The pointer is there now.
-    pub fn aim(&mut self, view: View, place: Place, at: Pos2) {
+    /// The pointer is there now. `drawing` while a button is down.
+    pub fn aim(&mut self, view: View, place: Place, at: Pos2, drawing: bool) {
         let next = self.point_at(view, place, at);
-        if let Some(begun) = &mut self.measures.begun
-            && begun.view == view
-        {
-            begun.next = next;
+        let plane = self.planes.output(view).plane;
+        let Some(begun) = self.measures.begun.as_mut().filter(|b| b.view == view) else {
+            return;
+        };
+        begun.next = next;
+        if drawing && begun.kind == Kind::Shape(SpaceShape::Pencil) {
+            let on_screen = |p: Vec3| {
+                let (c, r, _) = plane.patient_to_pixel(p);
+                place.point([c, r])
+            };
+            let far = begun
+                .points
+                .last()
+                .is_none_or(|last| on_screen(*last).distance(on_screen(next)) >= DRAWN);
+            if far && begun.points.len() < MOST_POINTS {
+                begun.points.push(next);
+            }
         }
     }
 
@@ -493,28 +845,61 @@ impl Scene {
         let Some(begun) = &mut self.measures.begun else {
             return;
         };
+        if begun.kind == Kind::Shape(SpaceShape::Pencil) {
+            self.end_measure();
+            return;
+        }
         let on_screen = |p: Vec3| {
             let (c, r, _) = plane.patient_to_pixel(p);
             place.point([c, r])
         };
         let next = on_screen(begun.next);
-        let new = begun
-            .points
-            .iter()
-            .all(|p| on_screen(*p).distance(next) >= APART);
-        if new && begun.points.len() < begun.kind.points() {
+        let far = |p: &Vec3| on_screen(*p).distance(next) >= APART;
+        let Some(points) = begun.kind.points() else {
+            // A click on the last point ends it, and so does one on the first of an outline.
+            let closes = begun.kind == Kind::Shape(SpaceShape::ClosedPolygon);
+            let is_new = begun.points.last().is_some_and(far)
+                && !(closes && begun.points.first().is_some_and(|p| !far(p)));
+            if is_new && begun.points.len() < MOST_POINTS {
+                begun.points.push(begun.next);
+            } else if begun.can_end() {
+                self.end_measure();
+            }
+            return;
+        };
+        let sided = match begun.kind {
+            Kind::Shape(SpaceShape::Rectangle | SpaceShape::Oval) => {
+                let by = next - on_screen(begun.points[0]);
+                by.x.abs() >= APART && by.y.abs() >= APART
+            }
+            _ => true,
+        };
+        if begun.points.len() < points && sided && begun.points.iter().all(far) {
             begun.points.push(begun.next);
         }
-        if begun.points.len() < begun.kind.points() {
-            return;
+        if begun.points.len() >= points {
+            self.end_measure();
         }
-        let points = std::mem::take(&mut begun.points);
-        self.measures.begun = None;
-        self.keep_measure(view, points);
+    }
+
+    /// Keeps what was begun, or forgets it when it has not enough points. Enter does this, too.
+    pub fn end_measure(&mut self) {
+        let Some(begun) = self.measures.begun.take() else {
+            return;
+        };
+        if begun.can_end() {
+            let points = begun.shaped(&self.planes.output(begun.view).plane);
+            self.keep_shape(begun.view, points, begun.kind.shape());
+        }
     }
 
     /// One, two or three points that were chosen in a view.
     pub fn keep_measure(&mut self, view: View, points: Vec<Vec3>) {
+        self.keep_shape(view, points, None);
+    }
+
+    /// The points of a shape, or without one those of a point, a length or an angle.
+    pub fn keep_shape(&mut self, view: View, points: Vec<Vec3>, shape: Option<SpaceShape>) {
         let (Some(space), Ok(uid)) = (self.space(), crate::volume3d::save::new_uid()) else {
             return;
         };
@@ -524,10 +909,56 @@ impl Scene {
             points,
             slab: self.planes.get().slab(view).0,
             phase: self.phase(),
+            name: String::new(),
+            sight: None,
+            shape,
         };
         self.measures.chosen = Some(made.uid.clone());
+        if shape == Some(SpaceShape::Text) {
+            self.measures.naming = Some((made.clone(), String::new()));
+        }
         let now = self.planes.get().moment();
         self.measures.keep(now, Vec::new(), vec![made]);
+    }
+
+    /// Writes the name that was typed. A text without one is taken away.
+    pub fn end_naming(&mut self) {
+        let Some((m, name)) = self.measures.naming.take() else {
+            return;
+        };
+        let name = name.trim().to_owned();
+        let there = self.measured().into_iter().find(|now| now.uid == m.uid);
+        let Some(before) = there else {
+            return;
+        };
+        let now = self.planes.get().moment();
+        // To put a text somewhere and to write it is one step.
+        let is_text = m.shape == Some(SpaceShape::Text);
+        let is_new = |s: &Step| s.before.is_empty() && s.after[..] == [before.clone()];
+        let first = is_text && self.measures.undo.last().is_some_and(is_new);
+        if name.is_empty() && is_text {
+            if first {
+                self.measures.undo.pop();
+                self.measures.write(&[before], &[]);
+            } else {
+                self.measures.keep(now, vec![before], Vec::new());
+            }
+            self.measures.chosen = None;
+            return;
+        }
+        if name == before.name {
+            return;
+        }
+        let after = SpaceMeasure {
+            name,
+            ..before.clone()
+        };
+        if let Some(step) = self.measures.undo.last_mut().filter(|_| first) {
+            step.after = vec![after.clone()];
+            self.measures.write(&[before], &[after]);
+        } else {
+            self.measures.keep(now, vec![before], vec![after]);
+        }
     }
 
     /// Chooses what is under the pointer, or nothing.
@@ -535,7 +966,8 @@ impl Scene {
         let plane = self.planes.output(view).plane;
         let mut nearest: Option<(f32, String)> = None;
         for (m, _) in self.seen(view) {
-            let points = m.points.iter().map(|p| {
+            let line = shapes::line(&m);
+            let points = line.iter().map(|p| {
                 let (c, r, _) = plane.patient_to_pixel(*p);
                 place.point([c, r])
             });
@@ -602,6 +1034,7 @@ impl Scene {
         let axis = points.get(1).and_then(|p| unit(sub(*p, points[0])));
         let flat = match points {
             [a, corner, b] => unit(cross(sub(*a, *corner), sub(*b, *corner))),
+            [_, _, _, _, ..] => shapes::normal(points),
             _ => None,
         };
         let wanted = View::ALL.map(|v| {
@@ -655,10 +1088,21 @@ impl Scene {
         })
     }
 
+    fn size_of(&self, m: &SpaceMeasure) -> Option<Size> {
+        shapes::size(m.shape?, &m.points)
+    }
+
     /// For the list: what it is, and what has to be known about it.
     pub fn about(&self, m: &SpaceMeasure) -> (String, String) {
-        let kind = Kind::of(m.points.len());
-        let title = format!("{}   {}", kind.name(), self.value_of(&m.points));
+        let kind = Kind::of(m);
+        let name = if m.name.is_empty() {
+            kind.name()
+        } else {
+            &m.name
+        };
+        let title = format!("{name}   {}", self.value_of(m))
+            .trim_end()
+            .to_owned();
         let n = m.points.len() as f64;
         let middle = std::array::from_fn(|i| m.points.iter().map(|p| p[i]).sum::<f64>() / n);
         let mut about = position(middle);
@@ -667,6 +1111,17 @@ impl Scene {
         }
         if m.slab > 0.0 {
             about += &format!("\nMade in a {:.1} mm slab: {}", m.slab, doubt(kind));
+        }
+        if m.shape.is_some() {
+            if let Some(Size::Area { around, .. }) = self.size_of(m) {
+                about += &format!("\nPerimeter {around:.1} mm");
+            }
+            for line in self.lines_of(m, false).into_iter().skip(1) {
+                about += &format!("\n{line}");
+            }
+        }
+        for line in source(m).map(str::to_owned).into_iter().chain(unsure(m)) {
+            about += &format!("\n{line}");
         }
         if View::ALL.iter().all(|v| self.lies(*v, m).is_none()) {
             about += "\nNot in sight. Click to go there";
@@ -678,84 +1133,176 @@ impl Scene {
     pub fn spoken(&self, view: View) -> String {
         let mut text = String::new();
         for (m, lies) in self.seen(view) {
-            let kind = Kind::of(m.points.len()).name();
-            text += &format!(". {kind} {}", self.value_of(&m.points));
+            let kind = Kind::of(&m).name();
+            let value = match m.shape {
+                Some(_) => self.lines_of(&m, false).join(", "),
+                None => self.value_of(&m),
+            };
+            text += format!(". {kind} {value}").trim_end();
             if lies == Lies::Beside {
                 text += ", beside this plane";
             }
             if m.slab > 0.0 {
                 text += ", made in a slab";
             }
+            if let Some(unsure) = unsure(&m) {
+                text += &format!(", {}", unsure.to_lowercase());
+            }
+        }
+        text
+    }
+
+    /// What stands beside one, without its name, and in which colour. `None` is that of its
+    /// line. `now` reads all values, however long it takes.
+    fn texts_of(&self, m: &SpaceMeasure, lies: Lies, now: bool) -> Vec<(String, Option<Color32>)> {
+        let lines = match m.shape {
+            Some(_) => self.lines_of(m, now),
+            None => vec![self.value_of(m)],
+        };
+        let mut text: Vec<_> = lines.into_iter().map(|t| (t, None)).collect();
+        text.extend(unsure(m).map(|t| (t, Some(theme::WARN))));
+        if m.slab > 0.0 {
+            let doubt = doubt(Kind::of(m));
+            text.push((format!("{:.1} mm slab: {doubt}", m.slab), Some(theme::WARN)));
+        }
+        if lies == Lies::Beside {
+            text.push(("Beside this plane".into(), Some(theme::DIM)));
         }
         text
     }
 
     /// What the window draws of them in a view, for a picture with this plane.
     pub fn drawings(&self, view: View, plane: &PlaneGeometry) -> Vec<Drawing> {
-        let seen = self.seen(view).into_iter();
         let drawing = |(m, lies): (SpaceMeasure, Lies)| {
-            let points = m.points.iter().map(|p| {
-                let (c, r, _) = plane.patient_to_pixel(*p);
+            let line = shapes::line(&m).into_iter().map(|p| {
+                let (c, r, _) = plane.patient_to_pixel(p);
                 [c, r]
             });
-            let mut text = vec![self.value_of(&m.points)];
-            if m.slab > 0.0 {
-                let doubt = doubt(Kind::of(m.points.len()));
-                text.push(format!("{:.1} mm slab: {doubt}", m.slab));
-            }
-            if lies == Lies::Beside {
-                text.push("Beside this plane".into());
-            }
-            let color = [COLOR.r(), COLOR.g(), COLOR.b()];
-            Drawing::in_volume(points.collect(), lies == Lies::Beside, text, color)
+            let text = self.texts_of(&m, lies, true).into_iter();
+            Drawing::in_volume(InVolume {
+                shape: m.shape,
+                line: line.collect(),
+                dashed: lies == Lies::Beside,
+                name: m.name.clone(),
+                values: text.map(|t| t.0).collect(),
+                color: [COLOR.r(), COLOR.g(), COLOR.b()],
+            })
         };
-        seen.map(drawing).collect()
+        self.seen(view).into_iter().map(drawing).collect()
     }
 
-    pub fn paint_measures(&self, painter: &Painter, out: &ViewOutput, place: Place) {
+    /// Labels stay beside what is `taken`: the texts of the view.
+    pub fn paint_measures(
+        &self,
+        painter: &Painter,
+        out: &ViewOutput,
+        place: Place,
+        names: bool,
+        taken: &mut Vec<Rect>,
+    ) {
         let on_screen = |p: &Vec3| {
             let (c, r, _) = out.plane.patient_to_pixel(*p);
             place.point([c, r])
         };
         for (m, lies) in self.seen(out.view) {
-            let points: Vec<Pos2> = m.points.iter().map(on_screen).collect();
+            let line = shapes::line(&m);
+            let drawn = Drawn {
+                line: line.iter().map(on_screen).collect(),
+                ends: match m.shape {
+                    Some(SpaceShape::Pencil) => Vec::new(),
+                    _ => m.points.iter().map(on_screen).collect(),
+                },
+                kind: Kind::of(&m),
+            };
             let chosen = self.measures.chosen.as_ref() == Some(&m.uid);
-            let mut text = vec![(self.value_of(&m.points), None)];
-            if m.slab > 0.0 {
-                let doubt = doubt(Kind::of(m.points.len()));
-                text.push((format!("{:.1} mm slab: {doubt}", m.slab), Some(theme::WARN)));
-            }
-            if lies == Lies::Beside {
-                text.push(("Beside this plane".into(), Some(theme::DIM)));
+            let mut text = self.texts_of(&m, lies, false);
+            if names && !m.name.is_empty() {
+                text.insert(0, (m.name.clone(), None));
+            } else if m.shape == Some(SpaceShape::Text) && !names {
+                // Texts are what somebody has typed.
+                text.insert(0, ("Text".into(), None));
             }
             let color = if chosen { CHOSEN } else { COLOR };
-            draw(painter, &points, lies, color, &text);
+            draw(painter, &drawn, lies, color, &text, taken);
         }
         if let Some(begun) = self.measures.begun.as_ref().filter(|b| b.view == out.view) {
-            let mut points = begun.points.clone();
-            if points.len() < begun.kind.points() {
-                points.push(begun.next);
+            let mut now = begun.clone();
+            let open = begun.kind.points().is_none_or(|n| begun.points.len() < n);
+            let pencil = begun.kind == Kind::Shape(SpaceShape::Pencil);
+            if open && !pencil {
+                now.points.push(begun.next);
             }
-            let text = words(&points).map(|w| (w, None));
-            let points: Vec<Pos2> = points.iter().map(on_screen).collect();
-            draw(painter, &points, Lies::On, CHOSEN, text.as_slice());
+            let points = now.shaped(&out.plane);
+            let shape = begun
+                .kind
+                .shape()
+                .filter(|s| s.points().contains(&points.len()));
+            let text = match (begun.kind.shape(), shape) {
+                (None, _) => words(&points).into_iter().collect(),
+                (_, Some(shape)) => sizes(shape, &points),
+                _ => Vec::new(),
+            };
+            let text: Vec<_> = text.into_iter().map(|w| (w, None)).collect();
+            let as_kept = SpaceMeasure {
+                uid: String::new(),
+                space: String::new(),
+                points,
+                slab: 0.0,
+                phase: None,
+                name: String::new(),
+                sight: None,
+                shape,
+            };
+            let drawn = Drawn {
+                line: shapes::line(&as_kept).iter().map(on_screen).collect(),
+                ends: match pencil {
+                    true => Vec::new(),
+                    false => begun.points.iter().map(on_screen).collect(),
+                },
+                kind: begun.kind,
+            };
+            draw(painter, &drawn, Lies::On, CHOSEN, &text, taken);
+        }
+        if self.measures.reads.get() >= READ {
+            painter.ctx().request_repaint();
         }
     }
 }
 
+/// One measurement on the screen.
+struct Drawn {
+    line: Vec<Pos2>,
+    ends: Vec<Pos2>,
+    kind: Kind,
+}
+
 /// Lines from point to point, and the text beside the lowest one, inside the view.
+/// Below what is there already, or above it where there is no room.
+pub fn free(text: Rect, view: Rect, taken: &[Rect]) -> Rect {
+    let clear = |r: &Rect| !taken.iter().any(|t| t.shrink(0.5).intersects(*r));
+    let below = settle(text, view, false, taken);
+    let up = text.translate(vec2(0.0, -text.height() - 10.0));
+    let above = || Some(settle(up, view, true, taken)).filter(clear);
+    match clear(&below) {
+        true => below,
+        false => above().unwrap_or(below),
+    }
+}
+
 fn draw(
     painter: &Painter,
-    points: &[Pos2],
+    drawn: &Drawn,
     lies: Lies,
     color: Color32,
     text: &[(String, Option<Color32>)],
+    taken: &mut Vec<Rect>,
 ) {
     let (width, faint) = match lies {
         Lies::On => (1.6, color),
         Lies::Beside => (1.2, color.gamma_multiply(0.75)),
     };
     let shadow = Stroke::new(width + 1.6, Color32::from_black_alpha(150));
+    let points = &drawn.line;
     let line = Stroke::new(width, faint);
     match lies {
         Lies::On => {
@@ -764,8 +1311,16 @@ fn draw(
         }
         Lies::Beside => painter.extend(Shape::dashed_line(points, line, 4.0, 4.0)),
     }
-    for p in points {
-        if points.len() == 1 {
+    if let (Kind::Shape(SpaceShape::Arrow), [head, tail, ..]) = (drawn.kind, &points[..]) {
+        let back = (*tail - *head).normalized() * 13.0;
+        let side = back.rot90() * 0.45;
+        for end in [*head + back + side, *head + back - side] {
+            painter.line_segment([*head, end], shadow);
+            painter.line_segment([*head, end], line);
+        }
+    }
+    for p in &drawn.ends {
+        if drawn.kind == Kind::Point {
             for by in [vec2(6.0, 0.0), vec2(0.0, 6.0)] {
                 let gap = by / 3.0;
                 painter.line_segment([*p + gap, *p + by], line);
@@ -795,6 +1350,13 @@ fn draw(
     let x = (lowest.x + 8.0).min(view.right() - all.x).max(view.left());
     let y = (lowest.y + 5.0).min(view.bottom() - all.y).max(view.top());
     let behind = Rect::from_min_size(pos2(x, y), all).expand(2.0);
+    // Two that end at the same place are read one below the other.
+    let behind = match taken.len() < SETTLED {
+        true => free(behind, view, taken),
+        false => behind,
+    };
+    let (x, y) = (behind.left() + 2.0, behind.top() + 2.0);
+    taken.push(behind);
     painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(170));
     for (i, (text, own)) in text.iter().enumerate() {
         let at = pos2(x, y + i as f32 * (size + 3.0));

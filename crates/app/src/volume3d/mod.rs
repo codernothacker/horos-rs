@@ -6,6 +6,9 @@
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
 //! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
 //! - `fusion.rs`: another series on top,
+//! - `bodies.rs`: ROIs over several images, with their volumes,
+//! - `phases.rs`: a series in time,
+//! - `measure.rs`: lengths and named points, which MPR has too,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
 //! - `bar.rs`, `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`, `planes.rs`, `fly_ui.rs`:
@@ -15,6 +18,9 @@
 //! Loading, windows and colours, the coarser volume and some icons are those of `mpr`.
 
 mod bar;
+mod bodies;
+#[cfg(test)]
+mod bodies_tests;
 mod check;
 #[cfg(test)]
 mod corpus;
@@ -34,6 +40,12 @@ mod fusion;
 mod fusion_tests;
 mod gpu;
 mod icons;
+mod measure;
+#[cfg(test)]
+mod measure_tests;
+mod phases;
+#[cfg(test)]
+mod phases_tests;
 mod planes;
 pub mod save;
 mod scene;
@@ -53,13 +65,14 @@ pub use fusion::Adding;
 pub use save::{Pixels, with_extension, write_beside, write_png};
 pub use scene::{Mode, Outline, Panel, Scene, Tool};
 pub use stereo::How;
-pub use turning::{Goal, Route};
+pub use turning::{Goal, Route, ask_file};
 pub use window::{Stage, Window};
 
 use crate::adapter;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::mpr::load::Answer;
 use crate::mpr::{Loaded, Mpr};
+use crate::roi::Rois;
 use crate::tasks::Post;
 use crate::theme;
 use curve::OwnPreset;
@@ -70,7 +83,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use viewer_library::SeriesId;
+use viewer_library::{SeriesId, StudyId};
 use viewer_render::RenderError;
 // Here already, because this folder's package does not change `Cargo.toml`.
 use window::{Env, First, SavedWindow};
@@ -156,6 +169,15 @@ impl Volume3d {
         });
     }
 
+    /// Shows all phases of a series in time, one after the other.
+    pub fn all_phases(&mut self, tab: u32, cx: &FeatureContext) {
+        self.with_windows(cx, |windows, env| {
+            if let Some(window) = windows.get_mut(&tab) {
+                window.all_phases(env);
+            }
+        });
+    }
+
     /// Lays another series over the volume of a window.
     pub fn fuse(&mut self, tab: u32, series: SeriesId, cx: &FeatureContext) {
         self.with_windows(cx, |windows, env| {
@@ -165,8 +187,40 @@ impl Volume3d {
         });
     }
 
-    /// Learns which volumes MPR has. Before the logic of each frame.
-    pub fn know(&mut self, mpr: &Mpr) {
+    /// The ROIs of a name as a body: in the newest window of the series, or in a new one.
+    fn show_body(&mut self, series: SeriesId, name: String, cx: &FeatureContext) {
+        let open = self.windows.iter_mut().rev();
+        let mut open = open.filter(|(_, w)| w.series == series && w.note_is_none());
+        if let Some((tab, scene)) = open.find_map(|(t, w)| Some((*t, w.scene_mut()?)))
+            && scene.endo.is_none()
+        {
+            scene.show_bodies(Some(name));
+            cx.services
+                .ask(Request::Show(FeatureTab(Kind::Volume3d, tab)));
+            return;
+        }
+        self.open(series, First::Mode(Mode::Volume), cx);
+        if let Some(window) = self.windows.get_mut(&self.last) {
+            window.body = Some(name);
+        }
+    }
+
+    /// Before each frame: the ROIs of the studies that are open, also when they are not saved.
+    pub fn look_at_rois<'a>(&mut self, rois: impl Fn(StudyId) -> Option<&'a Rois>) {
+        for window in self.windows.values_mut() {
+            if let Some(scene) = window.scene_mut()
+                && let Some((study, _)) = scene.ids
+            {
+                scene.bodies.look_at(rois(study));
+            }
+        }
+    }
+
+    /// Learns which volumes MPR has, and which measurements. Before the logic of each frame.
+    pub fn know(&mut self, mpr: &mut Mpr) {
+        for window in self.windows.values_mut() {
+            window.share_measures(mpr);
+        }
         self.known.clear();
         self.used = 0;
         if self.windows.is_empty() {
@@ -177,7 +231,10 @@ impl Volume3d {
         let known = self.known.iter();
         let mut counted: Vec<_> = known.map(|k| Arc::as_ptr(&k.volume)).collect();
         for window in self.windows.values() {
-            let own = window.scene().map(|s| &s.volume);
+            // The phases fill what they were given, and the one that is shown is one of them.
+            self.used += window.phases().map_or(0, |p| p.bytes());
+            let own = window.scene().filter(|s| s.phases.is_none());
+            let own = own.map(|s| &s.volume);
             for volume in own.into_iter().chain(window.volumes_on_top()) {
                 if !counted.contains(&Arc::as_ptr(volume)) {
                     counted.push(Arc::as_ptr(volume));
@@ -298,6 +355,7 @@ impl Feature for Volume3d {
             }
             for window in windows.values_mut() {
                 window.logic(env);
+                window.write_measures(env.services);
                 window.was_drawn = std::mem::take(&mut window.drawn);
             }
         });
@@ -316,6 +374,7 @@ impl Feature for Volume3d {
         match command {
             Command::OpenSeries(series) => self.open(series, First::Mode(Mode::Mip), cx),
             Command::OpenRendering(series) => self.open(series, First::Mode(Mode::Volume), cx),
+            Command::ShowBody(series, name) => self.show_body(series, name, cx),
             Command::OpenEndoscopy(series) => self.open(series, First::Inside, cx),
             Command::HandOn(tab, to) => {
                 let scale = cx.services.tasks.bus.ctx().pixels_per_point();
@@ -362,6 +421,7 @@ impl Feature for Volume3d {
             wishes: Vec::new(),
         };
         ui::window(ui, window, &mut frame);
+        window.write_measures(cx.services);
         let this = FeatureTab(Kind::Volume3d, tab);
         for wish in frame.wishes {
             let request = match wish {

@@ -51,6 +51,8 @@ enum What {
     Reset,
     Cuts,
     Surface,
+    Measure,
+    Bodies,
     Text,
     Fit,
     /// Of the endoscope.
@@ -60,6 +62,7 @@ enum What {
     Stereo,
     /// Another series on top.
     Fusion,
+    Phases,
 }
 
 fn row_of(what: What) -> Row {
@@ -70,6 +73,7 @@ fn row_of(what: What) -> Row {
         W::Organ => Row::Opens(Glyph::Oval),
         W::Stereo => Row::Opens(Glyph::Glasses),
         W::Fusion => Row::Opens(Glyph::Fusion),
+        W::Phases => Row::Tools(1),
         W::Levels => Row::Menu,
         W::Mode => Row::Opens(Glyph::Layers),
         W::File => Row::Opens(Glyph::Plus),
@@ -127,6 +131,9 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
                 entries.push(item(W::Presets, "3D Presets", Usual, 16, false));
             }
         }
+        if w.is_in_time() {
+            entries.push(item(W::Phases, "4D Player", Usual, 18, is(Panel::Phases)));
+        }
         entries.push(item(W::File, "DICOM File", Usual, 9, false));
         entries.push(item(W::Movie, "Movie Export", Usual, 5, false));
         entries.push(item(W::Crop, "Crop", Usual, 13, scene.crop.on));
@@ -136,6 +143,9 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         if !inside {
             entries.push(item(W::Perspective, "Perspective", Usual, 10, false));
         }
+        let measure = is(Panel::Measure);
+        entries.push(item(W::Measure, "Measure", Usual, 13, measure));
+        entries.push(item(W::Bodies, "ROI Volumes", Usual, 9, is(Panel::Bodies)));
         entries.push(item(W::Fusion, "Fusion", Usual, 12, scene.over.is_some()));
         let stereo = scene.stereo.is_on();
         entries.push(item(W::Stereo, "Stereo", Usual, 3, stereo));
@@ -216,6 +226,22 @@ pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
     let patient = w.study.as_ref().map(|s| person_name(&s.row.patient_name));
     let tab = w.tab;
+    if what == What::Phases {
+        let on = w.scene().is_some_and(|s| s.panel == Some(Panel::Phases));
+        let all = w.phases().is_some();
+        let hint = match all {
+            true => "4D Player: the phases one after the other (space)",
+            false => "4D Player: load all phases of this series, to play them",
+        };
+        if toolbar::button(ui, "4D Player", Movie, on, hint).clicked() {
+            if !all {
+                w.all_phases(&f.env);
+            } else if let Some(scene) = w.scene_mut() {
+                scene.panel = (!on).then_some(Panel::Phases);
+            }
+        }
+        return;
+    }
     if what == What::Fusion {
         fusion(ui, w, f);
         return;
@@ -224,7 +250,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         return;
     };
     match what {
-        What::Fusion => {}
+        What::Fusion | What::Phases => {}
         What::Tools | What::Look => {
             let tools = if what == What::Look {
                 &INSIDE[..]
@@ -296,6 +322,26 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         What::Surface => {
             let hint = "Surface: triangles for other programs, as STL or OBJ";
             panel(ui, scene, "Surface", Panel::Surface, hint);
+        }
+        What::Measure => {
+            let on = scene.panel == Some(Panel::Measure);
+            let hint = "Measure: lengths and named points in the volume, saved with the study (L)";
+            if toolbar::button(ui, "Measure", Panel::Measure, on, hint).clicked() {
+                match on {
+                    true => (scene.panel, scene.tool) = (None, Tool::Turn),
+                    false => scene.measure_with(Tool::Length),
+                }
+            }
+        }
+        What::Bodies => {
+            let on = scene.panel == Some(Panel::Bodies);
+            let hint = "ROI Volumes: ROIs over several images as bodies, with their volumes (V)";
+            if toolbar::button(ui, "ROI Volumes", Panel::Bodies, on, hint).clicked() {
+                match on {
+                    true => scene.panel = None,
+                    false => scene.show_bodies(None),
+                }
+            }
         }
         What::Text => {
             let on = f.settings.text;
@@ -410,7 +456,8 @@ fn stereo(ui: &mut Ui, scene: &mut Scene) {
 /// Another series on top, with the words of MPR.
 fn fusion(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     let candidates = w.candidates();
-    let idle = matches!(w.adding, Adding::Nothing | Adding::Failed(..));
+    let in_time = w.phases().is_some();
+    let idle = matches!(w.adding, Adding::Nothing | Adding::Failed(..)) && !in_time;
     let mut chosen = None;
     let Some(scene) = w.scene_mut() else {
         return;
@@ -437,8 +484,10 @@ fn fusion(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                         }
                     });
                 });
-                menu.response
-                    .on_disabled_hover_text("The study has no other series with several images");
+                menu.response.on_disabled_hover_text(match in_time {
+                    true => "Another series lies over one phase only: open that by itself",
+                    false => "The study has no other series with several images",
+                });
             });
             let Some(over) = &mut scene.over else {
                 return;
@@ -777,6 +826,10 @@ fn film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
         if scene.endo.is_some() {
             super::fly_ui::export(ui, scene, f);
             return;
+        }
+        if scene.phases.is_some() {
+            super::phases::export(ui, scene, f);
+            ui.separator();
         }
         let turning = &mut scene.turning;
         ui.horizontal(|ui| {

@@ -1744,6 +1744,7 @@ impl App {
         let settings = &self.settings.viewer.rois;
         self.features.print.look_at_rois(rois, settings);
         self.features.movie.look_at_rois(rois, settings);
+        self.features.volume3d.look_at_rois(rois);
         let front = |id: ViewId| views.get(&id.0).and_then(StudyView::front);
         self.features.meta_data.follow(front);
         // Lent out, because it works with the views.
@@ -1757,7 +1758,7 @@ impl App {
         self.features.plugins = plugins;
         self.with_features(|features, cx| {
             features.cpr.know(&features.mpr);
-            features.volume3d.know(&features.mpr);
+            features.volume3d.know(&mut features.mpr);
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);
             }

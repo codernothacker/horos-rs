@@ -49,6 +49,9 @@ pub struct Drawing {
     scale: f32,
     shapes: Vec<ClippedPrimitive>,
     textures: Vec<TexturesDelta>,
+    /// What is measured in it and which bodies there are, for those who write the text
+    /// themselves.
+    pub drawings: Vec<crate::roi::Drawing>,
     pub about: About,
 }
 
@@ -60,6 +63,8 @@ pub struct About {
     /// the same everywhere.
     pub directions: Option<[String; 2]>,
     pub marks: Vec<String>,
+    /// The measurements that are drawn in it.
+    pub measured: Option<String>,
     /// The series on top, which the picture is made of too.
     pub top: Option<Referenced>,
     /// Name of the patient and series are in the pixels.
@@ -238,6 +243,26 @@ impl Scene {
             textures.push(output.textures_delta);
             shapes = output.shapes;
         }
+        let mut drawings = self.bodies_on_picture();
+        drawings.extend(self.drawn_on_picture());
+        if beside {
+            self.swap_eyes();
+            let mut other = self.bodies_on_picture();
+            other.extend(self.drawn_on_picture());
+            self.swap_eyes();
+            // One that leaves the picture of an eye would go on in that of the other one.
+            let is_inside = |d: &crate::roi::Drawing| d.is_inside(each);
+            drawings.retain(is_inside);
+            other.retain(is_inside);
+            drawings.extend(other.into_iter().map(|d| d.moved_right(f64::from(each[0]))));
+        }
+        let rendering = match self.seen_mode() {
+            Mode::Volume if self.shows_measures() => {
+                Some("Rendering: ends of lengths depend on what is shown".to_owned())
+            }
+            Mode::Volume => Some("Rendering: not for measurements".to_owned()),
+            _ => None,
+        };
         let letters = self.letters();
         let parallel = self.pixel_mm().is_some() && !self.volume.sides_unknown();
         let directions = parallel.then(|| [letters.right.to_string(), letters.bottom.to_string()]);
@@ -251,10 +276,15 @@ impl Scene {
             scale,
             shapes: ctx.tessellate(shapes, scale),
             textures,
+            drawings,
             about: About {
+                measured: self.measures_text(),
                 kind: match (&self.endo, stereo) {
                     (Some(_), _) => format!("3D Endoscopy: {}", mode.hint()),
                     _ => format!("{}. {}", mode.hint(), self.side()),
+                } + &match self.phase_text() {
+                    Some(phase) => format!(". {phase}"),
+                    None => String::new(),
                 } + match stereo {
                     How::Off => "",
                     How::SideBySide => ". Stereo: left eye and right eye beside each other",
@@ -262,7 +292,12 @@ impl Scene {
                 },
                 directions,
                 // Which series they are comes first, as a long text is cut.
-                marks: both.into_iter().chain(marks).collect(),
+                marks: both
+                    .into_iter()
+                    .chain(self.bodies_text())
+                    .chain(rendering)
+                    .chain(marks)
+                    .collect(),
                 top,
                 named: patient.is_some(),
             },
@@ -945,7 +980,7 @@ pub fn capture(
     number: u32,
 ) -> Result<Vec<u8>, String> {
     let mut derivation = format!("{} of a volume made of the images.", about.kind);
-    for mark in &about.marks {
+    for mark in about.marks.iter().chain(&about.measured) {
         derivation += &format!(" {mark}.");
     }
     let words = Words {

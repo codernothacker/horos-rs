@@ -17,6 +17,7 @@ pub mod coarse;
 #[cfg(test)]
 mod corpus;
 pub mod draw;
+pub mod film;
 pub mod gpu;
 pub mod icons;
 pub mod load;
@@ -24,6 +25,7 @@ pub mod look;
 pub mod measure;
 pub mod save;
 pub mod scene;
+pub mod shapes;
 #[cfg(test)]
 pub mod tests;
 mod turns;
@@ -169,9 +171,14 @@ impl Mpr {
     /// Windows of the same study have the same measurements.
     fn share_measures(&mut self, found: &mut Found) {
         if let (Some(study), Some(new)) = (&found.study, &mut found.measures) {
-            let known = self.measures.entry(study.row.id);
-            *new = Arc::clone(known.or_insert_with(|| Arc::clone(new)));
+            *new = self.shared(study.row.id, new);
         }
+    }
+
+    /// Those that all windows of a study have, which are `new` when there were none.
+    pub fn shared(&mut self, study: StudyId, new: &Arc<measure::Store>) -> Arc<measure::Store> {
+        let known = self.measures.entry(study);
+        Arc::clone(known.or_insert_with(|| Arc::clone(new)))
     }
 
     /// Before the window can be closed, so that nothing gets lost.

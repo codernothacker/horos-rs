@@ -1,6 +1,7 @@
 //! What a 3D window shows once its series is there: the volume, from where it is seen, and
 //! how it is drawn. No widgets.
 
+use super::bodies::Bodies;
 use super::crop::{Crop, Side};
 use super::curve::{Curve, presets};
 use super::cuts::{Action, Connected, Cut, Cuts, Kept, Seen, Target};
@@ -9,6 +10,8 @@ use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
 use super::fly::{Fly, SavedFly};
 use super::fusion::{Over, SavedOver};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
+use super::measure::{Aim, Measuring};
+use super::phases::Phases;
 use super::planes::Planes;
 use super::save::Saving;
 use super::stereo::{How as StereoHow, Right, Stereo};
@@ -88,6 +91,10 @@ pub enum Tool {
     Scissor,
     /// A click hides what is connected, such as bone.
     Connected,
+    /// A click finds an end.
+    Length,
+    /// A click finds a place, which gets a name.
+    Point,
 }
 
 /// What is open at the side.
@@ -96,6 +103,9 @@ pub enum Panel {
     Editor,
     Surface,
     Fly,
+    Measure,
+    Bodies,
+    Phases,
     // Only icons.
     Crop,
     Presets,
@@ -158,6 +168,14 @@ struct Bone {
     how: Cutting,
 }
 
+/// What a click was for.
+#[derive(Clone, Copy)]
+enum Why {
+    Mark,
+    Bone(Bone),
+    Measure(Aim),
+}
+
 /// How the cuts are made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cutting {
@@ -204,14 +222,19 @@ pub struct Scene {
     pub picture: Picture,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
+    /// The picture in the last frame, which is the one that the user aims at.
+    pub(super) drawn_at: Option<super::draw::Place>,
     pub tool: Tool,
     pub grab: Option<Grab>,
     pub chosen: Option<Chosen>,
     pub panel: Option<Panel>,
     pub marked: Option<Marked>,
     /// The picture that the button of the mouse went down on.
-    pressed: Option<Wanted>,
-    picking: Option<(Picking, Option<Bone>)>,
+    pressed: Option<(Option<Wanted>, [f64; 2])>,
+    picking: Option<(Picking, Why)>,
+    pub measures: Measuring,
+    /// ROIs over several images.
+    pub bodies: Bodies,
     pub cuts: Cuts,
     pub cutting: Cutting,
     pub outline: Option<Outline>,
@@ -242,6 +265,8 @@ pub struct Scene {
     pub fly: Fly,
     pub stereo: Stereo,
     pub right: Right,
+    /// Of a series in time.
+    pub phases: Option<Phases>,
 }
 
 impl Scene {
@@ -274,8 +299,11 @@ impl Scene {
             chosen: None,
             panel: None,
             marked: None,
+            drawn_at: None,
             pressed: None,
             picking: None,
+            measures: Measuring::default(),
+            bodies: Bodies::default(),
             cuts: Cuts::default(),
             cutting: Cutting {
                 not_behind: false,
@@ -313,6 +341,7 @@ impl Scene {
             fly: Fly::default(),
             stereo: Stereo::default(),
             right: Right::default(),
+            phases: None,
             volume,
         })
     }
@@ -513,16 +542,21 @@ impl Scene {
         }
     }
 
-    /// The button of the mouse went down on the picture that is on the screen.
-    pub fn press(&mut self) {
-        self.pressed = self.picture.shown().map(|s| s.wanted.clone());
+    /// The button of the mouse went down on a pixel of the picture that is on the screen, or
+    /// beside it.
+    pub fn press(&mut self, pixel: Option<[f64; 2]>) {
+        let shown = self.picture.shown().map(|s| s.wanted.clone());
+        self.pressed = pixel.map(|pixel| (shown, pixel));
     }
 
-    /// Looks for the point under a pixel of the picture that is on the screen: with its camera,
-    /// mode, curve, crop box and cuts, whatever is wanted by now, and with all samples, also when
-    /// it is a draft. Nothing is said when it is not the picture that the button went down on.
-    pub fn pick(&mut self, gfx: &Arc<Gfx>, pixel: [f64; 2]) {
-        let pressed = self.pressed.take();
+    /// Looks for the point under the pixel that the button went down on: with the camera, mode,
+    /// curve, crop box and cuts of the picture on the screen, whatever is wanted by now, and with
+    /// all samples, also when it is a draft. Nothing is said when it is not the picture that the
+    /// button went down on.
+    pub fn pick(&mut self, gfx: &Arc<Gfx>) {
+        let Some((pressed, pixel)) = self.pressed.take() else {
+            return;
+        };
         let Some(shown) = self.picture.shown() else {
             return;
         };
@@ -542,23 +576,44 @@ impl Scene {
             self.marked = Some(Marked::Nothing(text.into()));
             return;
         }
-        let ray = shown.wanted.camera.ray(shown.wanted.size, pixel);
-        let ray = ray.ok().filter(|_| connected);
-        let bone = ray.map(|r| Bone {
-            ray: r.direction,
-            crop: shown.wanted.crop,
-            how: self.cutting,
-        });
-        let picking = Picking::start(gfx, shown.wanted.clone(), pixel);
-        self.picking = Some((picking, bone));
+        let mut wanted = shown.wanted.clone();
+        let ray = wanted.camera.ray(wanted.size, pixel);
+        if connected {
+            // What is hidden is of the volume, not of a body.
+            wanted.within = None;
+        }
+        let why = match ray {
+            Ok(ray) if connected => Why::Bone(Bone {
+                ray: ray.direction,
+                crop: wanted.crop,
+                how: self.cutting,
+            }),
+            _ if self.tool.measures() => match self.aim(&wanted, pixel) {
+                Ok(aim) => {
+                    // The images that say where it is are those of the volume.
+                    wanted.top = None;
+                    Why::Measure(aim)
+                }
+                Err(text) => {
+                    self.marked = Some(Marked::Nothing(text));
+                    return;
+                }
+            },
+            _ => Why::Mark,
+        };
+        self.picking = Some((Picking::start(gfx, wanted, pixel), why));
     }
 
     /// The position in the patient, once, when a click has found one.
     pub fn picked(&mut self) -> Option<Vec3> {
-        let (picking, bone) = self.picking.as_ref()?;
-        let (result, bone) = (picking.result()?.clone(), *bone);
+        let (picking, why) = self.picking.as_ref()?;
+        let (result, why) = (picking.result()?.clone(), *why);
         self.picking = None;
-        if let (Ok(Some(pick)), Some(Bone { ray, crop, how })) = (&result, bone) {
+        if let (Ok(Some(pick)), Why::Measure(aim)) = (&result, why) {
+            self.found_end(aim, pick.position);
+            return Some(pick.position);
+        }
+        if let (Ok(Some(pick)), Why::Bone(Bone { ray, crop, how })) = (&result, why) {
             self.cut(Action::Connected(Connected {
                 at: pick.position,
                 ray,
@@ -596,6 +651,11 @@ impl Scene {
             Marked::Point(at, value) => Some(format!("{value}   {}", position(*at))),
             Marked::Nothing(why) => Some(why.clone()),
         }
+    }
+
+    /// The picture that was clicked is of another volume.
+    pub(super) fn stop_picking(&mut self) {
+        (self.picking, self.pressed) = (None, None);
     }
 
     // Hiding
@@ -687,6 +747,7 @@ impl Scene {
 
     /// Before each frame.
     pub fn logic(&mut self, gfx: Option<&Arc<Gfx>>) {
+        self.phases_logic(gfx);
         if self
             .on_gpu
             .as_ref()
@@ -698,6 +759,7 @@ impl Scene {
             let there = self.offered.take().filter(|_| self.detail == Detail::Full);
             self.on_gpu = Some(OnGpu::start(gfx, &self.volume, self.detail, there));
         }
+        self.learn_measures();
         self.surface.logic();
         self.saving.logic();
         self.came_inside();
@@ -776,6 +838,7 @@ impl Scene {
             camera: self.camera(),
             mode,
             top,
+            within: self.within(),
             crop: self.crop_box(),
             mask: self.cuts.mask(on_gpu.number).ok()?,
             size: self.size(),
@@ -783,6 +846,9 @@ impl Scene {
         // Until its shader is there, the volume alone can be turned. The picture says so.
         if !gfx.is_ready_with_top(&wanted) {
             wanted.top = None;
+        }
+        if !gfx.is_ready_with_solids(&wanted) {
+            wanted.within = None;
         }
         Some(wanted)
     }
@@ -844,7 +910,12 @@ impl Scene {
             mode => mode.name(),
         };
         let stereo = if self.stereo.is_on() { ". Stereo" } else { "" };
-        format!("{name}. {}{stereo}", self.side())
+        let phase = self.phase_text().map(|p| format!(". {p}"));
+        format!(
+            "{name}. {}{stereo}{}",
+            self.side(),
+            phase.unwrap_or_default()
+        )
     }
 
     pub fn side(&self) -> String {
@@ -875,7 +946,7 @@ impl Scene {
     }
 
     /// The picture hides what is hidden now.
-    fn cuts_are_shown(&self) -> bool {
+    pub(super) fn cuts_are_shown(&self) -> bool {
         let number = self.on_gpu.as_ref().map_or(0, |g| g.number);
         let Ok(mask) = self.cuts.mask(number) else {
             return self.cuts.mask_error().is_some();
@@ -890,6 +961,8 @@ impl Scene {
             && !self.surface.is_busy()
             && !self.saving.is_busy()
             && !self.fly.is_busy()
+            && self.bodies.is_settled()
+            && self.phases.as_ref().is_none_or(Phases::is_settled)
             && self.going_inside.is_none()
             && (!needs_gpu
                 || self.gpu_error().is_some()
@@ -900,6 +973,7 @@ impl Scene {
                     && self.glasses_are_there()
                     && self.is_present()
                     && !self.over_is_missing()
+                    && !self.solids_are_missing()
                     && self.cuts_are_shown())
     }
 
@@ -909,6 +983,7 @@ impl Scene {
             || !self.cuts.is_busy()
                 && self.is_present()
                 && !self.over_is_missing()
+                && !self.solids_are_missing()
                 && self.cuts_are_shown()
     }
 
@@ -974,6 +1049,13 @@ impl Scene {
         let more = [no_suv(volume), tilt(volume), self.note.clone()];
         let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
         all.extend(self.notices_of_over());
+        all.extend(self.bodies.error.clone());
+        if let Some(phases) = &self.phases
+            && let Some(why) = phases.error()
+        {
+            let phase = phases.label(phases.store.current());
+            all.push(format!("{phase} cannot be shown: {why}"));
+        }
         for said in [
             &self.cuts.said,
             &self.surface.said,
@@ -1029,6 +1111,15 @@ impl Scene {
                 Warning::UnknownSides => marks.push("Sides of the patient unknown"),
                 _ => {}
             }
+        }
+        if self.solids_are_missing() {
+            marks.push("ROI volumes are not in the picture yet");
+        }
+        if let Some(why) = self.no_bodies() {
+            marks.push(why);
+        }
+        if self.bodies.alone && !self.solids_are_missing() && self.within().is_some() {
+            marks.push("Only the ROI volumes are shown");
         }
         if self.detail == Detail::Coarser {
             marks.push("Half resolution");

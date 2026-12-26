@@ -184,13 +184,62 @@ pub struct SpaceMeasure {
     pub uid: String,
     /// Names the coordinate system, usually the Frame of Reference UID of the images.
     pub space: String,
-    /// In the patient coordinates of DICOM, mm. One is a point, two are the ends of a length,
-    /// three are an angle with its corner in the middle.
+    /// In the patient coordinates of DICOM, mm. Without a shape one is a point, two are the ends
+    /// of a length, three are an angle with its corner in the middle.
     pub points: Vec<[f64; 3]>,
     /// The thickness of what was looked at, mm. 0 for a thin plane.
     pub slab: f64,
     /// Of a series in time, from 0.
     pub phase: Option<u32>,
+    /// Given by the user, or empty. It can name a patient.
+    pub name: String,
+    /// `None` when the points were made in a plane.
+    pub sight: Option<Sight>,
+    /// `None` for a point, a length or an angle.
+    pub shape: Option<SpaceShape>,
+}
+
+/// What is drawn through the points of a [`SpaceMeasure`]. All of them lie in one plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpaceShape {
+    /// Four corners, one after the other.
+    Rectangle,
+    /// The corners of the rectangle that it touches.
+    Oval,
+    OpenPolygon,
+    ClosedPolygon,
+    /// An outline drawn by hand, closed.
+    Pencil,
+    /// Its name, at one point.
+    Text,
+    /// Head and tail.
+    Arrow,
+}
+
+impl SpaceShape {
+    /// How many points it can have.
+    pub fn points(self) -> std::ops::RangeInclusive<usize> {
+        match self {
+            Self::Rectangle | Self::Oval => 4..=4,
+            Self::OpenPolygon => 2..=MOST_POINTS,
+            Self::ClosedPolygon | Self::Pencil => 3..=MOST_POINTS,
+            Self::Text => 1..=1,
+            Self::Arrow => 2..=2,
+        }
+    }
+}
+
+/// Of a [`SpaceMeasure`] with a shape.
+pub const MOST_POINTS: usize = 4096;
+
+/// About points that were found by looking into a volume from outside, as in 3D.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sight {
+    /// In a projection of the largest or smallest value. Otherwise in a volume rendering.
+    pub projection: bool,
+    /// For each point between which places in the line of sight the thing lies that was
+    /// clicked, mm. Both are the point itself when there is no doubt.
+    pub reach: Vec<[[f64; 3]; 2]>,
 }
 
 /// A file that belongs to a study, for example a report as a text document.

@@ -35,16 +35,16 @@ pub struct Input<'a> {
 }
 
 /// Pixels of the picture and points of the window.
-#[derive(Clone, Copy)]
-struct Place {
-    rect: Rect,
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place {
+    pub rect: Rect,
     scale: f32,
 }
 
 impl Place {
     /// Where the picture is that is shown: all of `rect`, or its middle while one of another
     /// size waits for the next. It is never distorted.
-    fn of(scene: &Scene, rect: Rect, scale: f32) -> Self {
+    pub fn of(scene: &Scene, rect: Rect, scale: f32) -> Self {
         let (now, then) = (scene.size(), scene.seen_size());
         if now == then {
             return Self { rect, scale };
@@ -62,11 +62,11 @@ impl Place {
     }
 
     /// Pixel centres are whole numbers.
-    fn point(&self, pixel: [f64; 2]) -> Pos2 {
+    pub fn point(&self, pixel: [f64; 2]) -> Pos2 {
         self.rect.min + vec2(pixel[0] as f32 + 0.5, pixel[1] as f32 + 0.5) / self.scale
     }
 
-    fn pixel(&self, point: Pos2) -> [f64; 2] {
+    pub fn pixel(&self, point: Pos2) -> [f64; 2] {
         let d = (point - self.rect.min) * self.scale;
         [d.x - 0.5, d.y - 0.5].map(f64::from)
     }
@@ -77,8 +77,14 @@ pub fn shown_in(scene: &Scene, rect: Rect, scale: f32) -> Rect {
     Place::of(scene, rect, scale).rect
 }
 
+/// Where a pixel of the picture is on the screen.
+#[cfg(test)]
+pub fn spot(scene: &Scene, pixel: [f64; 2]) -> Pos2 {
+    scene.drawn_at.expect("it was drawn").point(pixel)
+}
+
 /// Text that stays readable on any image.
-fn image_text(
+pub(super) fn image_text(
     painter: &Painter,
     at: Pos2,
     align: Align2,
@@ -137,6 +143,8 @@ pub fn mouse(
     };
     // Where things are in the picture that the user sees.
     let seen = Place::of(scene, rect, place.scale);
+    // And where they were when the user aimed: `rect` can be another one since then.
+    let before = scene.drawn_at.unwrap_or(seen);
     let id = ui.scope_id().with("view3d");
     let whole = right.map_or(rect, |r| r.union(rect));
     let response = ui.interact(whole, id, Sense::click_and_drag());
@@ -174,7 +182,7 @@ pub fn mouse(
             Grab::Window
         } else {
             match scene.tool {
-                Tool::Turn | Tool::Connected => Grab::Turn,
+                Tool::Turn | Tool::Connected | Tool::Length | Tool::Point => Grab::Turn,
                 // An outline belongs to one view, and here are two.
                 Tool::Scissor if scene.stereo.is_on() => Grab::Turn,
                 Tool::Window => Grab::Window,
@@ -211,16 +219,17 @@ pub fn mouse(
     if scene.outline.as_ref().is_some_and(useless) {
         scene.outline = None;
     }
-    if response.contains_pointer() && ui.input(|i| i.pointer.primary_pressed()) {
-        scene.press();
+    if ui.input(|i| i.pointer.primary_pressed()) {
+        let at = ui.input(|i| i.pointer.press_origin());
+        let at = at.filter(|at| response.contains_pointer() && before.rect.contains(*at));
+        scene.press(at.map(|at| before.pixel(at)));
     }
     if response.clicked()
         && !scene.stereo.is_on()
         && let (Some(at), Some(gfx)) = (response.interact_pointer_pos(), gfx)
-        && seen.rect.contains(at)
-        && handle_at(scene, seen, at).is_none()
+        && handle_at(scene, before, at).is_none()
     {
-        scene.pick(gfx, seen.pixel(at));
+        scene.pick(gfx);
     }
     let Some(pointer) = response.hover_pos().map(left) else {
         return response;
@@ -392,6 +401,17 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     letters(&painter, scene, rect, &mut taken);
     scale(&painter, scene, place, rect, &mut taken);
     banner(&painter, rect, &marks, &mut taken);
+    scene.paint_legend(&painter, rect, input.patient.is_some(), &mut taken);
+    if has_picture || input.gfx.is_none() {
+        let pointer = response.hover_pos();
+        scene.paint_measures(
+            &painter,
+            place,
+            input.patient.is_some(),
+            pointer,
+            &mut taken,
+        );
+    }
     if let Some(part) = picture.progress() {
         // The picture gets better: a thin line that is in nobody's way.
         let end = rect.left() + rect.width() * part;
@@ -445,6 +465,8 @@ pub fn saved(
     patient: Option<&str>,
     marks: &[String],
 ) {
+    // The picture for the other eye can be beside it.
+    let painter = &painter.with_clip_rect(rect);
     let place = Place {
         rect,
         scale: pixels_per_point,
@@ -463,6 +485,8 @@ pub fn saved(
     letters(painter, scene, rect, &mut taken);
     scale(painter, scene, place, rect, &mut taken);
     banner(painter, rect, marks, &mut taken);
+    scene.paint_legend(painter, rect, patient.is_some(), &mut taken);
+    scene.paint_measures(painter, place, patient.is_some(), None, &mut taken);
 }
 
 fn crop_box(painter: &Painter, scene: &Scene, place: Place) {
@@ -597,7 +621,10 @@ fn corners(
     write(&left, Align2::LEFT_TOP);
     let mut lines = Vec::new();
     if scene.seen_mode() == Mode::Volume {
-        lines.push("Rendering: not for measurements".to_owned());
+        lines.push(match scene.shows_measures() {
+            true => "Rendering: ends of lengths depend on what is shown".to_owned(),
+            false => "Rendering: not for measurements".to_owned(),
+        });
     }
     lines.extend(marked);
     write(&lines, Align2::LEFT_BOTTOM);

@@ -539,8 +539,8 @@ impl Step for Bone {
         let pixel = view.camera.pixel_of(view.size, [-20.0, 6.0, 45.0]);
         let pixel = pixel.map_err(|e| e.to_string())?;
         let pixel = pixel.ok_or("the cube is behind the eye")?;
-        scene.press();
-        scene.pick(&gfx, pixel);
+        scene.press(Some(pixel));
+        scene.pick(&gfx);
         Ok(())
     }
 

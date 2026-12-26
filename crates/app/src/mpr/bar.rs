@@ -2,9 +2,11 @@
 //! of it that the 3D and the curved window have too.
 
 use super::draw::{Drag, mode_name};
+use super::film::Route;
 use super::icons::Icon;
 use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets, unit_of};
-use super::measure::Kind;
+use super::measure::{TOOLS, unsure};
+use super::save::Range;
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
@@ -14,9 +16,11 @@ use crate::tasks::Services;
 use crate::theme;
 use crate::toolbar::floating::{self, About, Row, Stage, Way};
 use crate::toolbar::{self, Entry, Item, Place};
+use crate::viewer::icons::Icon::Movie;
 use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
-    self, Align, Button, Color32, DragValue, Layout, Rect, RichText, Slider, Ui, pos2, vec2,
+    self, Align, Button, Checkbox, Color32, DragValue, Layout, Rect, RichText, Slider, Ui, pos2,
+    vec2,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -53,6 +57,7 @@ enum Tool {
     Fusion,
     Undo,
     File,
+    Movie,
     Planes,
     Text,
     Single,
@@ -102,6 +107,7 @@ fn entries(w: &Window) -> Vec<Entry<Tool>> {
         entries.extend([
             item(T::Undo, "Undo", Usual, 8, false),
             item(T::File, "DICOM File", Usual, 7, false),
+            item(T::Movie, "Movie Export", Usual, 6, false),
             item(T::Planes, "Starting Planes", Usual, 4, false),
             item(T::Text, "Annotations", Usual, 3, false),
             item(T::Single, "Single View", Offered, 2, false),
@@ -149,6 +155,9 @@ pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
     };
     let ways = stage.around(ui, &about);
     go(f, ways);
+    if let Some(scene) = w.scene_mut() {
+        movie_file(ui, scene, f);
+    }
     if super::ui::has_notices(w) {
         stage.told(ui, |ui| super::ui::notices(ui, w));
     }
@@ -218,6 +227,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
         Tool::SyncZoom => sync_zoom(ui, scene, f),
         Tool::Undo => undo(ui, scene),
         Tool::File => files(ui, scene, f),
+        Tool::Movie => movie(ui, scene, f),
         Tool::Planes => starting_planes(ui, scene, f),
         Tool::Text => annotations(ui, f),
         Tool::Single => single(ui, scene),
@@ -329,7 +339,7 @@ pub fn file_menu(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 pub fn file_note(ui: &mut Ui, text: &str) {
     ui.separator();
     let text = RichText::new(text).size(theme::SMALL).color(theme::DIM);
-    ui.add(egui::Label::new(text).wrap());
+    ui.add(egui::Label::new(text).wrap().halign(egui::Align::Min));
 }
 
 /// Starts it, or says why not.
@@ -369,28 +379,7 @@ fn files(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
             }
             ui.separator();
             ui.label(format!("Several planes parallel to the {named} view"));
-            let mut range = scene.range(view);
-            let here = scene.depth(&range);
-            let mut changed = false;
-            ui.horizontal(|ui| {
-                let mut from = range.from - here;
-                let mut to = range.to - here;
-                for (text, value) in [("From", &mut from), ("to", &mut to)] {
-                    ui.label(text);
-                    let field = DragValue::new(value).speed(0.5).max_decimals(1);
-                    changed |= ui.add(field.suffix(" mm")).changed();
-                }
-                (range.from, range.to) = (from + here, to + here);
-                ui.label("every");
-                let field = DragValue::new(&mut range.every)
-                    .range(0.05..=1000.0)
-                    .speed(0.05)
-                    .max_decimals(2);
-                changed |= ui.add(field.suffix(" mm")).changed();
-            });
-            if changed {
-                scene.saving.range = Some(range);
-            }
+            let range = range_row(ui, scene, view);
             let count = range.count();
             let possible = (2..=super::save::MOST).contains(&count);
             let add = Button::new(format!("Add {count} planes to the study"));
@@ -420,16 +409,137 @@ fn files(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
     });
 }
 
+/// From where to where the planes parallel to a view go, from the crosshair.
+fn range_row(ui: &mut Ui, scene: &mut Scene, view: View) -> Range {
+    let mut range = scene.range(view);
+    let here = scene.depth(&range);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let mut from = range.from - here;
+        let mut to = range.to - here;
+        for (text, value) in [("From", &mut from), ("to", &mut to)] {
+            ui.label(text);
+            let field = DragValue::new(value).speed(0.5).max_decimals(1);
+            changed |= ui.add(field.suffix(" mm")).changed();
+        }
+        (range.from, range.to) = (from + here, to + here);
+        ui.label("every");
+        let field = DragValue::new(&mut range.every)
+            .range(0.05..=1000.0)
+            .speed(0.05)
+            .max_decimals(2);
+        changed |= ui.add(field.suffix(" mm")).changed();
+    });
+    if changed {
+        scene.saving.range = Some(range);
+    }
+    range
+}
+
+/// Movie Export: the active view with planes, turning, or through the phases.
+fn movie(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
+    let hint = "Movie Export: planes one after the other, a plane that turns, or the phases";
+    toolbar::menu(ui, "Movie Export", Movie, hint, true, |ui| {
+        ui.set_width(320.0);
+        let view = scene.active;
+        let named = format!("{view:?}").to_lowercase();
+        ui.label(format!("Of the {named} view"));
+        let in_time = scene.time.is_some();
+        ui.horizontal(|ui| {
+            let routes = [
+                (Route::Planes, "Planes"),
+                (Route::Turn, "Rotation"),
+                (Route::Phases, "Phases"),
+            ];
+            for (route, text) in routes {
+                if route != Route::Phases || in_time {
+                    ui.selectable_value(&mut scene.filming.route, route, text);
+                }
+            }
+        });
+        if !in_time && scene.filming.route == Route::Phases {
+            scene.filming.route = Route::Planes;
+        }
+        let count = match scene.filming.route {
+            Route::Planes => range_row(ui, scene, view).count(),
+            Route::Turn => {
+                let filming = &mut scene.filming;
+                ui.horizontal(|ui| {
+                    for degrees in [180.0, 360.0] {
+                        let text = format!("{degrees:.0}°");
+                        ui.selectable_value(&mut filming.degrees, degrees, text);
+                    }
+                    ui.label("in");
+                    let most = super::save::MOST;
+                    ui.add(DragValue::new(&mut filming.count).range(2..=most));
+                    ui.label("images");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("About the line of the view");
+                    for (i, other) in view.others().into_iter().enumerate() {
+                        ui.selectable_value(&mut filming.about, i, format!("{other:?}"));
+                    }
+                });
+                filming.count
+            }
+            Route::Phases => scene.time.as_ref().map_or(0, |t| t.len()),
+        };
+        ui.horizontal(|ui| {
+            ui.label("Rate:");
+            let field = DragValue::new(&mut scene.filming.per_second).range(0.5..=60.0);
+            ui.add(field.max_decimals(1).suffix(" im/s"));
+        });
+        let names = Checkbox::new(&mut scene.filming.names, "With names on them");
+        ui.add_enabled(!f.hide_identity, names)
+            .on_hover_text("Those of the patient and of the study, in the movie");
+        let ready = scene.base.volume.is_some()
+            && !scene.saving.is_busy()
+            && scene.time.as_ref().is_none_or(|t| !t.playing);
+        let possible = (2..=super::save::MOST).contains(&count);
+        let why = match (ready, possible) {
+            (true, _) => format!("From 2 to {} images", super::save::MOST),
+            _ => "When the images are there and nothing is playing or being saved".into(),
+        };
+        let film = Button::new(format!("Save {count} images as movie…"));
+        let film = ui.add_enabled(ready && possible, film);
+        if film.on_disabled_hover_text(&why).clicked() {
+            if let Err(e) = scene.ask_for_movie(f.env.room, &f.env.services) {
+                scene.saving.said = Some(Err(format!("The movie is not saved: {e}.")));
+            }
+            ui.close();
+        }
+        let study = Button::new(format!("Add {count} images to the study"));
+        let on = ready && possible && scene.saving.study.is_some();
+        let study = ui.add_enabled(on, study);
+        if study.on_disabled_hover_text(&why).clicked() {
+            let order = scene.sequence(f.env.room);
+            add_images(scene, order, f);
+            ui.close();
+        }
+        let text = "The movie looks like the view, without lines and measurements. The images \
+                    for the study have values and their place. Both are marked as derived and \
+                    not for diagnostic use.";
+        file_note(ui, text);
+    });
+}
+
+/// Begins when the user has chosen a file. The menu is closed by then.
+fn movie_file(ui: &Ui, scene: &mut Scene, f: &Frame) {
+    let Some((order, format, to)) = scene.movie_file() else {
+        return;
+    };
+    let fonts = ui.ctx().fonts(|f| f.definitions().clone());
+    let mut movie = scene.movie_to(to, format, fonts, ui.pixels_per_point());
+    movie.names &= !f.hide_identity;
+    scene.saving.start_movie(order, movie, f.env.services);
+}
+
 /// The tools for lengths, angles and points, and what was made with them.
 fn measures(ui: &mut Ui, scene: &mut Scene) {
     let hint = "Lengths, angles and points in the patient, saved with the study";
     toolbar::menu(ui, "Measure", Icon::Measure, hint, true, |ui| {
         ui.set_min_width(260.0);
-        for (kind, text) in Kind::ALL.into_iter().zip([
-            "Length (L): drag from end to end",
-            "Angle (A): drag the first side, then click the end of the second",
-            "Point (X): the value at a place",
-        ]) {
+        for (kind, _, text) in TOOLS {
             let on = scene.measures.tool() == Some(kind);
             if ui.add(Button::selectable(on, text)).clicked() {
                 scene.measures.set_tool((!on).then_some(kind));
@@ -446,7 +556,7 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
         if ui.checkbox(&mut shown, "Show in the views").changed() {
             scene.measures.hidden = !shown;
         }
-        let (mut go, mut gone) = (None, None);
+        let (mut go, mut gone, mut name) = (None, None, None);
         egui::ScrollArea::vertical()
             .id_salt("measurements")
             .max_height(320.0)
@@ -455,17 +565,22 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
                     let (title, about) = scene.about(m);
                     ui.horizontal(|ui| {
                         let on = scene.measures.chosen.as_ref() == Some(&m.uid);
-                        let row = Button::selectable(on, title).min_size(vec2(220.0, theme::ROW));
+                        let row = Button::selectable(on, title).min_size(vec2(250.0, theme::ROW));
                         let row = ui.add(row).on_hover_text("Go there");
                         if row.clicked() {
                             go = Some(m);
+                        }
+                        let hint = format!("Name of measurement {}", i + 1);
+                        if theme::tool(ui, Icon::Text, false, &hint).clicked() {
+                            name = Some((m.clone(), m.name.clone()));
+                            ui.close();
                         }
                         let hint = format!("Remove measurement {}", i + 1);
                         if theme::tool(ui, theme::Close, false, &hint).clicked() {
                             gone = Some(m.uid.clone());
                         }
                     });
-                    let color = if m.slab > 0.0 {
+                    let color = if m.slab > 0.0 || unsure(m).is_some() {
                         theme::WARN
                     } else {
                         theme::DIM
@@ -477,6 +592,9 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
         ui.separator();
         if ui.button("Remove all of them").clicked() {
             scene.remove_measures(|_| true);
+        }
+        if name.is_some() {
+            scene.measures.naming = name;
         }
         if let Some(m) = go {
             scene.show_measure(m);
@@ -832,6 +950,14 @@ pub fn film(ui: &mut Ui, scene: &mut Scene, needs_gpu: bool) {
                         .on_hover_text(hint)
                 },
             );
+            let (fit, all) = (time.store.capacity(), time.len());
+            if fit < all {
+                let text = RichText::new(format!("{fit} of {all} in memory")).color(theme::DIM);
+                ui.label(text).on_hover_text(
+                    "The other phases are read again each time they are shown, so playing can be \
+                     slower than the rate. More memory for volumes helps.",
+                );
+            }
         });
     });
 }

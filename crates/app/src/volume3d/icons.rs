@@ -53,6 +53,16 @@ impl Symbol for Tool {
                     painter.circle_stroke(at(x, 4.8), 2.4, stroke);
                 }
             }
+            Self::Length => {
+                painter.line_segment([at(-6.0, 5.0), at(6.0, -5.0)], stroke);
+                for (x, y) in [(-6.0, 5.0), (6.0, -5.0)] {
+                    painter.circle_filled(at(x, y), 2.2, color);
+                }
+            }
+            Self::Point => {
+                painter.circle_stroke(center, 5.5, stroke);
+                painter.circle_filled(center, 2.0, color);
+            }
             // A bone with a cross.
             Self::Connected => {
                 painter.line_segment([at(-3.0, 4.0), at(3.0, -2.0)], Stroke::new(3.4, color));
@@ -100,6 +110,18 @@ impl Symbol for Panel {
                 line(&[top, left, low, right, top]);
                 line(&[left, at(-0.6, -0.4), right]);
                 line(&[top, at(-0.6, -0.4), low]);
+            }
+            Self::Measure => crate::mpr::icons::Icon::Measure.draw(painter, center, color),
+            Self::Phases => crate::viewer::icons::Icon::Movie.draw(painter, center, color),
+            // Outlines on images above each other.
+            Self::Bodies => {
+                for (y, r) in [(-5.0, 4.0), (0.0, 6.6), (5.0, 4.4)] {
+                    let ring = (0..=20).map(|i| {
+                        let a = i as f32 * std::f32::consts::TAU / 20.0;
+                        at(r * a.cos(), y + r * 0.34 * a.sin())
+                    });
+                    line(&ring.collect::<Vec<_>>());
+                }
             }
             Self::Presets => {
                 for (x, y) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {

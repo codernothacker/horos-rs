@@ -8,12 +8,16 @@
 //! graphics card that is busy with one of them for two seconds. How large they may be is measured
 //! with the heaviest rays when a shader is made: see [`Preparation`].
 
-mod scene;
+#[cfg(test)]
+mod counting;
+pub(crate) mod scene;
+mod solid;
 #[cfg(test)]
 mod timing;
 mod transfer;
 
 pub use scene::{Camera, CropBox, Projection, Ray, ViewFrom};
+pub use solid::{Bodies, Isosurface, MOST_BODIES, MOST_SURFACES, Paint, Solids};
 pub use transfer::{Preset, Shading, TransferFunction, TransferPoint, VolumeLook};
 
 use crate::device::{checked, create_texture, wait};
@@ -28,6 +32,7 @@ use crate::{
     VolumeShape, support,
 };
 use scene::{combine, inverse, minus};
+use solid::SolidParams;
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -111,6 +116,8 @@ pub struct RaycastJob<'a> {
     pub gap: f64,
     /// For volume rendering only: two projections are two pictures, one laid over the other.
     pub top: Option<Top<'a>>,
+    /// For volume rendering without another volume on top.
+    pub solids: Option<Solids<'a>>,
 }
 
 impl<'a> RaycastJob<'a> {
@@ -124,6 +131,7 @@ impl<'a> RaycastJob<'a> {
             mask: None,
             gap: quality.gap * voxel_distance(volume),
             top: None,
+            solids: None,
         }
     }
 
@@ -453,6 +461,16 @@ impl RaycastJob<'_> {
                 "a projection has one volume; lay the picture of the other over it",
             ));
         }
+        if self.solids.is_some() && !matches!(self.mode, RayMode::Volume(_)) {
+            return Err(RenderError::InvalidRaycast(
+                "bodies and surfaces are for volume rendering only",
+            ));
+        }
+        if self.solids.is_some() && self.top.is_some() {
+            return Err(RenderError::InvalidRaycast(
+                "bodies and surfaces need a picture of one volume",
+            ));
+        }
         let g = &shape.first_slice;
         let to_voxel = inverse(steps(shape))?;
         let turned = |v: Vec3| to_voxel.map(|row| dot(row, v));
@@ -561,7 +579,7 @@ impl RaycastJob<'_> {
         };
         // Six more samples for the slope.
         let first = base + 6 * u32::from(shaded) + u32::from(self.mask.is_some());
-        first + 2 * u32::from(self.top.is_some())
+        first + 2 * u32::from(self.top.is_some()) + 2 * u32::from(self.solids.is_some())
     }
 
     /// The parameters and the table of the volume on top.
@@ -760,6 +778,22 @@ fn shader_with_top(places: Places) -> String {
     source.replace("render(position", "render_with_top(position")
 }
 
+/// The same with bodies and surfaces, also for picking.
+fn shader_with_solids(kind: Kind, places: Places) -> String {
+    let first = places.beside_top();
+    let mut source = shader(kind, places.bricks, places.masked);
+    source += include_str!("raycast_solid.wgsl");
+    source += &format!(
+        "
+        @group(0) @binding({first}) var<uniform> solids: Solids;
+        @group(0) @binding({}) var bodies: texture_3d<f32>;\n",
+        first + 1
+    );
+    source
+        .replace("render(position", "render_solids(position")
+        .replace("pick(i32(position", "pick_solids(i32(position")
+}
+
 /// The textures that a shader has: every adapter allows 16.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Places {
@@ -768,16 +802,32 @@ struct Places {
     masked: bool,
     /// For those of the one on top, or 0.
     top: u32,
+    /// For bodies, and never beside a volume on top.
+    solids: bool,
 }
 
 impl Places {
     fn of(bricks: usize, masked: bool, top: Option<usize>) -> Result<Self, RenderError> {
+        Self::with(bricks, masked, top, false)
+    }
+
+    fn with_solids(bricks: usize, masked: bool) -> Result<Self, RenderError> {
+        Self::with(bricks, masked, None, true)
+    }
+
+    fn with(
+        bricks: usize,
+        masked: bool,
+        top: Option<usize>,
+        solids: bool,
+    ) -> Result<Self, RenderError> {
         let top = top.map_or(0, brick_places);
-        let left = MAX_BRICKS.saturating_sub(u32::from(masked) + top);
+        let left = MAX_BRICKS.saturating_sub(u32::from(masked) + top + u32::from(solids));
         let places = brick_places(bricks).min(left);
         if bricks > places as usize {
             return Err(RenderError::Unsupported {
                 what: match top {
+                    _ if solids => "bodies or surfaces in a volume that is so large",
                     0 => "a mask for a volume in 16 bricks",
                     _ => "a series on top of a volume that is so large",
                 },
@@ -787,6 +837,7 @@ impl Places {
             bricks: places,
             masked,
             top,
+            solids,
         })
     }
 
@@ -794,19 +845,24 @@ impl Places {
     fn for_job(job: &RaycastJob, kind: Kind) -> Result<Self, RenderError> {
         let top = job.top.as_ref().filter(|_| kind == Kind::Render);
         let top = top.map(|t| t.volume.brick_count());
-        Self::of(job.volume.brick_count(), job.mask.is_some(), top)
+        let (bricks, masked) = (job.volume.brick_count(), job.mask.is_some());
+        Self::with(bricks, masked, top, job.solids.is_some())
     }
 
-    /// The first binding of the volume on top.
+    /// The first binding of the volume on top, or of the bodies.
     fn beside_top(self) -> u32 {
         self.bricks + 2 + u32::from(self.masked)
     }
 
     fn source(self, kind: Kind) -> String {
-        match self.top {
+        let source = match self.top {
+            _ if self.solids => shader_with_solids(kind, self),
             0 => shader(kind, self.bricks, self.masked),
             _ => shader_with_top(self),
-        }
+        };
+        #[cfg(test)]
+        let source = counting::counted(source);
+        source
     }
 }
 
@@ -956,6 +1012,8 @@ pub struct Raycaster {
     slots: [Slot; 4 * 2 * PLACES],
     /// Of volume rendering with another volume: by its places, then as those.
     with_top: [Slot; PLACES * 2 * PLACES],
+    /// Of volume rendering and of picking with bodies: as `slots`.
+    with_solids: [Slot; 2 * 2 * PLACES],
     trials: Arc<Mutex<Vec<Tried>>>,
 }
 
@@ -983,6 +1041,7 @@ impl Raycaster {
             },
             slots: std::array::from_fn(|_| Slot::default()),
             with_top: std::array::from_fn(|_| Slot::default()),
+            with_solids: std::array::from_fn(|_| Slot::default()),
             trials: Arc::default(),
         }
     }
@@ -1206,6 +1265,19 @@ impl Raycaster {
         self.prepare_kinds(device, queue, volumes, places, &[Kind::Render])
     }
 
+    /// For volume rendering with bodies or surfaces and for picking in it, see [`Solids`].
+    pub fn prepare_with_solids(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        volume: &GpuVolume,
+        masked: bool,
+    ) -> Result<Vec<Preparation>, RenderError> {
+        let places = Places::with_solids(volume.brick_count(), masked)?;
+        let kinds = [Kind::Render, Kind::Pick];
+        self.prepare_kinds(device, queue, (volume, None), places, &kinds)
+    }
+
     /// The last measurements of the speed.
     pub fn trials(&self) -> Vec<Tried> {
         lock(&self.trials).clone()
@@ -1261,11 +1333,21 @@ impl Raycaster {
             .map_or(true, |p| self.slot(Kind::Render, p).made.get().is_some())
     }
 
+    /// The same for a volume rendering with bodies or surfaces.
+    pub fn is_ready_with_solids(&self, volume: &GpuVolume, masked: bool) -> bool {
+        Places::with_solids(volume.brick_count(), masked)
+            .map_or(true, |p| self.slot(Kind::Render, p).made.get().is_some())
+    }
+
     fn slot(&self, kind: Kind, places: Places) -> &Slot {
         // 15 beside a mask counts as 16, and so on: what is beside it is always the same.
         let size = |places: u32| places.next_power_of_two().ilog2() as usize;
         let masked = usize::from(places.masked);
         match places.top {
+            _ if places.solids => {
+                let kind = usize::from(kind == Kind::Pick);
+                &self.with_solids[(kind * 2 + masked) * PLACES + size(places.bricks)]
+            }
             0 => &self.slots[(kind as usize * 2 + masked) * PLACES + size(places.bricks)],
             n => &self.with_top[(size(n) * 2 + masked) * PLACES + size(places.bricks)],
         }
@@ -1343,9 +1425,26 @@ impl Raycaster {
             0 => None,
             _ => job.top_params()?,
         };
+        let solids = match &job.solids {
+            Some(solids) => Some(solids.params(&job.volume.shape)?),
+            None => None,
+        };
         let group = checked(device, "a 3D view", || {
             let uniforms = (params, table, over.as_ref());
-            group(device, queue, &made.layout, volumes, places, mask, uniforms)
+            let bodies = job.solids.as_ref().map(|s| match s.bodies {
+                Some(bodies) => bodies.view.clone(),
+                None => small(device, wgpu::TextureFormat::Rgba8Unorm, [1; 3]),
+            });
+            let others = (mask, solids.as_ref().zip(bodies.as_ref()));
+            group(
+                device,
+                queue,
+                &made.layout,
+                volumes,
+                places,
+                others,
+                uniforms,
+            )
         })?;
         Ok((made, group))
     }
@@ -1377,6 +1476,11 @@ fn pipeline(
         entries.extend([first, first + 1].map(crate::display::uniform_entry));
         entries.extend((first + 2..first + 2 + places.top).map(brick_entry));
     }
+    if places.solids {
+        let first = places.beside_top();
+        entries.push(crate::display::uniform_entry(first));
+        entries.push(brick_entry(first + 1));
+    }
     crate::display::fullscreen_pipeline(
         device,
         "a 3D view",
@@ -1388,6 +1492,26 @@ fn pipeline(
 
 /// The one that a picture is of, and the one on top.
 type Volumes<'a> = (&'a GpuVolume, Option<&'a GpuVolume>);
+/// A mask, and bodies with their parameters.
+type Others<'a> = (
+    Option<&'a wgpu::TextureView>,
+    Option<(&'a SolidParams, &'a wgpu::TextureView)>,
+);
+
+/// An empty texture in place of one that is not there. Outside the memory budget.
+fn small(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 3]) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("nothing"),
+        size: extent(size),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
 
 fn group(
     device: &wgpu::Device,
@@ -1395,7 +1519,7 @@ fn group(
     layout: &wgpu::BindGroupLayout,
     (volume, top): Volumes,
     places: Places,
-    mask: Option<&wgpu::TextureView>,
+    (mask, solids): Others,
     (params, table, over): (&Params, &[[f32; 4]], Option<&Above>),
 ) -> wgpu::BindGroup {
     let buffer = |bytes: &[u8]| {
@@ -1416,6 +1540,7 @@ fn group(
             buffer(bytemuck::cast_slice(table)),
         ]
     });
+    let solid = solids.map(|(params, _)| buffer(bytemuck::bytes_of(params)));
     // Unused places need some texture. The shader never picks them.
     let views = volume.views.iter().cycle().take(places.bricks as usize);
     let above = top.map(|t| t.views.iter().cycle().take(places.top as usize));
@@ -1428,7 +1553,9 @@ fn group(
                 .into_iter()
                 .flatten()
                 .map(wgpu::BindingResource::TextureView),
-        );
+        )
+        .chain(solid.iter().map(wgpu::Buffer::as_entire_binding))
+        .chain(solids.map(|(_, view)| wgpu::BindingResource::TextureView(view)));
     let entries: Vec<_> = (0..)
         .zip(resources)
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
@@ -1583,6 +1710,8 @@ impl AdapterClock {
 
 impl Trial {
     const SIZE: u32 = 128;
+    /// Voxels per side of the bodies.
+    const BODY: u32 = 4;
     /// Of the first measurement. A tenth of a second at 300 000 samples per second, a hundredth
     /// of what the software adapter of Windows does.
     const FIRST: u64 = 32 << 10;
@@ -1656,42 +1785,36 @@ impl Trial {
                 row
             });
         }
+        let mut solids = None;
+        if places.solids {
+            let [low, high] = volume.range;
+            let faint = Solids::faint(low + (high - low) / 2.0);
+            solids = Some(faint.params(shape)?.everywhere(Self::BODY, params.dims));
+            job.solids = Some(faint);
+        }
         let masked = places.masked;
         let samples =
             (sides[2] / job.gap).ceil() as u64 * u64::from(job.cost() + u32::from(masked));
-        // Outside the memory budget, as both are small and soon gone.
-        let texture = |dimension, size, format, usage| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let (attachment, group, clock, index) = checked(device, "a 3D view", || {
+            // Outside the memory budget, as all of it is small and soon gone.
+            let picture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("trial"),
-                size: extent(size),
+                size: extent([Self::SIZE, Self::SIZE, 1]),
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension,
+                dimension: wgpu::TextureDimension::D2,
                 format,
-                usage,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
-            texture.create_view(&wgpu::TextureViewDescriptor::default())
-        };
-        let (attachment, group, clock, index) = checked(device, "a 3D view", || {
-            let attachment = texture(
-                wgpu::TextureDimension::D2,
-                [Self::SIZE, Self::SIZE, 1],
-                format,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
-            );
-            let mask = masked.then(|| {
-                texture(
-                    wgpu::TextureDimension::D3,
-                    [1; 3],
-                    wgpu::TextureFormat::R32Uint,
-                    wgpu::TextureUsages::TEXTURE_BINDING,
-                )
-            });
+            let attachment = picture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mask = masked.then(|| small(device, wgpu::TextureFormat::R32Uint, [1; 3]));
+            let body = || small(device, wgpu::TextureFormat::Rgba8Unorm, [Self::BODY; 3]);
+            let bodies = places.solids.then(body);
             let volumes = (volume, top);
             let uniforms = (&params, &table[..], over.as_ref());
-            let mask = mask.as_ref();
-            let group = group(device, queue, layout, volumes, places, mask, uniforms);
+            let others = (mask.as_ref(), solids.as_ref().zip(bodies.as_ref()));
+            let group = group(device, queue, layout, volumes, places, others, uniforms);
             // What waits in the queue must not be counted.
             let index = queue.submit([]);
             (attachment, group, AdapterClock::new(device, queue), index)
@@ -2022,9 +2145,18 @@ mod tests {
             let both = [1, 2, 8].into_iter().flat_map(|n| {
                 [(1, false, n), (4, true, n), (16 - n, false, n)].map(|(b, m, n)| (b, m, Some(n)))
             });
-            for (bricks, masked, top) in alone.chain(both.filter(|_| kind == Kind::Render)) {
-                let source = Places::of(bricks, masked, top).unwrap().source(kind);
-                let name = format!("{kind:?} {bricks} {masked} {top:?}");
+            let solids = [(1, false), (4, true), (15, false), (14, true)].into_iter();
+            let solids = solids.filter(|_| matches!(kind, Kind::Render | Kind::Pick));
+            let others = alone.chain(both.filter(|_| kind == Kind::Render));
+            let others = others.map(|(b, m, t)| (b, m, t, false));
+            for (bricks, masked, top, solids) in
+                others.chain(solids.map(|(b, m)| (b, m, None, true)))
+            {
+                let places = Places::with(bricks, masked, top, solids).unwrap();
+                let source = places.source(kind);
+                let calls = ["render_solids(position", "pick_solids(i32(position"];
+                assert_eq!(calls.iter().any(|c| source.contains(c)), solids);
+                let name = format!("{kind:?} {bricks} {masked} {top:?} {solids}");
                 let module = naga::front::wgsl::parse_str(&source)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
                 // Nothing optional.
@@ -2089,6 +2221,13 @@ mod tests {
                     }
                     Err(_) => assert!(masked && bricks == 16),
                 }
+                match Places::with_solids(bricks, masked) {
+                    Ok(p) => {
+                        assert!(p.bricks as usize >= bricks);
+                        assert!(p.bricks + u32::from(masked) < 16);
+                    }
+                    Err(_) => assert!(bricks + usize::from(masked) > 15),
+                }
                 for top in 1..=16usize {
                     let all = bricks + usize::from(masked) + top.next_power_of_two();
                     match Places::of(bricks, masked, Some(top)) {
@@ -2104,6 +2243,7 @@ mod tests {
         assert_eq!(TABLE * size_of::<[f32; 4]>(), 16 << 10);
         assert_eq!(size_of::<Params>() % 16, 0);
         assert_eq!(size_of::<TopParams>(), 96);
+        assert_eq!(size_of::<SolidParams>(), 240);
     }
 
     #[test]

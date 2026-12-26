@@ -299,3 +299,142 @@ fn no_picture_is_made_of_two_patients() {
     let order = scene(&mut p, tab).one_plane(View::Axial).unwrap();
     assert!(order.layers.len() == 1 && order.on_top.is_some());
 }
+
+/// Every line that the window has drawn, as points of the window.
+fn lines_in_window(p: &Program) -> Vec<Vec<Pos2>> {
+    use eframe::egui::{Shape, epaint::PathShape};
+    let shapes = p.output().shapes.iter();
+    let line = |s: &eframe::egui::epaint::ClippedShape| match &s.shape {
+        Shape::Path(PathShape { points, .. }) => Some(points.clone()),
+        Shape::LineSegment { points, .. } => Some(points.to_vec()),
+        _ => None,
+    };
+    shapes.filter_map(line).collect()
+}
+
+/// Each kind on paper has the line and the words that it has in the window, and what somebody
+/// has typed only with the name of the patient.
+#[test]
+fn every_kind_of_measurement_is_printed_as_the_window_shows_it() {
+    use viewer_film::{Ends, Mark};
+    use viewer_library::SpaceShape as S;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let s = scene(&mut p, tab);
+    let [x, y, z] = data::HOT;
+    s.apply(Move::MoveCrosshair { to: data::HOT });
+    let at = |points: &[[f64; 2]]| -> Vec<Vec3> {
+        points.iter().map(|[a, b]| [x + a, y + b, z]).collect()
+    };
+    let corners = [[-9.0, -6.0], [9.0, -6.0], [9.0, 6.0], [-9.0, 6.0]];
+    let round: Vec<[f64; 2]> = (0..40)
+        .map(|i| f64::from(i) * std::f64::consts::TAU / 40.0)
+        .map(|a| [30.0 + 7.0 * a.cos(), -30.0 + 7.0 * a.sin()])
+        .collect();
+    let kinds: [(&[[f64; 2]], Option<S>); 10] = [
+        (&[[-30.0, -20.0], [-10.0, -20.0]], None),
+        (&[[-30.0, 20.0], [-30.0, 5.0], [-15.0, 5.0]], None),
+        (&[[2.0, 3.0]], None),
+        (&corners, Some(S::Rectangle)),
+        (&corners, Some(S::Oval)),
+        (
+            &[[20.0, 20.0], [35.0, 20.0], [35.0, 30.0]],
+            Some(S::OpenPolygon),
+        ),
+        (
+            &[[-35.0, 30.0], [-20.0, 30.0], [-20.0, 45.0]],
+            Some(S::ClosedPolygon),
+        ),
+        (&round, Some(S::Pencil)),
+        (&[[10.0, -40.0], [25.0, -45.0]], Some(S::Arrow)),
+        (&[[-40.0, -40.0]], Some(S::Text)),
+    ];
+    for (points, shape) in kinds {
+        s.keep_shape(View::Axial, at(points), shape);
+    }
+    // Three have a name that somebody has typed; an arrow and a text have nothing else.
+    let mut all = s.measured();
+    all[3].name = "Typed one".into();
+    all[8].name = "Typed arrow".into();
+    all[9].name = "Typed text".into();
+    let store = Arc::clone(&s.measures.store.as_ref().unwrap().1);
+    store.change(&super::super::measure::Change::new(&[], &all));
+    // More of them than the window reads in one frame: paper has all values at once.
+    let printed = |s: &Scene| -> Vec<Vec<Mark>> {
+        let plane = seen_flat(s);
+        let drawings = s.drawings(View::Axial, &plane);
+        assert!(drawings[9].is_text && drawings[9].marks(false).is_none());
+        let marks = drawings.iter().map(|d| d.marks(true).unwrap());
+        marks.collect()
+    };
+    let first = printed(s);
+    p.run_steps(8);
+    let lines = lines_in_window(&p);
+    let seen = p.query_all_by_label_contains("Axial").next().is_some();
+    assert!(seen);
+    let texts = testing::texts(&p, p.ctx.content_rect());
+    let s = scene(&mut p, tab);
+    let marks = printed(s);
+    assert_eq!(marks, first, "the same values as later in the window");
+    let (paper, view) = (seen_flat(s), s.planes.output(View::Axial).plane);
+    let on_screen = |pixel: &[f64; 2]| {
+        let (c, r, _) = view.patient_to_pixel(paper.pixel_to_patient(pixel[0], pixel[1]));
+        super::at(s, View::Axial, [c, r])
+    };
+    for (marks, (points, shape)) in marks.iter().zip(kinds) {
+        let Some(Mark::Label { lines: words, .. }) = marks.last() else {
+            panic!("no words: {shape:?}");
+        };
+        for word in words {
+            assert!(texts.contains(word), "{shape:?}: {word} in {texts:?}");
+        }
+        match &marks[0] {
+            Mark::Ring { .. } => assert_eq!(points.len(), 1),
+            Mark::Line {
+                points: drawn,
+                ends,
+                dashed,
+                ..
+            } => {
+                assert!(!dashed);
+                assert_eq!(*ends == Ends::Arrow, shape == Some(S::Arrow));
+                let mut drawn: Vec<Pos2> = drawn.iter().map(on_screen).collect();
+                if shape == Some(S::Arrow) {
+                    // The end with the arrow is the head, which is the first point.
+                    drawn.reverse();
+                }
+                let same = |l: &Vec<Pos2>| {
+                    l.len() == drawn.len()
+                        && l.iter().zip(&drawn).all(|(a, b)| a.distance(*b) < 0.1)
+                };
+                assert!(lines.iter().any(same), "{shape:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let label = |marks: &[Mark]| match marks.last() {
+        Some(Mark::Label { lines, .. }) => lines.join("|"),
+        _ => String::new(),
+    };
+    assert!(label(&marks[3]).starts_with("Typed one|Area 2.160 cm"));
+    assert!(label(&marks[4]).starts_with("Area 1.696 cm"));
+    assert_eq!(label(&marks[9]), "Typed text");
+    let drawings = s.drawings(View::Axial, &paper);
+    let without = drawings[3].marks(false).unwrap();
+    assert!(label(&without).starts_with("Area 2.160 cm"));
+    // The arrow stays without its words.
+    assert_eq!(drawings[8].marks(false).unwrap().len(), 1);
+
+    // One slice further they are marked, on paper too.
+    s.apply(Move::Scroll {
+        view: View::Axial,
+        steps: 1.0,
+    });
+    let beside = printed(s);
+    assert_eq!(beside.len(), 10);
+    for marks in &beside {
+        assert!(label(marks).ends_with("Beside this plane"));
+        assert!(!matches!(marks[0], Mark::Line { dashed: false, .. }));
+    }
+}

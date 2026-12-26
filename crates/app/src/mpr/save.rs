@@ -3,11 +3,15 @@
 //! and spacing of the pixels. So other windows and programs show them at their place. They are
 //! computed on the processor from the volume in main memory, whatever the screen shows.
 
+use super::film::Phases;
 use super::gpu::{Looks, display, plain_frame, slab};
 use super::look::{CLUTS, Opacity};
 use super::scene::{Scene, Show, name, plain_name};
 use crate::feature::Request;
+use crate::films;
 use crate::made::Made;
+use crate::movie::{self, Format, Names, Size, Sizes, Target, Trouble};
+use crate::print::typesetter;
 use crate::roi::derived::one_patient;
 use crate::tasks::{Message, Services};
 use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
@@ -15,16 +19,18 @@ use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
+use eframe::egui::FontDefinitions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use viewer_dicom_core::DicomFile;
-use viewer_engine::PixelUnit;
+use viewer_engine::{CancelToken, FrameSource, Identity, ImageInfo, PixelUnit, Viewport};
+use viewer_film::{Film, Layout, Picture};
 use viewer_library::{Library, SeriesId, StudyId};
 use viewer_mpr::{Grid, Rigid, Samples, SeriesVolume, SlabMode, View, slab_samples};
 use viewer_render::{Clut, ReslicePlane, reference};
-use viewer_types::{PlaneGeometry, Vec3, VoiFunction, dot};
+use viewer_types::{FrameRef, PlaneGeometry, Vec3, VoiFunction, dot};
 
 /// In the library folder. Files are here only until the library has taken them.
 pub const FOLDER: &str = "mpr-saving";
@@ -60,6 +66,8 @@ pub type Stopped<'a> = dyn Fn() -> bool + Sync + 'a;
 pub enum Content {
     /// With the distance from one to the next when they are parallel and even.
     Flat(Vec<Flat>, Option<f64>),
+    /// One place in each phase of a series in time.
+    Phases(Box<Phases>),
     Bent(Bent),
 }
 
@@ -84,6 +92,20 @@ pub struct Order {
     pub derivation: [&'static str; 2],
     /// What has to be known about the values.
     pub marks: Vec<String>,
+    /// With the colours of the view in place of the values.
+    pub painted: bool,
+}
+
+/// A movie of the images of an order.
+pub struct Movie {
+    pub to: PathBuf,
+    pub format: Format,
+    /// Images in a second.
+    pub rate: f64,
+    pub size: Size,
+    /// Whose images they are is written on them.
+    pub names: bool,
+    pub fonts: FontDefinitions,
 }
 
 #[derive(Default)]
@@ -95,6 +117,7 @@ struct Shared {
 struct Running {
     shared: Arc<Shared>,
     total: usize,
+    what: &'static str,
     result: Receiver<Result<String, String>>,
 }
 
@@ -147,6 +170,10 @@ impl Saving {
         Some((running.shared.done.load(Ordering::Relaxed), running.total))
     }
 
+    pub fn what(&self) -> &'static str {
+        self.running.as_ref().map_or("", |r| r.what)
+    }
+
     pub fn cancel(&mut self) {
         if let Some(running) = &self.running {
             running.shared.stop.store(true, Ordering::Release);
@@ -171,10 +198,7 @@ impl Saving {
         if self.is_busy() {
             return;
         }
-        let total = match &order.content {
-            Content::Flat(all, _) => all.len(),
-            Content::Bent(_) => 1,
-        };
+        let total = order.count();
         let one = total == 1;
         let (uid, first) = match (one, self.series.take()) {
             (true, Some((uid, number))) => (Ok(uid), number + 1),
@@ -211,16 +235,155 @@ impl Saving {
             let _ = sender.send(said);
             bus.ctx().request_repaint_of(eframe::egui::ViewportId::ROOT);
         });
+        self.run(started, shared, total, "Adding images to the study", result);
+    }
+
+    fn run(
+        &mut self,
+        started: Result<(), String>,
+        shared: Arc<Shared>,
+        total: usize,
+        what: &'static str,
+        result: Receiver<Result<String, String>>,
+    ) {
         self.said = None;
         match started {
             Ok(()) => {
                 self.running = Some(Running {
                     shared,
                     total,
+                    what,
                     result,
                 });
             }
             Err(e) => self.said = Some(Err(format!("The images are not saved: {e}."))),
+        }
+    }
+
+    /// Makes a movie of the images. Nothing comes into the study.
+    pub fn start_movie(&mut self, mut order: Order, movie: Movie, services: Services) {
+        if self.is_busy() {
+            return;
+        }
+        // As they are on the screen.
+        order.painted = true;
+        // Each is made, and then drawn.
+        let total = 2 * order.count();
+        let (sender, result) = channel();
+        let shared = Arc::new(Shared::default());
+        let (library, state) = (services.library.clone(), Arc::clone(&shared));
+        let started = services.tasks.detached("mpr-movie", move |bus| {
+            let said = match film(order, &movie, &library, &state) {
+                Ok(()) => Ok("The movie is saved.".into()),
+                Err(Trouble::Stopped) => Ok(Trouble::Stopped.to_string()),
+                Err(e) => Err(format!("The movie is not saved: {e}.")),
+            };
+            let _ = sender.send(said);
+            bus.ctx().request_repaint_of(eframe::egui::ViewportId::ROOT);
+        });
+        self.run(started, shared, total, "Making the movie", result);
+    }
+}
+
+/// The images as files beside the library, a movie of them, and the files are gone again.
+fn film(order: Order, movie: &Movie, library: &Library, shared: &Shared) -> Result<(), Trouble> {
+    let uid = new_uid().map_err(Trouble::Failed)?;
+    let folder = library.root().join(FOLDER).join(&uid);
+    let stopped = || shared.stop.load(Ordering::Acquire);
+    let made = write(order, library, &uid, 1, &folder, shared);
+    let result = match made {
+        _ if stopped() => Err(Trouble::Stopped),
+        Err(e) => Err(Trouble::Failed(e)),
+        Ok((files, _)) => draw(&files, movie, library, shared),
+    };
+    let _ = std::fs::remove_dir_all(&folder);
+    result
+}
+
+fn draw(
+    files: &[PathBuf],
+    movie: &Movie,
+    library: &Library,
+    shared: &Shared,
+) -> Result<(), Trouble> {
+    let source = films::source();
+    let picture = |path: &PathBuf| -> Result<Picture, String> {
+        let of = FrameRef {
+            path: path.clone(),
+            frame: 0,
+        };
+        let header = source.header(&of).map_err(|e| e.to_string())?;
+        // The whole image.
+        let mut viewport = Viewport::new(1, [1.0; 2]);
+        viewport.set_image(ImageInfo {
+            size: [header.width, header.height],
+            pixel_aspect: header.pixel_aspect,
+            window: None,
+            function: VoiFunction::default(),
+            lut_range: None,
+            range: None,
+            usual: None,
+            fractional: false,
+        });
+        Ok(Picture {
+            source: of,
+            header: Arc::new(header),
+            maker: None,
+            viewport,
+            shutter: None,
+            marks: [].into(),
+            withheld: 0,
+        })
+    };
+    let pictures: Result<Vec<_>, _> = files.iter().map(picture).collect();
+    let layout = Layout {
+        identity: match movie.names {
+            true => Identity::Show,
+            false => Identity::Hide,
+        },
+        ..Layout::default()
+    };
+    let pictures = pictures.map_err(Trouble::Failed)?;
+    let film = Film::pictures(movie.size.mm(), layout, pictures)?;
+    let target = Target {
+        format: movie.format,
+        to: &movie.to,
+        names: &Names::Movie,
+        replace: movie.to.exists(),
+        library: library.root(),
+    };
+    let cancel = CancelToken::default();
+    let mut progress = |done| {
+        shared.done.store(files.len() + done, Ordering::Relaxed);
+        if shared.stop.load(Ordering::Acquire) {
+            cancel.cancel();
+        }
+    };
+    let mut texts = typesetter(movie.fonts.clone());
+    let sizes = Sizes::Same(movie.size);
+    let saved = movie::write(
+        &film,
+        sizes,
+        movie.rate,
+        &target,
+        &source,
+        &mut texts,
+        &cancel,
+        &mut progress,
+    )?;
+    match saved.missing {
+        0 => Ok(()),
+        n => Err(Trouble::Failed(format!("{n} images could not be read"))),
+    }
+}
+
+impl Order {
+    /// Of images.
+    fn count(&self) -> usize {
+        match &self.content {
+            Content::Flat(all, _) => all.len(),
+            Content::Phases(phases) => phases.plan.len(),
+            Content::Bent(_) => 1,
         }
     }
 }
@@ -303,11 +466,16 @@ pub fn painted(
         marks: &order.marks,
         series: &new_uid()?,
         first: 1,
+        painted: true,
+        phases: None,
     };
     let pictures = match &order.content {
         Content::Bent(make) => {
             let (size, values) = make(stopped)?;
             vec![writer.colours(0, None, size, vec![values])?]
+        }
+        Content::Phases(_) => {
+            return Err("all phases together can only be a movie or a series".into());
         }
         Content::Flat(all, _) => {
             let one = |(i, flat): (usize, &Flat)| {
@@ -336,9 +504,10 @@ fn write(
     };
     std::fs::create_dir_all(folder).map_err(failed)?;
     let (source, study) = source_of(library, &order)?;
-    let (flat, step, bent) = match order.content {
-        Content::Flat(all, step) => (all, step, None),
-        Content::Bent(make) => (Vec::new(), None, Some(make)),
+    let (flat, step, bent, phases) = match order.content {
+        Content::Flat(all, step) => (all, step, None, None),
+        Content::Bent(make) => (Vec::new(), None, Some(make), None),
+        Content::Phases(phases) => (Vec::new(), None, None, Some(phases)),
     };
     let writer = Writer {
         source: &source,
@@ -354,6 +523,8 @@ fn write(
         marks: &order.marks,
         series,
         first,
+        painted: order.painted,
+        phases: None,
     };
     let file = |i: usize| folder.join(format!("{i:04}.dcm"));
     if let Some(make) = bent {
@@ -361,6 +532,49 @@ fn write(
         let bytes = writer.values(0, None, size, &values)?;
         std::fs::write(file(0), bytes).map_err(failed)?;
         return Ok((vec![file(0)], study));
+    }
+    if let Some(phases) = phases {
+        let count = phases.plan.len();
+        // One after the other, because each that is read needs memory for a volume.
+        for (i, there) in phases.there.into_iter().enumerate() {
+            if shared.stop.load(Ordering::Acquire) {
+                return Err("it was cancelled".into());
+            }
+            let volume = match there {
+                Some(volume) => volume,
+                None => {
+                    let cancel = CancelToken::default();
+                    let mut look = |_| {
+                        if shared.stop.load(Ordering::Acquire) {
+                            cancel.cancel();
+                        }
+                    };
+                    let read = phases.plan.load(i, &cancel, &mut look);
+                    Arc::new(read.map_err(|e| format!("phase {}: {e}", i + 1))?)
+                }
+            };
+            let layers = [(volume, Rigid::IDENTITY)];
+            let one = format!("Phase {} of {count}", i + 1);
+            let mut marks = order.marks.clone();
+            marks.push(format!("{one}: {}", phases.plan.dimension().label(i)));
+            // A series has one name. The pictures of a movie are each on their own, and nothing
+            // else on them would say which phase they show.
+            let title = match order.painted {
+                true => order.title.replace("all phases", &one.to_lowercase()),
+                false => order.title.clone(),
+            };
+            let writer = Writer {
+                layers: &layers,
+                title: &title,
+                marks: &marks,
+                phases: Some((i + 1, count)),
+                ..writer
+            };
+            let bytes = writer.flat(i, &phases.flat)?;
+            std::fs::write(file(i), bytes).map_err(failed)?;
+            shared.done.fetch_add(1, Ordering::Relaxed);
+        }
+        return Ok(((0..count).map(file).collect(), study));
     }
     // One processor stays for the window.
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1));
@@ -400,6 +614,7 @@ fn write(
     Ok(((0..flat.len()).map(file).collect(), study))
 }
 
+#[derive(Clone, Copy)]
 struct Writer<'a> {
     source: &'a DicomFile,
     layers: &'a [(Arc<SeriesVolume>, Rigid)],
@@ -414,6 +629,9 @@ struct Writer<'a> {
     marks: &'a [String],
     series: &'a str,
     first: u32,
+    painted: bool,
+    /// The number of the phase that an image shows, and of all.
+    phases: Option<(usize, usize)>,
 }
 
 /// 1, 2 or 5 with zeros, not less than this.
@@ -473,7 +691,7 @@ impl Writer<'_> {
     fn flat(&self, i: usize, image: &Flat) -> Result<Vec<u8>, String> {
         let layers = self.layers_of(image)?;
         match layers.as_slice() {
-            [values] => self.values(i, Some(image), image.size, values),
+            [values] if !self.painted => self.values(i, Some(image), image.size, values),
             _ => self.colours(i, Some(image), image.size, layers),
         }
     }
@@ -551,6 +769,15 @@ impl Writer<'_> {
         } else {
             // Has to be there where no other element tells the directions.
             put(tags::PATIENT_ORIENTATION, VR::CS, PrimitiveValue::Empty);
+        }
+        // Without it nobody could tell the images of one place apart.
+        if let Some((phase, count)) = self.phases {
+            for (tag, value) in [
+                (tags::TEMPORAL_POSITION_IDENTIFIER, phase),
+                (tags::NUMBER_OF_TEMPORAL_POSITIONS, count),
+            ] {
+                put(tag, VR::IS, value.to_string().into());
+            }
         }
         let [value, meaning] = self.derivation;
         let mut code = InMemDicomObject::new_empty();
@@ -737,6 +964,11 @@ impl Writer<'_> {
 /// The part of a plane that is in sight and that the volume reaches, with pixels as large as
 /// the smallest side of a voxel. They do not depend on the screen. `None` when there is none.
 pub fn seen(grid: &Grid, plane: &PlaneGeometry, size: [u32; 2]) -> Option<Flat> {
+    Some(raster(grid, plane, across(grid, plane, size)?))
+}
+
+/// Columns and rows of the view, from the first to the last that has something of the volume.
+pub fn across(grid: &Grid, plane: &PlaneGeometry, size: [u32; 2]) -> Option<[[f64; 2]; 2]> {
     let corners = grid.corners().map(|c| {
         let (c, r, _) = plane.patient_to_pixel(c);
         [c, r]
@@ -752,11 +984,13 @@ pub fn seen(grid: &Grid, plane: &PlaneGeometry, size: [u32; 2]) -> Option<Flat> 
             .fold(f64::NEG_INFINITY, f64::max);
         [low.max(-0.5), high.min(f64::from(size[axis]) - 0.5)]
     });
+    across.iter().all(|a| a[1] > a[0]).then_some(across)
+}
+
+/// Pixels for this part of a view.
+pub fn raster(grid: &Grid, plane: &PlaneGeometry, across: [[f64; 2]; 2]) -> Flat {
     let spacing = [plane.col_spacing, plane.row_spacing];
     let mm = [0, 1].map(|i| (across[i][1] - across[i][0]) * spacing[i]);
-    if !mm.iter().all(|v| *v > 0.0) {
-        return None;
-    }
     let pixel = grid.smallest_voxel_side().max(mm[0].max(mm[1]) / LONGEST);
     let size = mm.map(|v| (v / pixel).round().max(1.0));
     // In the middle of what is in sight.
@@ -764,7 +998,7 @@ pub fn seen(grid: &Grid, plane: &PlaneGeometry, size: [u32; 2]) -> Option<Flat> 
         let middle = (across[i][0] + across[i][1]) / 2.0;
         middle - (size[i] - 1.0) / 2.0 * pixel / spacing[i]
     });
-    Some(Flat {
+    Flat {
         plane: PlaneGeometry {
             origin: plane.pixel_to_patient(first[0], first[1]),
             col_spacing: pixel,
@@ -772,7 +1006,7 @@ pub fn seen(grid: &Grid, plane: &PlaneGeometry, size: [u32; 2]) -> Option<Flat> 
             ..*plane
         },
         size: size.map(|n| n as u32),
-    })
+    }
 }
 
 impl Scene {
@@ -802,6 +1036,7 @@ impl Scene {
             image_type: "DERIVED\\SECONDARY\\MPR",
             derivation: ["113072", "Multiplanar reformatting"],
             marks: self.notices(),
+            painted: false,
         })
     }
 
@@ -842,7 +1077,7 @@ impl Scene {
             let mut order = self.one_plane(*view)?;
             let all = match &order.content {
                 Content::Flat(all, _) => all.iter(),
-                Content::Bent(_) => return Err("the view is not flat".to_owned()),
+                _ => return Err("the view is not flat".to_owned()),
             };
             let drawings = all.map(|flat| self.drawings(*view, &flat.plane)).collect();
             order.marks = self.picture_marks();
@@ -856,7 +1091,12 @@ impl Scene {
         Ok(Made::of_planes(title, orders))
     }
 
-    fn planes_order(&self, view: View, all: Vec<Flat>, step: Option<f64>) -> Result<Order, String> {
+    pub(super) fn planes_order(
+        &self,
+        view: View,
+        all: Vec<Flat>,
+        step: Option<f64>,
+    ) -> Result<Order, String> {
         let order = self.order(Content::Flat(all, step), self.title_of(view));
         let mut order = order.ok_or("the images are not there yet")?;
         (order.thickness, order.mode) = self.planes.get().slab(view);

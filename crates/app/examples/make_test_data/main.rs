@@ -31,6 +31,7 @@ pub mod print;
 pub mod report;
 pub mod roi;
 pub mod shutter;
+pub mod space;
 pub mod tools;
 pub mod video;
 pub mod viewer;
@@ -63,6 +64,7 @@ fn main() {
         // The same studies: they have what belongs together, and what does not.
         Some("mpr" | "combine" | "fused3d") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
+        Some("space3d" | "bodies3d" | "beat3d") => Some(space::make(&folder)),
         Some("fly") => Some(fly::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
         Some("phases") => Some(phases::make(&folder)),

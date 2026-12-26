@@ -12,6 +12,7 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{Button, Ui, WidgetInfo};
 use std::fmt;
 use std::path::PathBuf;
+use std::slice;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -131,7 +132,7 @@ impl Made {
         };
         let measured = |w: &Work| match w {
             Work::Planes(_, drawings) => drawings.iter().any(|d| !d.is_empty()),
-            Work::Volume(..) => false,
+            Work::Volume(drawing, _) => !drawing.drawings.is_empty(),
         };
         Self {
             number: NUMBER.fetch_add(1, Ordering::Relaxed),
@@ -151,6 +152,7 @@ impl Made {
         let study = orders.first().map_or(StudyId(0), |o| o.0.study);
         let count = |o: &planes::Order| match &o.content {
             planes::Content::Flat(all, _) => all.len(),
+            planes::Content::Phases(phases) => phases.plan.len(),
             planes::Content::Bent(_) => 1,
         };
         let count = orders.iter().map(|o| count(&o.0)).sum();
@@ -162,9 +164,18 @@ impl Made {
 
     pub fn of_volume(drawing: volumes::Drawing, study: StudyId, series: SeriesId) -> Self {
         let title = "3D picture".into();
+        let measured = drawing.about.measured.is_some();
         let work = vec![Work::Volume(Box::new(drawing), series)];
-        let note = "The picture has as many pixels as it had on the screen. Lengths in it are not \
-                    those in the patient.";
+        let note = match measured {
+            true => {
+                "The picture has as many pixels as it had on the screen. Lengths in it are not \
+                 those in the patient, except for the values that are written beside them."
+            }
+            false => {
+                "The picture has as many pixels as it had on the screen. Lengths in it are not \
+                 those in the patient."
+            }
+        };
         Self::new(study, title, 1, work, note)
     }
 
@@ -263,7 +274,12 @@ fn make(work: &[Work], library: &Library, cancel: &CancelToken) -> Result<Vec<Ar
                 };
                 let file = volumes::capture(&sources, &pixels, &drawing.about, &named, 1)?;
                 let words = words(&drawing.about.kind, &drawing.about.marks);
-                (vec![file], sources.study, words, &[][..])
+                (
+                    vec![file],
+                    sources.study,
+                    words,
+                    slice::from_ref(&drawing.drawings),
+                )
             }
         };
         let mut drawings = drawings.iter();
