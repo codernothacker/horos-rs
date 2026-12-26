@@ -16,6 +16,8 @@ const LETTERS: usize = 1000;
 const MOST_ROWS: usize = 100_000;
 
 pub struct Paper {
+    /// Of the file, also when that study is merged into the one that is shown.
+    pub study: StudyId,
     pub series: SeriesId,
     /// Of the series, for the list.
     pub name: String,
@@ -24,8 +26,6 @@ pub struct Paper {
 
 /// The documents of a study.
 pub struct Papers {
-    /// The patient and the study.
-    pub about: String,
     pub all: Vec<Paper>,
     /// There are more.
     pub cut: bool,
@@ -37,8 +37,6 @@ pub struct Papers {
 pub fn papers(library: &Library, study: StudyId) -> Result<Papers, String> {
     let failed = |e: viewer_library::Error| e.to_string();
     let _held = library.hold_files();
-    let row = library.study(study).map_err(failed)?;
-    let row = row.ok_or("The study is not in the library any more.")?;
     let series = library.series(study).map_err(failed)?;
     let mut all = Vec::new();
     let mut cut = false;
@@ -53,17 +51,13 @@ pub fn papers(library: &Library, study: StudyId) -> Result<Papers, String> {
             break;
         }
         all.push(Paper {
+            study: file.study,
             series: file.series,
             name: crate::browser::series_title(of),
             path: file.path,
         });
     }
-    Ok(Papers {
-        about: crate::browser::words::study(&row),
-        all,
-        cut,
-        _held,
-    })
+    Ok(Papers { all, cut, _held })
 }
 
 /// An image that a document leads to.
@@ -85,6 +79,9 @@ pub struct Row {
 }
 
 pub struct Read {
+    /// The patient of the study in the list, when the file is of another one. It happens when
+    /// studies were merged by hand. Empty without a name.
+    pub in_list: Option<String>,
     pub report: Report,
     pub rows: Vec<Row>,
     /// Why the end is missing on the screen.
@@ -93,6 +90,7 @@ pub struct Read {
 
 pub fn read(
     library: &Library,
+    shown: StudyId,
     study: StudyId,
     paper: &std::path::Path,
     stop: &dyn Fn() -> bool,
@@ -101,7 +99,34 @@ pub fn read(
     let report = Report::read(&file).ok_or("The file has no report.")?;
     let mut ways = Ways::new(library, study);
     let (rows, cut) = rows(&report, stop, |link| ways.find(link))?;
-    Ok(Read { report, rows, cut })
+    let in_list = other_patient(library, shown, study)?;
+    Ok(Read {
+        in_list,
+        report,
+        rows,
+        cut,
+    })
+}
+
+/// Whose study is shown, when `study` is of another patient by its files.
+fn other_patient(
+    library: &Library,
+    shown: StudyId,
+    study: StudyId,
+) -> Result<Option<String>, String> {
+    let row = |id| match library.separate_study(id) {
+        Ok(Some(row)) => Ok(row),
+        Ok(None) => Err("The study is not in the library any more.".to_owned()),
+        Err(e) => Err(e.to_string()),
+    };
+    let (shown, own) = (row(shown)?, row(study)?);
+    let is_other = shown.patient_in_files != own.patient_in_files;
+    Ok(is_other.then(|| {
+        let name = viewer_library::display_name(&shown.patient_name);
+        let parts = [name, shown.patient_id];
+        let parts = parts.into_iter().filter(|p| !p.is_empty());
+        parts.collect::<Vec<_>>().join(", ")
+    }))
 }
 
 type Rows = (Vec<Row>, Option<&'static str>);
@@ -162,6 +187,7 @@ fn pieces(text: &str) -> Vec<&str> {
 /// Finds images by their UIDs.
 struct Ways<'a> {
     library: &'a Library,
+    /// Of the file of the document.
     study: StudyId,
     /// Whose documents these are, as the files say it.
     patient: Option<PatientId>,
@@ -171,7 +197,7 @@ struct Ways<'a> {
 
 impl<'a> Ways<'a> {
     fn new(library: &'a Library, study: StudyId) -> Self {
-        let row = library.study(study).ok().flatten();
+        let row = library.separate_study(study).ok().flatten();
         Self {
             library,
             study,

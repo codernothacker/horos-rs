@@ -38,6 +38,10 @@ const OBSERVER: Attr = Attr(Tag(0x0040, 0xA075), "VerifyingObserverName");
 const VERIFIED_AT: Attr = Attr(Tag(0x0040, 0xA030), "VerificationDateTime");
 const CONTENT_DATE: Attr = Attr(Tag(0x0008, 0x0023), "ContentDate");
 const CONTENT_TIME: Attr = Attr(Tag(0x0008, 0x0033), "ContentTime");
+const PATIENT_NAME: Attr = Attr(Tag(0x0010, 0x0010), "PatientName");
+const PATIENT_ID: Attr = Attr(Tag(0x0010, 0x0020), "PatientID");
+const BIRTH_DATE: Attr = Attr(Tag(0x0010, 0x0030), "PatientBirthDate");
+const STUDY_DATE: Attr = Attr(Tag(0x0008, 0x0020), "StudyDate");
 const CODE_VALUE: Attr = Attr(Tag(0x0008, 0x0100), "CodeValue");
 const LONG_CODE_VALUE: Attr = Attr(Tag(0x0008, 0x0119), "LongCodeValue");
 const URN_CODE_VALUE: Attr = Attr(Tag(0x0008, 0x0120), "URNCodeValue");
@@ -51,6 +55,8 @@ pub const MOST_LINES: usize = 20_000;
 pub const MOST_TEXT: usize = 4 << 20;
 /// Images and frames that a report leads to.
 const MOST_LINKS: usize = 20_000;
+
+const KEY_OBJECTS: &str = "1.2.840.10008.5.1.4.1.1.88.59";
 
 /// Storage of all kinds of structured reports, selections of key objects among them.
 pub fn is_report(sop_class_uid: &str) -> bool {
@@ -89,10 +95,67 @@ pub struct Line {
     pub links: Vec<Link>,
 }
 
+/// Whose document it is, as its own file says it. For reading, each part can be empty.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Whose {
+    pub name: String,
+    pub id: String,
+    pub birth_date: String,
+    pub study_date: String,
+}
+
+/// Prints no names.
+impl std::fmt::Debug for Whose {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Whose")
+    }
+}
+
+impl Whose {
+    pub fn read(file: &DicomFile) -> Self {
+        let root = file.data_set();
+        let of = |a: Attr| text(root, a).unwrap_or_default();
+        let short = |value: String| -> String {
+            let one = |c| if c == '\n' { ' ' } else { c };
+            clean_letters(&value).map(one).take(200).collect()
+        };
+        Self {
+            name: short(person(&of(PATIENT_NAME))),
+            id: short(of(PATIENT_ID)),
+            birth_date: short(date(&of(BIRTH_DATE))),
+            study_date: short(date(&of(STUDY_DATE))),
+        }
+    }
+
+    /// Name, ID and birth date. `None` without name and ID: a birth date alone names nobody.
+    pub fn person(&self) -> Option<String> {
+        let nobody = self.name.is_empty() && self.id.is_empty();
+        let born = match self.birth_date.as_str() {
+            "" => String::new(),
+            day => format!("born {day}"),
+        };
+        let name = match self.name.as_str() {
+            "" => "No name",
+            name => name,
+        };
+        let parts = [name, &self.id, &born];
+        let parts = parts.into_iter().filter(|p| !p.is_empty());
+        (!nobody).then(|| parts.collect::<Vec<_>>().join(", "))
+    }
+}
+
+/// Said where the name is left out.
+pub const HIDDEN: &str = "The name is hidden. Names inside the document are not.";
+/// Said where there is none.
+pub const NOBODY: &str = "The file names no patient";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    pub whose: Whose,
     pub title: String,
-    /// What the file says about the state of the report, in words.
+    /// Why it may still change or be wrong: nobody has verified it, or it is not complete.
+    pub open: Vec<String>,
+    /// What else the file says about its state, in words.
     pub state: Vec<String>,
     pub lines: Vec<Line>,
     /// The limit that was reached. The rest is not in the lines.
@@ -224,9 +287,12 @@ impl Report {
             links: MOST_LINKS,
             cut: None,
         };
+        let (open, state) = state(root, class);
         let mut report = Self {
+            whose: Whose::read(file),
             title: room.take(&code(root, NAME).unwrap_or_else(|| "Structured Report".into())),
-            state: state(root).iter().map(|s| room.take(s)).collect(),
+            open,
+            state: state.iter().map(|s| room.take(s)).collect(),
             ..Self::default()
         };
         // What is left of each level.
@@ -257,10 +323,19 @@ impl Report {
         Some(report)
     }
 
-    /// All of it, with two spaces for each level.
-    pub fn text(&self) -> String {
-        let mut all = format!("{}\n", self.title);
-        for state in &self.state {
+    /// All of it, with two spaces for each level. It begins with whose it is, or says why not.
+    pub fn text(&self, hide_name: bool) -> String {
+        let whose = match self.whose.person() {
+            Some(_) if hide_name => HIDDEN.to_owned(),
+            Some(person) => format!("Patient: {person}"),
+            None => format!("{NOBODY}."),
+        };
+        let mut all = format!("{whose}\n");
+        if !self.whose.study_date.is_empty() {
+            all += &format!("Study of {}\n", self.whose.study_date);
+        }
+        all += &format!("\n{}\n", self.title);
+        for state in self.open.iter().chain(&self.state) {
             all += &format!("{state}\n");
         }
         all.push('\n');
@@ -288,20 +363,24 @@ impl Line {
     }
 }
 
-/// Whether it is finished, and who stands for it.
-fn state(root: &Obj) -> Vec<String> {
-    let mut all = Vec::new();
+/// What is not finished, and who stands for it.
+fn state(root: &Obj, class: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let (mut open, mut all) = (Vec::new(), Vec::new());
     let is = |a: Attr, value: &str| text(root, a).as_deref() == Some(value);
     if is(COMPLETION, "PARTIAL") {
-        all.push("Not complete".into());
+        open.push("Not complete".into());
     }
     if is(PRELIMINARY, "PRELIMINARY") {
-        all.push("Preliminary".into());
+        open.push("Preliminary".into());
     }
     if is(VERIFICATION, "UNVERIFIED") {
-        all.push("Not verified".into());
-    }
-    if is(VERIFICATION, "VERIFIED") {
+        open.push("Not verified".into());
+    } else if !is(VERIFICATION, "VERIFIED") {
+        // A selection of images is never verified.
+        if class != Some(KEY_OBJECTS) {
+            open.push("The file does not say whether it is verified".into());
+        }
+    } else {
         let observers = items(root, OBSERVERS).iter().take(20);
         let of = |o: &Obj| {
             let name = text(o, OBSERVER).map_or(String::new(), |n| person(&n));
@@ -323,7 +402,7 @@ fn state(root: &Obj) -> Vec<String> {
         let at = text(root, CONTENT_TIME).map_or(String::new(), |t| format!(" {}", time(&t)));
         all.push(format!("Written on {}{at}", date(&day)));
     }
-    all
+    (open, all)
 }
 
 fn line(item: &Obj, depth: usize, room: &mut Room) -> Line {

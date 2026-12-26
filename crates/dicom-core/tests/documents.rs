@@ -6,6 +6,7 @@ use common::*;
 use viewer_dicom_core::*;
 
 const COMPREHENSIVE: &str = "1.2.840.10008.5.1.4.1.1.88.33";
+const KEY_OBJECTS: &str = "1.2.840.10008.5.1.4.1.1.88.59";
 
 fn code(value: &str, scheme: &str, meaning: &str) -> Vec<DataSet> {
     let code = DataSet::default()
@@ -92,7 +93,9 @@ fn a_report_is_lines_with_headings_values_and_links() {
         item("TEXT", "").text(0x0040_A160, "UT", "End"),
     ]);
     let found = read(&set);
-    let wanted = "Imaging Measurement Report\n\
+    let wanted = "The file names no patient.\n\
+                  \n\
+                  Imaging Measurement Report\n\
                   Not verified\n\
                   Written on 2026-09-15 10:15:00\n\
                   \n\
@@ -111,7 +114,7 @@ fn a_report_is_lines_with_headings_values_and_links() {
                   \x20 Outline: Polyline\n\
                   \x20 Content of the kind STRANGE\n\
                   End\n";
-    assert_eq!(found.text(), wanted);
+    assert_eq!(found.text(false), wanted);
     assert_eq!(found.cut, None);
     assert_eq!(found.lines[0].kind, LineKind::Heading);
     let link = &found
@@ -133,11 +136,53 @@ fn a_verified_report_says_by_whom() {
         .text(0x0040_A493, "CS", "VERIFIED")
         .text(0x0040_A491, "CS", "PARTIAL")
         .seq(0x0040_A073, vec![who]);
-    let state = read(&set).state;
-    assert_eq!(
-        state[..2],
-        ["Not complete", "Verified by Example, Max on 2026-09-16"]
+    let found = read(&set);
+    assert_eq!(found.open, ["Not complete"]);
+    assert_eq!(found.state[0], "Verified by Example, Max on 2026-09-16");
+    let open = |set: DataSet| read(&set).open;
+    let preliminary = report(vec![]).text(0x0040_A496, "CS", "PRELIMINARY");
+    assert_eq!(open(preliminary), ["Preliminary", "Not verified"]);
+    let unknown = "The file does not say whether it is verified";
+    assert_eq!(open(report(vec![]).text(0x0040_A493, "CS", "")), [unknown]);
+    // Nobody verifies a selection of images.
+    let key = report(vec![]).text(0x0040_A493, "CS", "");
+    let key = key.text(0x0008_0016, "UI", KEY_OBJECTS);
+    assert!(open(key).is_empty());
+}
+
+#[test]
+fn a_text_begins_with_whose_it_is() {
+    let set = report(vec![item("TEXT", "").text(
+        0x0040_A160,
+        "UT",
+        "All is well",
+    )])
+    .text(0x0010_0010, "PN", "Example^Erika")
+    .text(0x0010_0020, "LO", "EX-1")
+    .text(0x0010_0030, "DA", "19600131")
+    .text(0x0008_0020, "DA", "20260914");
+    let found = read(&set);
+    let begin = "Patient: Example, Erika, EX-1, born 1960-01-31\nStudy of 2026-09-14\n\nImaging";
+    assert!(
+        found.text(false).starts_with(begin),
+        "{}",
+        found.text(false)
     );
+    let hidden = found.text(true);
+    let begin = "The name is hidden. Names inside the document are not.\nStudy of 2026-09-14\n";
+    assert!(hidden.starts_with(begin), "{hidden}");
+    for part in ["Erika", "EX-1", "1960"] {
+        assert!(!hidden.contains(part), "{hidden}");
+    }
+    assert!(!format!("{found:?}").contains("Erika"));
+
+    // A birth date alone names nobody.
+    let set = report(vec![]).text(0x0010_0030, "DA", "19600131");
+    let found = read(&set);
+    assert_eq!(found.whose.person(), None);
+    assert!(found.text(true).starts_with("The file names no patient.\n"));
+    let set = report(vec![]).text(0x0010_0020, "LO", "EX-1");
+    assert_eq!(read(&set).whose.person().unwrap(), "No name, EX-1");
 }
 
 /// The rest is left out and it is said, and nothing takes long.
@@ -151,7 +196,7 @@ fn a_report_has_an_end() {
     assert_eq!(found.lines.len(), 24);
     assert_eq!(found.cut, Some("too many headings inside each other"));
     assert!(
-        found.text().ends_with(
+        found.text(false).ends_with(
             "The rest of the document is left out: too many headings inside each other.\n"
         )
     );

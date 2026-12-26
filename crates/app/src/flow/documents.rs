@@ -89,6 +89,30 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             check: |_, _| Ok(()),
         }),
         turn("key-objects", "For Referring Provider"),
+        Box::new(Act {
+            name: "merged-by-hand",
+            begin: |_, app, _| {
+                let library = app.library().ok_or("no library")?.clone();
+                let mut rows = (0..3).filter_map(|i| app.browser.row(i));
+                let other = rows
+                    .find(|r| r.patient_id == "EX-9921")
+                    .ok_or("no study")?
+                    .id;
+                let series = library.series(other).map_err(|e| e.to_string())?;
+                let reports = series
+                    .iter()
+                    .find(|s| documents::may_have(s))
+                    .ok_or("no report")?;
+                let page = page(app)?;
+                library
+                    .merge_studies(page.study, &[other])
+                    .map_err(|e| e.to_string())?;
+                page.show(Some(reports.id));
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        turn("of-another-patient", "Report of Another"),
         turn("back-to-the-report", "Chest CT Report"),
         Box::new(Act {
             name: "the-image-it-names",

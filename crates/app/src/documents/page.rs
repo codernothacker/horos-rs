@@ -15,7 +15,7 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use viewer_dicom_core::LineKind;
+use viewer_dicom_core::{HIDDEN, LineKind, NOBODY, Whose};
 use viewer_library::{SeriesId, StudyId};
 
 /// Lines are not longer than what is good to read.
@@ -146,7 +146,7 @@ impl DocumentPage {
             Step::Read(at, read) => {
                 if self.reading.as_ref().is_some_and(|r| r.0 == at) {
                     self.reading = None;
-                    self.read = Some(read.map(Arc::new));
+                    self.read = Some(read);
                     self.tops = Tops::default();
                     self.scroll = Some(0.0);
                 }
@@ -171,16 +171,19 @@ impl DocumentPage {
             return;
         }
         let at = self.at;
-        let Some(path) = self.list().and_then(|p| Some(p.all.get(at)?.path.clone())) else {
+        let Some((own, path)) = self.list().and_then(|p| {
+            let paper = p.all.get(at)?;
+            Some((paper.study, paper.path.clone()))
+        }) else {
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
         self.reading = Some((at, Arc::clone(&stop)));
         let work = move |_: &_| {
             let stopped = || stop.load(Ordering::Relaxed);
-            let read = work::read(&library, study, &path, &stopped);
+            let read = work::read(&library, study, own, &path, &stopped);
             if !stopped() {
-                post.send(Answer(tab, Step::Read(at, read)));
+                post.send(Answer(tab, Step::Read(at, read.map(Arc::new))));
             }
         };
         if let Err(e) = cx.services.tasks.detached("document", work) {
@@ -228,12 +231,14 @@ impl DocumentPage {
             egui::Panel::top(Id::unique(("document-bar", self.tab)))
                 .frame(frame)
                 .show_separator_line(false)
-                .show(ui, |ui| self.bar(ui, size));
+                .show(ui, |ui| {
+                    self.bar(ui, size, cx.settings.viewer.hide_identity)
+                });
             egui::CentralPanel::no_frame().show(ui, |ui| self.body(ui, cx));
         });
     }
 
-    fn bar(&mut self, ui: &mut Ui, size: Size) {
+    fn bar(&mut self, ui: &mut Ui, size: Size, hide_name: bool) {
         let count = self.count();
         let mut go = None;
         let all = self.list().map_or(&[][..], |p| &p.all);
@@ -242,7 +247,7 @@ impl DocumentPage {
                 if let Some(Ok(read)) = &self.read {
                     let copy = shapes::pill(ui, size, None, "Copy text");
                     if copy.on_hover_text("All of the document").clicked() {
-                        ui.ctx().copy_text(read.report.text());
+                        ui.ctx().copy_text(read.report.text(hide_name));
                     }
                 }
                 if count > 1 {
@@ -269,10 +274,8 @@ impl DocumentPage {
                         _ => "Document",
                     };
                     ui.add(Label::new(egui::RichText::new(title).heading()).truncate());
-                    if let Some(papers) = self.list() {
-                        ui.add(
-                            Label::new(egui::RichText::new(&papers.about).color(DIM)).truncate(),
-                        );
+                    if let Some(Ok(read)) = &self.read {
+                        whose(ui, &read.report.whose, hide_name);
                     }
                 });
             });
@@ -281,13 +284,21 @@ impl DocumentPage {
             self.go_to(at);
         }
         if let Some(Ok(read)) = &self.read {
-            let mut state = read.report.state.join("   ");
-            if self.list().is_some_and(|p| p.cut) {
-                state += "   More documents of the study are not listed";
+            if let Some(listed) = &read.in_list {
+                ui.colored_label(theme::WARN, other(&read.report.whose, listed, hide_name));
             }
-            if !state.is_empty() {
-                ui.colored_label(DIM, state);
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for open in &read.report.open {
+                    ui.colored_label(theme::WARN, open);
+                }
+                for state in &read.report.state {
+                    ui.colored_label(DIM, state);
+                }
+                if self.list().is_some_and(|p| p.cut) {
+                    ui.colored_label(theme::WARN, "More documents of the study are not listed");
+                }
+            });
         }
     }
 
@@ -382,6 +393,30 @@ impl DocumentPage {
             ui.put(at, Label::new(egui::RichText::new(text).color(theme::WARN)));
         }
     }
+}
+
+/// Whose document it is, by its own file and not by the list.
+fn whose(ui: &mut Ui, whose: &Whose, hide_name: bool) {
+    let (text, color) = match whose.person() {
+        Some(_) if hide_name => (HIDDEN.to_owned(), DIM),
+        Some(person) => (person, DIM),
+        None => (NOBODY.to_owned(), theme::WARN),
+    };
+    let day = match whose.study_date.as_str() {
+        "" => String::new(),
+        day => format!("   Study of {day}"),
+    };
+    ui.add(Label::new(egui::RichText::new(text + &day).color(color)).truncate());
+}
+
+/// That the file is of another patient than the study in the list, `listed`.
+fn other(whose: &Whose, listed: &str, hide_name: bool) -> String {
+    if hide_name {
+        return "The file is of another patient than the study in the list".into();
+    }
+    let own = whose.person().unwrap_or_else(|| "no patient".into());
+    let listed = if listed.is_empty() { "nobody" } else { listed };
+    format!("The file names: {own}. The study in the list names: {listed}.")
 }
 
 fn indent(row: &Row) -> f32 {

@@ -34,7 +34,7 @@ mod volume;
 
 pub use codec::is_video;
 pub use dicom_object;
-pub use document::{Line, LineKind, Link, MOST_LINES, Report, is_report};
+pub use document::{HIDDEN, Line, LineKind, Link, MOST_LINES, NOBODY, Report, Whose, is_report};
 pub use elements::{Element, Elements, Fault, Kind as ElementKind, MAX_ROWS};
 pub use encode::encode_jpeg_2000;
 pub use error::{DicomError, Result};

@@ -15,6 +15,7 @@ use eframe::egui::Ui;
 pub use page::DocumentPage;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use viewer_library::{SeriesId, SeriesRow, StudyId};
 
@@ -26,7 +27,7 @@ pub struct Answer(u32, Step);
 
 pub enum Step {
     Papers(Result<work::Papers, String>),
-    Read(usize, Result<work::Read, String>),
+    Read(usize, Result<Arc<work::Read>, String>),
 }
 
 #[derive(Default)]

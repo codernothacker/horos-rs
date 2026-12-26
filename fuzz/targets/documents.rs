@@ -12,7 +12,7 @@ libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
     let Ok(file) = DicomFile::from_bytes(set.file(EXPLICIT)) else { return };
     let Some(report) = Report::read(&file) else { return };
     assert!(report.lines.len() <= MOST_LINES);
-    let text = report.text();
+    let text = report.text(data.len() % 2 == 0);
     let is_text = |c: char| c == '\n' || !c.is_control();
     assert!(text.chars().all(is_text), "control letters");
 });

@@ -105,7 +105,13 @@ fn a_report_is_read_and_leads_to_its_images() {
         _ => None,
     });
     let copied = copied.expect("text in the clipboard");
-    for line in ["Chest CT Report\n", "Findings\n", "Long axis: 8.4 mm\n"] {
+    assert!(copied.starts_with("Patient: Example, Document EX-9920, EX-9920, born 1960-01-01\n"));
+    for line in [
+        "Study of 2026-09-15\n",
+        "Chest CT Report\n",
+        "Findings\n",
+        "Long axis: 8.4 mm\n",
+    ] {
         assert!(copied.contains(line), "{copied}");
     }
 
@@ -255,6 +261,93 @@ fn rois_are_no_documents() {
     let with_rois = all.iter().find(|s| s.patient_id == "EX-9921").unwrap();
     let files = library.study_files(with_rois.id).unwrap();
     let is_it = |f: &viewer_library::StoredFile| f.sop_class_uid.as_deref().is_some_and(is_report);
-    assert_eq!(files.iter().filter(|f| is_it(f)).count(), 1);
-    assert!(work::papers(&library, with_rois.id).unwrap().all.is_empty());
+    assert_eq!(files.iter().filter(|f| is_it(f)).count(), 2);
+    let papers = work::papers(&library, with_rois.id).unwrap();
+    assert_eq!(papers.all.len(), 1);
+    assert!(papers.all[0].name.contains("Reports"));
+}
+
+fn copied(p: &mut Program) -> String {
+    p.get_by_label("Copy text").click();
+    p.step();
+    let commands = &p.output().platform_output.commands;
+    let text = commands.iter().find_map(|c| match c {
+        OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    });
+    text.expect("text in the clipboard")
+}
+
+/// The list names one patient, and the files that were merged into it name others.
+#[test]
+fn a_document_of_a_merged_study_says_whose_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), STUDIES, make);
+    let library = app(&mut p).library().unwrap().clone();
+    let (first, before) = (study(&mut p, "20260915").id, study(&mut p, "20250310").id);
+    let all = library.studies(&StudyQuery::default()).unwrap().rows;
+    let other = all.iter().find(|s| s.patient_id == "EX-9921").unwrap().id;
+    library.merge_studies(first, &[before, other]).unwrap();
+    app(&mut p).request(ask(first, None));
+    settle(&mut p);
+    // Three of its own, and one of a part.
+    assert_eq!(page(app(&mut p)).count(), 4);
+
+    turn_to(&mut p, "Chest CT Report");
+    p.get_by_label("Example, Document EX-9920, EX-9920, born 1960-01-01   Study of 2026-09-15");
+    assert!(p.query_by_label_contains("The file names").is_none());
+    // Still of another patient, although it is in the same study now.
+    assert_eq!(
+        words(app(&mut p), "Not of this patient"),
+        "Of another patient"
+    );
+
+    turn_to(&mut p, "Report of Another");
+    let own = "Example, Document EX-9921, EX-9921, born 1960-01-01";
+    p.get_by_label(&format!("{own}   Study of 2026-09-15"));
+    let listed = "Example, Document EX-9920, EX-9920";
+    let warning = format!("The file names: {own}. The study in the list names: {listed}.");
+    p.get_by_label(&warning);
+    assert!(copied(&mut p).starts_with(&format!("Patient: {own}\n")));
+    let a = app(&mut p);
+    assert_eq!(words(a, "Of the first study"), "Of another patient");
+    assert_eq!(words(a, "Of the same file"), "CT 1  Thorax, image 4 of 12");
+
+    app(&mut p).with_features(|_, cx| cx.settings.viewer.hide_identity = true);
+    p.run_steps(3);
+    p.get_by_label("The file is of another patient than the study in the list");
+    p.get_by_label_contains("Names inside the document are not.");
+    assert!(p.query_by_label_contains("EX-992").is_none());
+    let text = copied(&mut p);
+    assert!(
+        text.starts_with("The name is hidden.") && !text.contains("EX-992"),
+        "{text}"
+    );
+    app(&mut p).with_features(|_, cx| cx.settings.viewer.hide_identity = false);
+
+    // Both ways lead into the study that is shown.
+    for (title, row, number) in [
+        ("Report of Another", "Of the same file", 4),
+        ("Chest CT Report", "Study before", 3),
+    ] {
+        app(&mut p).request(ask(first, None));
+        settle(&mut p);
+        turn_to(&mut p, title);
+        let mut rows = page(app(&mut p)).rows().iter();
+        let way = rows
+            .find(|r| r.name == row)
+            .and_then(|r| r.way.clone())
+            .expect(row);
+        assert_ne!(way.study, first);
+        let label = format!("Show {}", words(app(&mut p), row));
+        p.get_by_label(&label).click();
+        until(&mut p, "the image", |a| {
+            view(a).is_some_and(|v| {
+                let shown = v.active().filter(|c| c.row.id == way.series);
+                v.study == first && v.settled() && shown.is_some()
+            })
+        });
+        p.run_steps(3);
+        assert_eq!(shown(&mut p).0, number, "{title}");
+    }
 }

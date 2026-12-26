@@ -98,17 +98,25 @@ fn link(name: &str, uid: &str) -> Vec<u8> {
     content("IMAGE", name, Some((8, 0x1199, "SQ", of)))
 }
 
-fn report(number: u32, class: &str, modality: &str, name: &str, items: &[Vec<u8>]) -> Dicom {
+fn report(
+    study: u32,
+    number: u32,
+    class: &str,
+    modality: &str,
+    name: &str,
+    items: &[Vec<u8>],
+) -> Dicom {
     let series = if class == KEY_OBJECTS { 8 } else { 7 };
     let about = if class == KEY_OBJECTS {
         "Key objects"
     } else {
         "Reports"
     };
-    Dicom::new(9920, series, number, class, modality, about)
+    let patient = if study == 9922 { OTHER } else { PATIENT };
+    Dicom::new(study, series, number, class, modality, about)
         .patient(
-            &format!("Example^Document {PATIENT}"),
-            PATIENT,
+            &format!("Example^Document {patient}"),
+            patient,
             "19600101",
             "O",
         )
@@ -169,7 +177,7 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
         ),
         words("Impression", "No new opacity."),
     ];
-    let first = report(1, COMPREHENSIVE, "SR", "Chest CT Report", &all);
+    let first = report(9920, 1, COMPREHENSIVE, "SR", "Chest CT Report", &all);
     files.write("9920/report.dcm", first.bytes(EXPLICIT))?;
     let long: Vec<_> = (1..=PARAGRAPHS)
         .map(|i| {
@@ -179,11 +187,17 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
             )
         })
         .collect();
-    let long = report(2, COMPREHENSIVE, "SR", "Long Report", &long);
+    let long = report(9920, 2, COMPREHENSIVE, "SR", "Long Report", &long);
     files.write("9920/long.dcm", long.bytes(EXPLICIT))?;
     let key = [link("Of interest", &uid[&(9920, 5)])];
-    let key = report(1, KEY_OBJECTS, "KO", "For Referring Provider", &key);
+    let key = report(9920, 1, KEY_OBJECTS, "KO", "For Referring Provider", &key);
     files.write("9920/key.dcm", key.bytes(EXPLICIT))?;
+    let own = [
+        link("Of the same file", &uid[&(9922, 4)]),
+        link("Of the first study", &uid[&(9920, 4)]),
+    ];
+    let own = report(9922, 1, COMPREHENSIVE, "SR", "Report of Another", &own);
+    files.write("9922/report.dcm", own.bytes(EXPLICIT))?;
     // ROIs are files of the same kind, but no documents.
     let rois = Dicom::new(9922, 9, 1, COMPREHENSIVE, "SR", "ROI measurements")
         .patient(&format!("Example^Document {OTHER}"), OTHER, "19600101", "O")
