@@ -99,6 +99,8 @@ windows.
   address without https.
 - Only nodes in your list are answered when they search here, each from its own address, and images
   are moved only to nodes in the list. Horos answers everybody who reaches it.
+- When another node asks for images and names a patient, everything that it says about the patient
+  has to fit: name, ID, birth date and sex. Otherwise it gets nothing.
 - The file with the list of nodes has no passwords and no paths of certificates in it. Horos writes
   passwords into its own.
 - Over the web server only accounts that you allow it bring files, and only with its page: STOW-RS
