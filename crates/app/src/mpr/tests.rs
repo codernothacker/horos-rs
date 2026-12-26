@@ -227,6 +227,10 @@ fn every_command_of_the_window() {
     // The image turns with the pointer about the middle of the view, and nothing else does.
     tool(&mut p, "Rotate the image in its plane");
     let s = scene(&mut p, tab);
+    // The images end above the dock, so nothing of them is left out.
+    let place = s.places.iter().find(|p| p.0 == View::Axial).unwrap().1;
+    let half = [place[2], place[3]].map(|n| f64::from(n) / 2.0);
+    assert_eq!(s.planes.get().middle(View::Axial), half);
     let middle = at(s, View::Axial, s.planes.get().middle(View::Axial));
     let (before, planes) = (s.planes.output(View::Axial).plane, normals(s));
     let from = middle + vec2(60.0, 90.0);
