@@ -2,6 +2,7 @@
 
 mod answer;
 mod auto;
+mod conditions;
 mod content;
 mod crash;
 #[cfg(unix)]

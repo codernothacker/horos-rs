@@ -279,6 +279,119 @@ fn nodes_answer_each_for_itself() {
     assert_eq!(good.asked.lock().unwrap().len(), before);
 }
 
+/// Nothing goes over the edge, and what follows comes right below.
+#[test]
+fn the_conditions_fit_into_a_narrow_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    tab(&mut p, QUERY);
+    p.get_by_label("More conditions").click();
+    p.run_steps(8);
+    for wide in [1600.0, 1000.0, 700.0] {
+        p.set_size(egui::vec2(wide, 800.0));
+        p.run_steps(8);
+        let mut bottom = 0.0_f32;
+        for name in [
+            "To",
+            "30 days",
+            "Any date",
+            "Results per node",
+            "Born",
+            "Its value",
+        ] {
+            for found in p.get_all_by_label(name) {
+                let rect = found.rect();
+                assert!(rect.right() <= wide, "{name} at {wide}: {rect:?}");
+                bottom = bottom.max(rect.bottom());
+            }
+        }
+        let search = p.get_by_label("Search").rect().top();
+        assert!(
+            bottom < 330.0 && search < bottom + 130.0,
+            "{bottom} {search}"
+        );
+    }
+}
+
+fn type_in(p: &mut Program, field: &str, text: &str) {
+    p.get_by_label(field).focus();
+    p.step();
+    p.get_by_label(field).type_text(text);
+    p.run_steps(2);
+}
+
+#[test]
+fn a_node_that_ignores_a_condition_is_told_and_searches_are_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let (one, two) = (archive(Manner::Good), archive(Manner::Good));
+    let nodes = [node("one", one.port), node("two", two.port)];
+    let mut p = program(folder.path(), &nodes);
+    tab(&mut p, QUERY);
+    p.get_by_label("More conditions").click();
+    p.run_steps(8);
+    type_in(&mut p, "Institution", "clinic");
+    p.run_steps(2);
+    p.get_by_label("two").click();
+    p.run_steps(2);
+    with_desk(&mut p, |d, _| {
+        d.query.form.id = "EX-2011".into();
+        d.query.form.last_days(7);
+    });
+    p.run_steps(2);
+    p.get_by_label("More conditions (1)");
+    p.get_by_label("Search").click();
+    p.run_steps(2);
+    searched(&mut p);
+    let asked = one.asked.lock().unwrap().last().unwrap().clone();
+    assert_eq!(asked[&(0x08, 0x80)], "*clinic*");
+    p.get_by_label_contains("not all checked for: institution");
+    select(&mut p, "EX-2011");
+    p.get_by_label("The node does not say that it meets: institution");
+
+    p.get_by_label("Saved searches").click();
+    p.run_steps(3);
+    p.get_by_label("Save this search…").click();
+    p.run_steps(3);
+    type_in(&mut p, "Name of the saved search", "Week");
+    p.get_by_label("Always ask the nodes that are chosen now")
+        .click();
+    p.run_steps(3);
+    p.get_by_label("Save").click();
+    p.run_steps(2);
+    until(&mut p, "saved", |a| desk(a).common.saved.len() == 1);
+
+    // Everything is as it was, also the nodes.
+    let before = desk(app(&mut p)).query.form.clone();
+    p.get_by_label("Clear").click();
+    p.run_steps(2);
+    p.get_by_label("two").click();
+    p.run_steps(2);
+    p.get_by_label("Saved searches").click();
+    p.run_steps(3);
+    p.get_by_label("Week").click();
+    p.run_steps(3);
+    assert!(desk(app(&mut p)).query.form == before);
+    let first = id(&mut p, "one");
+    let chosen = with_desk(&mut p, |d, cx| d.query.nodes(&d.common, cx));
+    assert_eq!(chosen, [first]);
+    let count = one.asked.lock().unwrap().len();
+
+    // Taken away only after a question.
+    p.get_by_label("Saved searches").click();
+    p.run_steps(3);
+    p.get_by_label("Remove").click();
+    p.run_steps(3);
+    let buttons = p.get_all_by_label("Week").collect::<Vec<_>>();
+    buttons.last().unwrap().click();
+    p.run_steps(3);
+    p.get_by_label("Remove the saved search “Week”?");
+    assert_eq!(desk(app(&mut p)).common.saved.len(), 1);
+    p.get_by_label("Remove it").click();
+    p.run_steps(2);
+    until(&mut p, "removed", |a| desk(a).common.saved.is_empty());
+    assert_eq!(one.asked.lock().unwrap().len(), count);
+}
+
 #[test]
 fn a_slow_search_can_be_cancelled() {
     let folder = tempfile::tempdir().unwrap();

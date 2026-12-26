@@ -4,6 +4,7 @@
 //! other threads; everything comes back as an [`Answer`].
 
 pub mod auto;
+pub mod conditions;
 // Also for exports to discs, see `crate::media`.
 pub mod distant;
 pub mod doubt;
@@ -44,8 +45,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use viewer_library::{Library, StudyId};
 use viewer_pacs::{
-    Activity, JobId, ListenerState, Node, NodeId, PacsService, RetrieveRequest, Rule, SendFile,
-    SendJob,
+    Activity, JobId, ListenerState, Node, NodeId, PacsService, RetrieveRequest, Rule, SavedSearch,
+    SendFile, SendJob,
 };
 
 /// The tabs. There is one of each.
@@ -92,6 +93,7 @@ pub enum Answer {
     Nodes(Vec<Node>),
     Settings(Box<viewer_pacs::Settings>),
     Rules(Vec<Rule>),
+    Saved(Vec<SavedSearch>),
     /// For the conditions of a rule.
     Modalities(Vec<String>),
     Jobs(Vec<SendJob>),
@@ -131,6 +133,7 @@ pub struct Common {
     pub settings: viewer_pacs::Settings,
     pub listener: ListenerState,
     pub rules: Vec<Rule>,
+    pub saved: Vec<SavedSearch>,
     modalities: Vec<String>,
     dialog: files::Dialog,
     picking: bool,
@@ -209,6 +212,7 @@ impl Common {
             }
         });
         self.read_rules();
+        self.read_saved();
     }
 
     /// Stores another node, as it is.
@@ -285,6 +289,7 @@ impl Desk {
                 settings: viewer_pacs::Settings::default(),
                 listener: ListenerState::Off,
                 rules: Vec::new(),
+                saved: Vec::new(),
                 modalities: Vec::new(),
                 dialog: files::dialog,
                 picking: false,
@@ -340,6 +345,7 @@ impl Desk {
                 common.settings = *settings;
             }
             Answer::Rules(rules) => common.rules = rules,
+            Answer::Saved(saved) => common.saved = saved,
             Answer::Modalities(all) => common.modalities = all,
             Answer::Jobs(jobs) => self.transfers.jobs_arrived(jobs, common),
             Answer::Files(job, files) => self.transfers.files_arrived(job, files),

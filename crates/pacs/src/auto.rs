@@ -739,6 +739,23 @@ struct Run {
 
 type Answers = (Vec<(NodeId, StudyResult)>, Vec<(NodeId, u32, QueryEnd)>);
 
+/// Nobody looks at what is fetched by itself, so a node that ignores a condition must not lead
+/// to studies that were not asked for.
+fn only_checked((mut rows, mut ends): Answers) -> Answers {
+    for (node, count, end) in &mut ends {
+        let unsure = |r: &&(NodeId, StudyResult)| r.0 == *node && !r.1.unchecked.is_empty();
+        let unsure = rows.iter().filter(unsure).count() as u32;
+        if unsure > 0 {
+            *count = count.saturating_sub(unsure);
+            if matches!(end, QueryEnd::Complete | QueryEnd::LimitReached) {
+                *end = QueryEnd::Failed(Reason::NotChecked);
+            }
+        }
+    }
+    rows.retain(|r| r.1.unchecked.is_empty());
+    (rows, ends)
+}
+
 /// Waits for the end of a query.
 async fn collect(job: QueryJob, cancel: &CancellationToken) -> Answers {
     let token = job.token();
@@ -834,13 +851,16 @@ impl Run {
         }
         let job = query::studies(shared, &nodes, &search, |_| true);
         let job = job.map_err(|_| "the conditions cannot be used")?;
-        let (rows, ends) = collect(job, &self.cancel).await;
+        let (rows, ends) = only_checked(collect(job, &self.cancel).await);
         shared.auto.update(self, |entry| {
             for (node, rows, end) in ends {
                 entry.answers.insert(node, (rows, end));
                 let patience = entry.kept.nodes.entry(node.0).or_default();
                 match end {
-                    QueryEnd::Complete | QueryEnd::LimitReached => *patience = Patience::default(),
+                    // It has answered, and asking less often does not make it better.
+                    QueryEnd::Complete
+                    | QueryEnd::LimitReached
+                    | QueryEnd::Failed(Reason::NotChecked) => *patience = Patience::default(),
                     QueryEnd::Cancelled => {}
                     QueryEnd::Failed(_) => {
                         patience.failures += 1;
@@ -1279,6 +1299,7 @@ mod tests {
             }),
             other_patient: false,
             all_images: 0,
+            unchecked: Vec::new(),
         }
     }
 

@@ -3,8 +3,8 @@
 use crate::look::{self, Weight};
 use crate::theme;
 use eframe::egui::{
-    self, Align2, Button, Color32, Frame, Margin, Rect, Response, RichText, Role, Sense, Stroke,
-    TextEdit, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Button, Color32, Frame, Label, Margin, Rect, Response, RichText, Role, Sense,
+    Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use viewer_library::UnixTime;
 
@@ -76,8 +76,20 @@ pub fn warn(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(theme::WARN));
 }
 
+/// Begins a new row in a layout with rows, when the rest of this one is too narrow for something
+/// that has a layout of its own. That would not move there by itself.
+fn new_row(ui: &mut Ui, width: f32) {
+    let first = ui.cursor().left() <= ui.max_rect().left() + 1.0;
+    let left = ui.available_size_before_wrap().x;
+    if ui.layout().main_wrap() && !first && left < width {
+        ui.end_row();
+    }
+}
+
 /// A text field with its name above it.
 pub fn field(ui: &mut Ui, name: &str, text: &mut String, width: f32, example: &str) -> Response {
+    // With its margins.
+    new_row(ui, width + 10.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         let label = ui.label(RichText::new(name).size(theme::SMALL).color(theme::DIM));
@@ -96,12 +108,22 @@ pub fn field(ui: &mut Ui, name: &str, text: &mut String, width: f32, example: &s
 
 /// Something other than a text field with its name above it.
 pub fn named<R>(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.vertical(|ui| {
+    // As wide as it was the last time.
+    let id = ui.scope_id().with(("named", name));
+    let width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    new_row(ui, width);
+    let drawn = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(name).size(theme::SMALL).color(theme::DIM));
+        let text = RichText::new(name).size(theme::SMALL).color(theme::DIM);
+        ui.add(Label::new(text).extend());
         content(ui)
-    })
-    .inner
+    });
+    let now = drawn.response.rect.width();
+    if (now - width).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint();
+    }
+    drawn.inner
 }
 
 /// The button that does what the page is for.

@@ -268,6 +268,18 @@ impl Db {
         self.write(|tx| put_named(tx, name, value))
     }
 
+    /// Changes what is stored, or leaves all of it when `change` refuses.
+    pub fn change<T>(&self, name: &str, change: impl FnOnce(&mut T) -> Result<()>) -> Result<()>
+    where
+        T: Serialize + DeserializeOwned + Default,
+    {
+        self.write(|tx| {
+            let mut value: T = named(tx, name)?;
+            change(&mut value)?;
+            put_named(tx, name, &value)
+        })
+    }
+
     /// `YYYYMMDD` of the local day, so many days ago.
     pub fn local_day(&self, ago: u32) -> Result<String> {
         let back = format!("-{ago} days");

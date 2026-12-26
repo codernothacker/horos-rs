@@ -1,5 +1,6 @@
 //! The tab "DICOM Auto Query/Retrieve": searches that repeat, and what they have found.
 
+use super::conditions::more;
 use super::form::{SearchForm, is_everything};
 use super::query::warning;
 use super::retrieve::Retrieves;
@@ -55,14 +56,7 @@ impl AutoForm {
             name: c.name.clone(),
             enabled: c.enabled,
             nodes: c.nodes.clone(),
-            search: SearchForm {
-                name: s.patient_name.clone(),
-                id: s.patient_id.clone(),
-                accession: s.accession_number.clone(),
-                description: s.description.clone(),
-                modalities: s.modalities.join(", "),
-                ..SearchForm::default()
-            },
+            search: SearchForm::of(s),
             days: c.days,
             minutes: c.every.as_secs().div_ceil(60),
             retrieve: c.retrieve,
@@ -181,6 +175,7 @@ pub struct Auto {
     pub chosen: Option<AutoId>,
     /// The conditions are being changed.
     pub form: Option<AutoForm>,
+    more: bool,
     wrong: Option<String>,
     saving: bool,
     pub removes: bool,
@@ -462,6 +457,7 @@ impl Auto {
                 field(ui, "Patient ID", &mut s.id, 100.0, "");
                 field(ui, "Accession number", &mut s.accession, 110.0, "");
             });
+            more(ui, &mut f.search, &mut self.more);
         });
         part().show(ui, |ui| {
             ui.set_min_width(ui.available_width());

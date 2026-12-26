@@ -21,14 +21,13 @@ use viewer_net::{
 };
 
 use crate::compress::Convert;
+use crate::condition::{INTERPRETATION_STATUS_ID, STUDY_COMMENTS};
 use crate::error::{Reason, Result};
 use crate::matching::{is_open, is_sound, matches, pieces, range};
 use crate::model::{ActivityCounts, ActivityKind, Node};
 use crate::service::Shared;
 
 /// Retired, but what Horos answers with.
-const STUDY_COMMENTS: Tag = Tag(0x0032, 0x4000);
-const INTERPRETATION_STATUS_ID: Tag = Tag(0x4008, 0x0212);
 /// Studies that are read at a time.
 const PAGE: u32 = 200;
 

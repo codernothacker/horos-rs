@@ -214,6 +214,34 @@ fn new_studies_come_once_and_complete_ones_are_left_alone() {
 }
 
 #[test]
+fn a_node_that_ignores_a_condition_gives_nothing_that_is_fetched() {
+    let side = Side::new();
+    let older = Held {
+        born: "19600101",
+        ..held(2, 1)
+    };
+    let (archive, port) = Archive::new(&[held(1, 1), older]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let mut config = config(&[node]);
+    config.search.referring_physician = "kumar".into();
+    let id = side.service.add_auto(&config).unwrap();
+    archive.rounds(3);
+    let not_checked = Some((0, QueryEnd::Failed(Reason::NotChecked)));
+    assert_eq!(state(&side).nodes[0].answer, not_checked);
+    // It is asked as often as before.
+    assert_eq!(state(&side).nodes[0].failures, 0);
+    assert_eq!((state(&side).found, archive.sent()), (vec![], vec![]));
+    // This one is not checked either, but the answers have the birth date.
+    config.search.referring_physician.clear();
+    config.search.birth_date = Some("19700131".into());
+    side.service.update_auto(id, &config).unwrap();
+    wait_for("study 1", || found(&side, 1) == Some(Found::Here));
+    archive.rounds(2);
+    assert_eq!(archive.sent(), [study_uid(1)]);
+    assert_eq!(found(&side, 2), None);
+}
+
+#[test]
 fn listing_fetches_nothing_and_off_asks_nothing() {
     let side = Side::new();
     let (archive, port) = Archive::new(&[held(1, 1)]);

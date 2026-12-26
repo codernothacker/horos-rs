@@ -136,6 +136,8 @@ reasons! {
     TooMuchAsked = 43, "the node asked for more than is answered at a time";
     NotAnswered = 44, "the node asked for something that could not be answered";
     NotSent = 45, "not all of the objects that the node asked for could be sent";
+    /// Only of searches that repeat.
+    NotChecked = 46, "the node does not check every condition; only studies that certainly meet them count";
 }
 
 impl Reason {

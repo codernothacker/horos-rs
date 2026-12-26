@@ -14,6 +14,7 @@ use tokio::task::spawn_blocking;
 use viewer_library::{StudyId, StudyQuery};
 use viewer_net::{CancellationToken, Query, Status, uid};
 
+use crate::condition::{self, Born, Condition, OwnKey};
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
 use crate::patient::{Copies, Filed, PatientKey};
@@ -35,8 +36,18 @@ pub struct StudySearch {
     pub patient_id: String,
     /// `YYYYMMDD`.
     pub birth_date: Option<String>,
+    pub born: Born,
     pub accession_number: String,
     pub description: String,
+    /// As the name of the patient.
+    pub referring_physician: String,
+    /// Words, as in the description.
+    pub institution: String,
+    pub comments: String,
+    /// As its number in [`viewer_library::StudyStatus::ALL`], which is what Horos asks for.
+    pub status: Option<u8>,
+    /// Any other attribute, and its value as the node has it.
+    pub own: Option<(OwnKey, String)>,
     /// `YYYYMMDD`, included.
     pub date_from: Option<String>,
     /// `YYYYMMDD`, included.
@@ -55,6 +66,11 @@ impl StudySearch {
             && any(&self.patient_id)
             && any(&self.accession_number)
             && any(&self.description)
+            && any(&self.referring_physician)
+            && any(&self.institution)
+            && any(&self.comments)
+            && self.status.is_none()
+            && self.own.as_ref().is_none_or(|(_, value)| any(value))
             && self.birth_date.is_none()
             && self.date_from.is_none()
             && self.date_to.is_none()
@@ -115,6 +131,8 @@ pub struct StudyResult {
     pub other_patient: bool,
     /// Different images that the library has with this UID, whoever they are of.
     pub all_images: u32,
+    /// Conditions of the search that the answer does not show to hold.
+    pub unchecked: Vec<Condition>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -164,6 +182,8 @@ pub enum QueryEvent {
         rows: u32,
         /// Matches left out because they had no valid UID.
         unusable: u32,
+        /// Conditions that the node has ignored, by some of its answers.
+        unchecked: Vec<Condition>,
         end: QueryEnd,
     },
 }
@@ -201,6 +221,25 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
+/// The parts of a name, the last name first. "doe john" is Doe^John on the node.
+fn name_key(text: &str) -> String {
+    let name = plain(text);
+    match name.is_empty() || has_wildcard(&name) {
+        true => name,
+        false => name.split_whitespace().collect::<Vec<_>>().join("*") + "*",
+    }
+}
+
+/// Words that may be anywhere.
+fn words_key(text: &str) -> String {
+    let text = plain(text);
+    let words: Vec<_> = text.split_whitespace().collect();
+    match words.is_empty() || has_wildcard(&text) {
+        true => text,
+        false => format!("*{}*", words.join("*")),
+    }
+}
+
 fn has_wildcard(text: &str) -> bool {
     text.contains(['*', '?'])
 }
@@ -223,30 +262,41 @@ pub(crate) fn study_keys(search: &StudySearch) -> Result<Vec<(Tag, String)>> {
             keys.push((tag, value));
         }
     };
-    let mut name = plain(&search.patient_name);
-    if !name.is_empty() && !has_wildcard(&name) {
-        // "doe john" is Doe^John on the node.
-        name = name.split_whitespace().collect::<Vec<_>>().join("*") + "*";
-    }
-    let mut description = plain(&search.description);
-    if !description.is_empty() && !has_wildcard(&description) {
-        let words: Vec<_> = description.split_whitespace().collect();
-        description = format!("*{}*", words.join("*"));
-    }
-    add(tags::PATIENT_NAME, name);
+    add(tags::PATIENT_NAME, name_key(&search.patient_name));
     add(tags::PATIENT_ID, plain(&search.patient_id));
     add(tags::ACCESSION_NUMBER, plain(&search.accession_number));
-    add(tags::STUDY_DESCRIPTION, description);
+    add(tags::STUDY_DESCRIPTION, words_key(&search.description));
+    let physician = name_key(&search.referring_physician);
+    add(tags::REFERRING_PHYSICIAN_NAME, physician);
+    add(tags::INSTITUTION_NAME, words_key(&search.institution));
+    add(condition::STUDY_COMMENTS, words_key(&search.comments));
+    let status = search.status.map(|s| s.to_string());
+    add(
+        condition::INTERPRETATION_STATUS_ID,
+        status.unwrap_or_default(),
+    );
     let born = search.birth_date.as_deref();
     if let Some(born) = born.filter(|b| !b.trim().is_empty()) {
         date_range(Some(born), None)?;
-        add(tags::PATIENT_BIRTH_DATE, born.trim().to_owned());
+        let born = born.trim();
+        let days = match search.born {
+            Born::On => born.to_owned(),
+            Born::Before => format!("-{born}"),
+            Born::After => format!("{born}-"),
+        };
+        add(tags::PATIENT_BIRTH_DATE, days);
     }
     let dates = date_range(search.date_from.as_deref(), search.date_to.as_deref())?;
     add(tags::STUDY_DATE, dates.unwrap_or_default());
     // Only one value can be asked for. The rows are checked here as well.
     if let [one] = search.modalities.as_slice() {
         add(tags::MODALITIES_IN_STUDY, plain(one).to_uppercase());
+    }
+    if let Some((key, value)) = &search.own {
+        let value = plain(value);
+        if !value.is_empty() {
+            condition::add_own(&mut keys, *key, value)?;
+        }
     }
     Ok(keys)
 }
@@ -337,6 +387,7 @@ fn study_row(object: &InMemDicomObject) -> Option<StudyResult> {
         local: None,
         other_patient: false,
         all_images: 0,
+        unchecked: Vec::new(),
     })
 }
 
@@ -423,7 +474,9 @@ pub(crate) fn studies(
     wanted: impl Fn(&StudyResult) -> bool + Send + Sync + 'static,
 ) -> Result<QueryJob> {
     let also = wanted;
-    let query = Asked::studies(study_keys(search)?);
+    let keys = study_keys(search)?;
+    let optional = condition::optional(&keys, search.own.as_ref().map(|o| o.0));
+    let query = Asked::studies(keys);
     let mut wanted: Vec<_> = search.modalities.iter().map(|m| plain(m)).collect();
     wanted.iter_mut().for_each(|m| *m = m.to_uppercase());
     let library = shared.clone();
@@ -443,6 +496,7 @@ pub(crate) fn studies(
             if !wanted.is_empty() && !row.modalities.is_empty() && !row.modalities.iter().any(any) {
                 return Match::Other;
             }
+            row.unchecked = condition::unchecked(&optional, object);
             if !also(&row) {
                 return Match::Other;
             }
@@ -547,6 +601,7 @@ async fn ask(
     let (mut rows, mut unusable, mut more) = (0u32, 0u32, false);
     // Also those that are left out, as a node could go on with them for ever.
     let mut seen = 0u32;
+    let mut unchecked: Vec<Condition> = Vec::new();
     let end = async {
         let mut on_match = |object: Option<InMemDicomObject>| {
             seen += 1;
@@ -564,7 +619,14 @@ async fn ask(
                 Match::Row(found) => {
                     rows += 1;
                     let event = match found {
-                        Found::Study(row) => QueryEvent::Study(node.id, row),
+                        Found::Study(row) => {
+                            for one in &row.unchecked {
+                                if !unchecked.contains(one) {
+                                    unchecked.push(*one);
+                                }
+                            }
+                            QueryEvent::Study(node.id, row)
+                        }
                         Found::Series(row) => QueryEvent::Series(node.id, row),
                     };
                     if sender.send(event).is_err() {
@@ -613,6 +675,7 @@ async fn ask(
         node: node.id,
         rows,
         unusable,
+        unchecked,
         end,
     });
 }

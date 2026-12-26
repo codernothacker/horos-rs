@@ -32,7 +32,8 @@ Arm64 are attached to the runs of `installer.yml`.
   can also be asked over the web (WADO, QIDO-RS), with a login only over https. The nodes in your
   list can search and fetch from here (C-FIND, C-MOVE, C-GET), when you switch that on. You can
   send everything or only the key images, with ROIs or without, apply a routing rule by hand, let
-  earlier studies go along with a routed one, and keep the list of nodes as a file
+  earlier studies go along with a routed one, and keep the list of nodes as a file. Searches
+  can be kept under a name, and a node that ignores one of the conditions is told
 - Sharing a library with other computers that run this program, and control by links
   (`dicom-viewer://`) and by other programs (XML-RPC) on the same computer. All of it is off by
   default

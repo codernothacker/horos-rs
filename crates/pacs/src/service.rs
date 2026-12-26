@@ -22,6 +22,7 @@ use crate::patient::PatientKey;
 use crate::query::{QueryJob, StudyResult, StudySearch};
 use crate::receive::{Store, UidLocks};
 use crate::retrieve::{Fetching, RetrieveJob, RetrieveRequest, Tracker};
+use crate::saved::{self, SavedSearch};
 use crate::send::Running;
 use crate::{listener, net, query, retrieve, route, send, wado};
 
@@ -327,6 +328,22 @@ impl PacsService {
         let search = patient.search(limit)?;
         let wanted = move |s: &StudyResult| key.matching(s).is_plausible();
         query::studies(&self.shared, nodes, &search, wanted)
+    }
+
+    // Searches kept under a name
+
+    /// By name.
+    pub fn saved_searches(&self) -> Result<Vec<SavedSearch>> {
+        saved::all(&self.shared.db)
+    }
+
+    /// Replaces the one with this name.
+    pub fn save_search(&self, search: &SavedSearch) -> Result<()> {
+        saved::save(&self.shared.db, search)
+    }
+
+    pub fn remove_saved(&self, name: &str) -> Result<()> {
+        saved::remove(&self.shared.db, name)
     }
 
     // Searches that repeat

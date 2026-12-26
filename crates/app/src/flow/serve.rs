@@ -9,7 +9,7 @@ use super::browser::Narrow;
 use super::{Stage, Step};
 use crate::app::App;
 use crate::feature::{FeatureTab, Kind, Request};
-use crate::pacs::{Desk, Reach, SETTINGS, TRANSFERS};
+use crate::pacs::{Desk, QUERY, Reach, SETTINGS, TRANSFERS, conditions::Keep};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -218,6 +218,7 @@ fn logged(app: &mut App) -> Result<bool, String> {
 fn tab(name: &'static str, tab: u32) -> Box<dyn Step> {
     let ask = match tab {
         SETTINGS => |_: &App| Ok(Request::Show(FeatureTab(Kind::Pacs, SETTINGS))),
+        QUERY => |_: &App| Ok(Request::Show(FeatureTab(Kind::Pacs, QUERY))),
         _ => |_: &App| Ok(Request::Show(FeatureTab(Kind::Pacs, TRANSFERS))),
     };
     Box::new(ShowTab::new(name, FeatureTab(Kind::Pacs, tab), ask))
@@ -517,6 +518,143 @@ fn sending() -> Vec<Box<dyn Step>> {
     ]
 }
 
+/// This program asks itself: it is a node like any other.
+fn own_node(app: &mut App) -> Result<(), String> {
+    super::pacs::with(app, |d, cx| {
+        let study = super::pacs::study(cx, PATIENT)?;
+        let library = &cx.services.library;
+        let set = library.set_status(study, viewer_library::StudyStatus::Reviewed);
+        set.map_err(|e| e.to_string())?;
+        let set = library.set_study_comment(study, "Please look again");
+        set.map_err(|e| e.to_string())?;
+        let mut node = viewer_pacs::NodeConfig::new("This viewer", "127.0.0.1", PORT, "VIEWER");
+        node.for_send = false;
+        d.common.add_node(node);
+        Ok(())
+    })
+}
+
+/// Searches there only.
+fn search(app: &mut App, change: fn(&mut Desk)) -> Result<(), String> {
+    super::pacs::with(app, |d, cx| {
+        let own = d.common.nodes.iter().find(|n| n.config.port == PORT);
+        let own = own.ok_or("the node is missing")?.id;
+        let others = d.common.nodes.iter().filter(|n| n.id != own);
+        cx.settings.pacs.nodes_left_out = others.map(|n| n.id.0).collect();
+        change(d);
+        d.query.search(&d.common, cx, false);
+        Ok(())
+    })
+}
+
+/// Has found one study, and ignored so many conditions.
+fn has_found(app: &mut App, ignored: usize) -> Result<bool, String> {
+    let d = desk(app)?;
+    if let Some(wrong) = d.query.problem() {
+        return Err(wrong.into());
+    }
+    if d.query.is_running() {
+        return Ok(false);
+    }
+    let own = d.common.nodes.iter().find(|n| n.config.port == PORT);
+    let ended = own.and_then(|n| d.query.ended(n.id));
+    match ended.map(|e| (e.rows, e.unchecked.len())) {
+        None => Ok(false),
+        Some((1, n)) if n == ignored => Ok(true),
+        Some((rows, n)) => Err(format!("{rows} studies, {n} conditions ignored")),
+    }
+}
+
+/// More conditions of a search, and searches that are kept.
+fn searching() -> Vec<Box<dyn Step>> {
+    vec![
+        step("own-node", own_node, |app| {
+            let mut nodes = desk(app)?.common.nodes.iter();
+            Ok(nodes.any(|n| n.config.port == PORT))
+        }),
+        tab("query", QUERY),
+        step(
+            "more-conditions",
+            |app| {
+                search(app, |d| {
+                    d.query.more = true;
+                    d.query.form.comments = "look".into();
+                    d.query.form.status = Some(2);
+                })
+            },
+            |app| has_found(app, 0),
+        ),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1600.0)),
+        step(
+            "ignored",
+            |app| {
+                search(app, |d| {
+                    d.query.form.own_key = "PatientAge".into();
+                    d.query.form.own_value = "055Y".into();
+                })
+            },
+            |app| {
+                let done = has_found(app, 1)?;
+                with(app, |d| {
+                    let key = d.query.rows.first().map(|r| r.key());
+                    d.query.select(key.filter(|_| done));
+                    Ok(())
+                })?;
+                Ok(done)
+            },
+        ),
+        step(
+            "keep",
+            |app| {
+                with(app, |d| {
+                    d.query.form.last_days(7);
+                    d.query.saved.keep = Some(Keep {
+                        name: "Reviewed this week".into(),
+                        nodes: true,
+                    });
+                    Ok(())
+                })
+            },
+            |_| Ok(true),
+        ),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1600.0)),
+        step(
+            "saved",
+            |app| {
+                super::pacs::with(app, |d, cx| {
+                    let keep = d.query.saved.keep.take().ok_or("nothing to keep")?;
+                    let read = d.query.keep(&keep, &d.common, cx);
+                    d.query.form = Default::default();
+                    read.then_some(()).ok_or_else(|| "it is not kept".into())
+                })
+            },
+            |app| {
+                with(app, |d| {
+                    if !d.common.saved.is_empty() && !d.query.saved.opened {
+                        (d.query.saved.show, d.query.saved.opened) = (true, true);
+                    }
+                    Ok(())
+                })?;
+                let saved = &desk(app)?.query.saved;
+                Ok(saved.opened && !saved.show)
+            },
+        ),
+        step(
+            "filled-in",
+            |app| {
+                super::pacs::with(app, |d, cx| {
+                    let saved = d.common.saved.first().ok_or("nothing is kept")?.clone();
+                    d.query.fill_in(&saved, &d.common, cx);
+                    Ok(())
+                })
+            },
+            |app| Ok(desk(app)?.query.form.relative() == Some(7)),
+        ),
+    ]
+}
+
 pub fn steps() -> Vec<Box<dyn Step>> {
     let mut steps = vec![
         tab("nodes", SETTINGS),
@@ -531,6 +669,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     steps.extend(sending());
     let Some(tools) = std::env::var_os("VIEWER_FLOW_DCMTK").map(PathBuf::from) else {
         println!("no DCMTK is given, so nobody asks");
+        steps.extend(searching());
         return steps;
     };
     let own = tools.clone();
@@ -571,5 +710,6 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     steps.push(step("log", |_| Ok(()), logged));
     steps.push(Box::new(Narrow(1000.0)));
     steps.push(Box::new(Narrow(1600.0)));
+    steps.extend(searching());
     steps
 }

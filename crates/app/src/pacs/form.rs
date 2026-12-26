@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use viewer_pacs::{
-    ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeOptions, NodeTls, NodeWeb,
+    Born, ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeOptions, NodeTls, NodeWeb, OwnKey,
     RetrieveMethod, Secret, SendFormat, StudySearch, TimeWindow, TlsIdentity,
 };
 
@@ -16,8 +16,20 @@ pub struct SearchForm {
     pub description: String,
     pub from: String,
     pub to: String,
+    /// `from` was chosen as so many days before today, and what it was then.
+    pub days: Option<(u32, String)>,
     /// Any of these, with commas or spaces between them.
     pub modalities: String,
+    pub born: String,
+    pub born_when: Born,
+    pub physician: String,
+    pub institution: String,
+    pub comments: String,
+    /// Its number, as Horos asks for it.
+    pub status: Option<u8>,
+    /// Number or keyword of any other attribute, and its value.
+    pub own_key: String,
+    pub own_value: String,
 }
 
 /// `YYYYMMDD` from this or from `YYYY-MM-DD`.
@@ -53,6 +65,21 @@ impl SearchForm {
         {
             return Err("The first date is after the last one.".into());
         }
+        let value = self.own_value.trim();
+        let own = match (self.own_key.trim(), value) {
+            (_, "") => None,
+            ("", _) => {
+                return Err("Write which attribute has this value, such as 0010,1010.".into());
+            }
+            (key, value) => {
+                let key = OwnKey::read(key);
+                let key = key.ok_or(
+                    "The other attribute is not known, or cannot be searched for. Write it as \
+                     0010,1010 or as PatientAge.",
+                )?;
+                Some((key, value.into()))
+            }
+        };
         Ok(StudySearch {
             patient_name: self.name.clone(),
             patient_id: self.id.clone(),
@@ -61,30 +88,36 @@ impl SearchForm {
             date_from,
             date_to,
             modalities: words(&self.modalities.to_uppercase()),
-            birth_date: None,
+            birth_date: day(&self.born)?,
+            born: self.born_when,
+            referring_physician: self.physician.clone(),
+            institution: self.institution.clone(),
+            comments: self.comments.clone(),
+            status: self.status,
+            own,
             limit,
         })
     }
 
     /// Dates from so many days ago until today.
-    pub fn last_days(&mut self, days: u64) {
+    pub fn last_days(&mut self, days: u32) {
         let today = chrono::Local::now().date_naive();
-        let first = today.checked_sub_days(chrono::Days::new(days));
+        let first = today.checked_sub_days(chrono::Days::new(days.into()));
         self.from = first.unwrap_or(today).format("%Y-%m-%d").to_string();
         self.to = String::new();
+        self.days = Some((days, self.from.clone()));
+    }
+
+    /// How many days before today it begins, when it was chosen so and not changed since.
+    pub fn relative(&self) -> Option<u32> {
+        let (days, from) = self.days.as_ref()?;
+        (*from == self.from && self.to.is_empty()).then_some(*days)
     }
 }
 
 /// Nothing in it makes the answer shorter: it asks for the whole archive.
 pub fn is_everything(search: &StudySearch) -> bool {
-    let any = |text: &str| text.chars().all(|c| c.is_whitespace() || "*?^".contains(c));
-    any(&search.patient_name)
-        && any(&search.patient_id)
-        && any(&search.accession_number)
-        && any(&search.description)
-        && search.date_from.is_none()
-        && search.date_to.is_none()
-        && search.modalities.is_empty()
+    search.is_everything()
 }
 
 fn path(text: &str) -> Option<PathBuf> {
@@ -549,7 +582,51 @@ mod tests {
         assert!(!is_everything(&read(|f| f.last_days(7))));
         assert!(!is_everything(&read(|f| f.accession = "1".into())));
         assert!(!is_everything(&read(|f| f.description = "knee".into())));
+        assert!(!is_everything(&read(|f| f.born = "1970-01-31".into())));
+        assert!(!is_everything(&read(|f| f.status = Some(0))));
         assert_eq!(read(|_| {}).limit, Some(5));
+    }
+
+    #[test]
+    fn a_form_is_the_same_after_it_was_stored() {
+        let form = SearchForm {
+            name: "doe".into(),
+            id: "7".into(),
+            accession: "A".into(),
+            description: "knee".into(),
+            from: "2026-01-31".into(),
+            to: "2026-02-01".into(),
+            days: None,
+            modalities: "CT, MR".into(),
+            born: "1970-01-31".into(),
+            born_when: Born::After,
+            physician: "weber".into(),
+            institution: "clinic".into(),
+            comments: "seen".into(),
+            status: Some(3),
+            own_key: "PatientAge".into(),
+            own_value: "055Y".into(),
+        };
+        let search = form.read(None).unwrap();
+        assert!(SearchForm::of(&search) == form);
+        assert_eq!(search.birth_date.as_deref(), Some("19700131"));
+        let wrong = |change: fn(&mut SearchForm)| {
+            let mut form = SearchForm::default();
+            change(&mut form);
+            form.read(None).unwrap_err()
+        };
+        assert!(wrong(|f| f.born = "1970".into()).contains("not complete"));
+        assert!(wrong(|f| f.own_value = "x".into()).contains("Write which"));
+        let unknown = |f: &mut SearchForm| {
+            (f.own_key, f.own_value) = ("Nothing".into(), "x".into());
+        };
+        assert!(wrong(unknown).contains("not known"));
+        // Days before today are only kept while the dates are as they were chosen.
+        let mut form = SearchForm::default();
+        form.last_days(7);
+        assert_eq!(form.relative(), Some(7));
+        form.to = "2026-01-01".into();
+        assert_eq!(form.relative(), None);
     }
 
     #[test]
