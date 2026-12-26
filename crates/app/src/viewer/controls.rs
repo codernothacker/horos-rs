@@ -838,6 +838,11 @@ impl StudyView {
                 chosen = Some(command.clone());
             }
         }
+        if matches!(tool, MouseTool::Zoom | MouseTool::Move)
+            && word_button(ui, height, "True size", "In millimetres on this monitor").clicked()
+        {
+            self.ask_true_size();
+        }
         if let Some(command) = chosen {
             self.apply(command);
         }

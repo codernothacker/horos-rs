@@ -60,6 +60,12 @@ impl StudyView {
                 if entry(ui, "No Rescale Size (100%)", "actual") {
                     self.apply(Command::SetZoom(Zoom::Scale(1.0)));
                 }
+                if entry(ui, "True Size (mm)", "true_size") {
+                    self.ask_true_size();
+                }
+                if entry(ui, "Calibrate Monitor\u{2026}", "monitor.calibrate") {
+                    self.measure_monitor(ui.ctx());
+                }
                 if entry(ui, "Scale To Fit", "F") {
                     self.apply(Command::SetZoom(Zoom::Fit));
                 }

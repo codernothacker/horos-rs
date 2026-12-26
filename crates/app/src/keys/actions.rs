@@ -274,6 +274,12 @@ const IMAGES: &[Line] = &[
 const VIEW: &[Line] = &[
     ("fit", "Fit", &[(NONE, Key::F)]),
     ("actual", "One screen pixel per image pixel", &[]),
+    (
+        "true_size",
+        "True size in millimetres on the monitor",
+        &[(SHIFT, Key::F)],
+    ),
+    ("monitor.calibrate", "Calibrate Monitor\u{2026}", &[]),
     ("invert", "Invert", &[(NONE, Key::I)]),
     ("flip.horizontal", "Flip left to right", &[(NONE, Key::H)]),
     ("flip.vertical", "Flip top to bottom", &[(NONE, Key::V)]),

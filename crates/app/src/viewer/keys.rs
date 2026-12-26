@@ -29,6 +29,8 @@ enum Switch {
 enum Act {
     Image(Command),
     Cine,
+    TrueSize,
+    MeasureMonitor,
     /// Factor for the speed.
     Speed(f64),
     KeyImage,
@@ -80,6 +82,8 @@ fn act_of(id: &str) -> Option<Act> {
         "key_image.next" => Act::NextKey(true),
         "fit" => Act::Image(Command::SetZoom(Zoom::Fit)),
         "actual" => Act::Image(Command::SetZoom(Zoom::Scale(1.0))),
+        "true_size" => Act::TrueSize,
+        "monitor.calibrate" => Act::MeasureMonitor,
         "invert" => Act::Image(Command::ToggleInvert),
         "flip.horizontal" => Act::Image(Command::FlipHorizontal),
         "flip.vertical" => Act::Image(Command::FlipVertical),
@@ -248,6 +252,8 @@ impl StudyView {
             Act::OtherPhase(forward) => self.step_phase(*forward, cx.services.loader),
             Act::PlayPhases => self.toggle_phases(ui.ctx(), cx.settings.cine_rate),
             Act::AllPhases => self.toggle_all_phases(cx.services),
+            Act::TrueSize => self.ask_true_size(),
+            Act::MeasureMonitor => self.measure_monitor(ui.ctx()),
             Act::PhasesOrRow => self.toggle_one_row(cx.services),
             Act::Back if self.help => self.help = false,
             Act::Back if self.enlarged.is_some() => self.toggle_enlarged(),

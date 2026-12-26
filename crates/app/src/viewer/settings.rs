@@ -1,6 +1,7 @@
 use super::hanging::Protocols;
 use super::magnifier::Magnifier;
 use super::mouse::Buttons;
+use super::true_size::Measured;
 use crate::toolbar::Look;
 use serde::{Deserialize, Serialize};
 use viewer_engine::{Cine, Kernel, Own};
@@ -52,6 +53,8 @@ pub struct Settings {
     pub protocols: Protocols,
     /// The tools below the images.
     pub dock: Look,
+    /// Those that were measured with a ruler.
+    pub monitors: Vec<Measured>,
     /// Nothing floats above the images. Not kept until the next start.
     #[serde(skip)]
     pub controls_hidden: bool,
@@ -84,6 +87,7 @@ impl Default for Settings {
             magnifier: Magnifier::default(),
             protocols: Protocols::default(),
             dock: Look::default(),
+            monitors: Vec::new(),
             controls_hidden: false,
         }
     }

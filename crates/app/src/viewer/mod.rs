@@ -23,6 +23,7 @@ mod made;
 mod magnifier;
 pub mod marked;
 mod menu;
+mod monitor;
 mod mouse;
 mod navigator;
 pub mod order;
@@ -54,6 +55,9 @@ mod toolbar;
 mod tools;
 #[cfg(test)]
 mod tools_tests;
+mod true_size;
+#[cfg(test)]
+mod true_size_tests;
 
 pub use changes::ORIGINALS;
 pub use check::{Expected, TileRecord};
@@ -135,6 +139,8 @@ pub enum Answer {
     Previous(u64, Option<StudyId>),
     Rois(roi::Answer),
     Phases(u64, phases::Answer),
+    /// What a monitor reports about itself.
+    Monitor(u64, Option<viewer_engine::Reported>),
 }
 
 /// Dragged from the list of series onto a tile.
@@ -188,6 +194,7 @@ pub struct StudyView {
     extra: Option<controls::Panel>,
     /// What was there before all phases of a series were laid out.
     before_phases: Option<SavedView>,
+    true_size: true_size::TrueSize,
     /// The small picture of the body.
     scout: Option<scout::Scout>,
     /// The last one of [`Self::panel`].
@@ -310,6 +317,7 @@ impl StudyView {
             volumes: fusion::Volumes::new(),
             extra: None,
             before_phases: None,
+            true_size: Default::default(),
             scout: None,
             last_panel: None,
             begins_alone: false,
@@ -403,6 +411,7 @@ impl StudyView {
             Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
             Answer::Previous(request, study) => self.previous_found(request, study, services),
             Answer::Rois(answer) => self.rois.receive(answer),
+            Answer::Monitor(request, report) => self.monitor_reported(request, report),
             Answer::Phases(request, answer) => self.phases_arrived(request, answer, services),
         }
     }
@@ -825,7 +834,7 @@ impl StudyView {
         let done =
             visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
         let mut shown = self.tiles.iter().filter_map(Tile::content);
-        let done = done && !shown.any(Content::gets_window);
+        let done = done && !shown.any(Content::gets_window) && self.true_size.settled();
         let tools = self.tools.settled();
         self.error.is_some()
             || (read && done && tools && self.pair_settled() && self.rois.settled())
@@ -908,6 +917,7 @@ impl StudyView {
         self.rois.leaving_question(ui);
         self.fusion_question(ui);
         self.help_window(ui, cx);
+        self.measuring(ui, cx);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
         }
@@ -1108,6 +1118,7 @@ impl StudyView {
         self.take_shift();
         self.saving.logic();
         self.use_voi_lut(cx.settings.use_voi_lut);
+        self.keep_true_size(ui, cx);
         // One frame shows all that follows from the input.
         self.follow(cx.settings, cx.services.loader);
         self.follow_partner(ui, cx);

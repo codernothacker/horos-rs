@@ -16,6 +16,10 @@ Arm64 are attached to the runs of `installer.yml`.
   your own; subtraction of a mask image, with its shift found or set by hand, or of another series;
   conversion between colour and grey; sorting and turning round a series; navigator and 3D position
   panels; changed images saved as derived DICOM series; magnifying glass
+- Series in time: phases by trigger time, temporal position or repeated places, with a slider, as a
+  film, all phases side by side, and with other series that follow the phase
+- True size in mm on the monitor, from what Windows knows about it or after you have measured it
+  with a ruler. Projections and images without a pixel size say that they have none
 - How it looks is up to you: hanging protocols, workspaces that bring back what was open for a
   patient, keys, colour and opacity tables, windows, and the places of the texts on the images
 - ROIs: groups, locking, filling in those that are missing between slices, volumes; calibration of
@@ -52,6 +56,10 @@ windows.
   when you save them.
 - Merged studies are shown as one, but sent and exported as the original ones, each with its own
   patient. When the patients seem to differ, you have to confirm that they belong together.
+- The phases of a series are found when it is opened, and shown one at a time. "Phases, or all
+  images in one row" goes back to one list.
+- True size asks for a ruler when the monitor does not say how large it is, does not run at its own
+  resolution, or shows the same picture as another one.
 - Images made of raw data do not say which side of the body is which, so the sides are a guess.
   Without the distance of the slices there is no MPR and no 3D.
 - The import from a web address takes one DICOM file or one zip file, and asks before it uses an
@@ -60,7 +68,7 @@ windows.
 
 ## What Horos has and this does not
 
-- Viewer: true size in mm on the monitor, series in time, shutters, merging and splitting of series
+- Viewer: shutters, merging and splitting of series
 - ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of JPEG, TIFF, PDF and NIfTI; several databases; automatic cleaning

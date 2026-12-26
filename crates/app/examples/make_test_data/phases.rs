@@ -3,13 +3,18 @@
 //! - 3700 "Heart in time": a cine by trigger times, stored slice by slice; a perfusion with as
 //!   many slices by temporal positions, stored phase by phase; a series that the library divides
 //!   because the scanner names its phases; and two b-values, which are no phases.
+//! - 3701 "True size": a square of 10 cm in a CT whose three images have pixels of 0.5 mm and one
+//!   more series with pixels of 1 mm, the same in a projection with its size at the detector, and
+//!   in an image without any size.
 //!
 //! The large number is the slice, the small one below it the phase, both from 1.
 
-use super::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files, MR_CLASS};
+use super::dicom::{CT_CLASS, Canvas, DX_CLASS, Dicom, EXPLICIT, Files, MR_CLASS};
 use std::path::Path;
 
-pub const STUDIES: u32 = 1;
+pub const STUDIES: u32 = 2;
+/// Millimetres of the square of 3701.
+pub const SQUARE: f64 = 100.0;
 pub const SLICES: u32 = 6;
 /// Of the cine and of the perfusion.
 pub const PHASES: u32 = 12;
@@ -96,5 +101,41 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
             files.write(&format!("diffusion/{i:03}.dcm"), bytes)?;
         }
     }
+    true_size(&mut files)?;
     Ok(files.count)
+}
+
+/// A bright square of `side` pixels.
+fn known_square(pixels: usize, side: usize) -> Canvas {
+    let mut c = Canvas::new(pixels, pixels, 60.0);
+    let from = (pixels - side) / 2;
+    c.square(from, from, side, 800.0);
+    c.text("10 cm", from + side / 5, pixels / 2, side / 50, 200.0);
+    c
+}
+
+fn true_size(files: &mut Files) -> std::io::Result<()> {
+    let image = |series, i, class: &str, modality: &str, what: &str| {
+        Dicom::new(3701, series, i, class, modality, what)
+            .patient("Example^Ruler", "EX-3701", "19700707", "M")
+            .study("20260604", "True size")
+    };
+    for (series, name, spacing) in [(1, "Half millimetres", 0.5), (2, "Millimetres", 1.0)] {
+        for i in 1..=3 {
+            let origin = [0.0, 0.0, f64::from(i) * 5.0];
+            let c = known_square((160.0 / spacing) as usize, (SQUARE / spacing) as usize);
+            let bytes = image(series, i, CT_CLASS, "CT", name)
+                .plane(origin, AXIAL, [spacing; 2], 5.0)
+                .signed(&c, 0.0, 1.0)
+                .bytes(EXPLICIT);
+            files.write(&format!("size-{series}/{i}.dcm"), bytes)?;
+        }
+    }
+    let detector = image(3, 1, DX_CLASS, "DX", "At the detector")
+        .set(0x0018, 0x1164, "DS", "0.5\\0.5")
+        .signed(&known_square(320, 200), 0.0, 1.0);
+    let bare =
+        image(4, 1, DX_CLASS, "DX", "Without a size").signed(&known_square(320, 200), 0.0, 1.0);
+    files.write("size-3/1.dcm", detector.bytes(EXPLICIT))?;
+    files.write("size-4/1.dcm", bare.bytes(EXPLICIT))
 }

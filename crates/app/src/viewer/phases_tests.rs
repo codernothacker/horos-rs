@@ -294,7 +294,7 @@ fn phases_play_while_the_slice_changes() {
     p.key_press_modifiers(Modifiers::SHIFT, Key::Space);
     p.step();
     let mut seen = std::collections::BTreeSet::new();
-    for i in 0..400 {
+    for i in 0..4000 {
         if i == 40 {
             app(&mut p).with_view(id, |v, _| v.apply(Command::Scroll(1)));
         }

@@ -133,6 +133,8 @@ pub struct Content {
     pub one_row: bool,
     /// One of the tiles that show all phases side by side.
     pub held: bool,
+    /// See `true_size.rs`.
+    pub(super) true_size: Option<super::true_size::Shown>,
 }
 
 /// What the image asked for is doing.
@@ -294,6 +296,7 @@ impl Content {
             key_images,
             one_row: false,
             held: false,
+            true_size: None,
         }
     }
 
@@ -1229,6 +1232,7 @@ impl Content {
         let time = self.key_images.time();
         let phase = phase.and_then(|p| time?.label(p));
         more.extend(phase.map(|text| line(text, 0)));
+        more.extend(self.true_size_text().map(|t| line(t.into(), 0)));
         if let Some(index) = shown {
             if self.key_images.is_key(index) {
                 // It is marked alone, and shown alone wherever key images are collected.

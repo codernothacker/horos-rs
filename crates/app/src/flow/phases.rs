@@ -1,4 +1,5 @@
-//! Series in time: one phase, playing, all of them side by side, and linked series.
+//! Series in time: one phase, playing, all of them side by side, and linked series. Then images
+//! in true size, on a monitor that is said to have pixels of a certain size.
 
 use super::base::{CloseStudy, OpenStudy, Pixels};
 use super::tools::{content, series, widths};
@@ -13,11 +14,15 @@ use viewer_engine::{Command, Zoom};
 /// As in `make_test_data`.
 const PHASES: usize = 12;
 const SLICES: usize = 6;
+/// Millimetres of the square of the second study.
+const SQUARE: f64 = 100.0;
+/// What the monitor is said to have, in millimetres.
+const PIXEL: f64 = 0.25;
 
 pub fn steps() -> Vec<Box<dyn Step>> {
     let mut steps: Vec<Box<dyn Step>> = vec![
         Box::new(OpenStudy {
-            place: 0,
+            place: 1,
             layout: Some((1, 1)),
             name: "heart-in-time".into(),
         }),
@@ -112,6 +117,60 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Show("phases-of-the-library", &["Named phases"], Some(4))),
         Box::new(Show("no-phases", &["Diffusion"], None)),
         Box::new(CloseStudy { then_all: false }),
+        Box::new(OpenStudy {
+            place: 0,
+            layout: Some((1, 1)),
+            name: "true-size-study".into(),
+        }),
+        Box::new(Show("a-ct", &["Half millimetres"], None)),
+        Box::new(Act {
+            name: "monitor-is-measured",
+            begin: |stage, app, ctx| {
+                with(stage, app, |v, _| v.measure_monitor(ctx))?;
+                ctx.request_repaint();
+                Ok(())
+            },
+            check: |stage, app| {
+                let open = stage.view(app).is_some_and(StudyView::is_measuring);
+                expect("sheet", &[open], &[true])
+            },
+        }),
+        Box::new(Act {
+            name: "lengths-by-ruler",
+            begin: |stage, app, ctx| {
+                let mut typed = false;
+                with(stage, app, |v, _| typed = v.type_lengths(PIXEL))?;
+                ctx.request_repaint();
+                typed.then_some(()).ok_or("no sheet".into())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "calibrated",
+            begin: |_, _, ctx| {
+                let key = egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                super::send_events(ctx, vec![key]);
+                Ok(())
+            },
+            check: |stage, app| {
+                let open = stage.view(app).is_some_and(StudyView::is_measuring);
+                expect("sheet", &[open], &[false])
+            },
+        }),
+        Box::new(TrueSize("true-size", "Half millimetres")),
+        Box::new(TrueSize("true-size-of-larger-pixels", "Millimetres")),
+    ]);
+    steps.extend(widths(false));
+    steps.extend([
+        Box::new(Refused("size-at-the-detector", "At the detector")) as Box<dyn Step>,
+        Box::new(Refused("no-size", "Without a size")),
+        Box::new(CloseStudy { then_all: false }),
     ]);
     steps
 }
@@ -170,9 +229,9 @@ impl Step for Show {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        let tiles = 0..self.1.len();
+        let mut tiles = 0..self.1.len();
         let known = |i| content(stage, app, i).is_ok_and(Content::is_looked_through);
-        Ok(tiles.map(known).all(|k| k) && stage.settled(app))
+        Ok(tiles.all(known) && stage.settled(app))
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
@@ -219,5 +278,84 @@ impl Step for Play {
             return Err("it has stopped".into());
         }
         Ok(self.seen.len() == PHASES)
+    }
+}
+
+/// The square of 10 cm has the right number of pixels on the screen.
+struct TrueSize(&'static str, &'static str);
+
+impl Step for TrueSize {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let id = series(stage, app, self.1)?;
+        with(stage, app, |v, s| v.show_series(0, id, s))
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        if !stage.settled(app) {
+            return Ok(false);
+        }
+        if content(stage, app, 0)?.true_size_text().is_some() {
+            return Ok(true);
+        }
+        with(stage, app, |v, _| v.ask_true_size())?;
+        Ok(false)
+    }
+
+    fn check(&mut self, _: &mut Stage, _: &mut App, pictures: &[Picture]) -> Result<(), String> {
+        let root = pictures.iter().find(|p| p.0 == egui::ViewportId::ROOT);
+        let image = &root.ok_or("no picture")?.1;
+        // Above the middle, where the letters are. The longest bright run is the square.
+        let [width, height] = image.resolution();
+        let row = &image.pixels()[(height / 2 - 60) * width..][..width];
+        let runs = row.split(|c| c.r() < 200).map(<[_]>::len);
+        let wide = runs.max().unwrap_or(0) as f64;
+        let wanted = SQUARE / PIXEL;
+        if (wide - wanted).abs() > 3.0 {
+            return Err(format!("10 cm have {wide} pixels instead of {wanted}"));
+        }
+        Ok(())
+    }
+}
+
+/// Images that have no true size keep the one they had.
+struct Refused(&'static str, &'static str);
+
+impl Step for Refused {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let id = series(stage, app, self.1)?;
+        with(stage, app, |v, s| {
+            v.show_series(0, id, s);
+            v.apply(Command::SetZoom(Zoom::Fit));
+            v.ask_true_size();
+        })
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let content = content(stage, app, 0)?;
+        expect("text", &[content.true_size_text()], &[None])?;
+        let fits = content.viewport.state().zoom == Zoom::Fit;
+        expect("fits", &[fits], &[true])
     }
 }

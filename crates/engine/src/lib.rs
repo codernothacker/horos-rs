@@ -37,6 +37,7 @@ mod source;
 mod spatial;
 mod subtract;
 mod sync;
+mod true_size;
 mod unit;
 mod usual;
 mod view;
@@ -87,6 +88,10 @@ pub use source::{
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
 pub use subtract::{Gray, MOST_SHIFT, Subtraction, find_shift, subtracted, subtraction_window};
 pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};
+pub use true_size::{
+    Cable, MonitorDoubt, NoTrueSize, Reported, RulerDoubt, pixel_by_ruler, pixel_of_monitor,
+    true_scale,
+};
 pub use unit::{DisplayUnit, usual_presets};
 pub use usual::usual_range;
 pub use view::{Affine2, ViewTransform};
