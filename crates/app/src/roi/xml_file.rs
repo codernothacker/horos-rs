@@ -49,15 +49,15 @@ impl Offered {
         self.images.values().map(|i| i.rois.len()).sum()
     }
 
-    pub fn add(&mut self, other: Self) {
+    /// Of another file for the same series.
+    fn add(&mut self, other: Self) {
         for (number, mut on) in other.images {
             match self.images.get_mut(&number) {
-                Some(there) if there.key == on.key => {
+                Some(there) => {
                     there.rois.append(&mut on.rois);
                     there.by_number |= on.by_number;
                 }
-                // Of another series, by an earlier file.
-                _ => {
+                None => {
                     self.images.insert(number, on);
                 }
             }

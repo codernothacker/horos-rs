@@ -1082,10 +1082,8 @@ impl Rois {
             }
         };
         if !opened.offered.is_empty() {
-            match &mut self.offered {
-                Some(before) => before.add(opened.offered),
-                none => *none = Some(opened.offered),
-            }
+            // Instead of an earlier one, which may be for another series.
+            self.offered = Some(opened.offered);
         }
         if opened.rois.is_empty() {
             self.notes.extend(opened.notes);

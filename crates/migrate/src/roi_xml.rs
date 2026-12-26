@@ -228,7 +228,8 @@ pub fn fuzz_roi_xml(data: &[u8]) {
         .iter()
         .map(|r| r.name.len() + r.comments.len())
         .sum();
-    if long > 1 << 20 {
+    // A list of none is refused.
+    if long > 1 << 20 || found.rois.is_empty() {
         return;
     }
     let again = |rois: &[XmlRoi], array| {

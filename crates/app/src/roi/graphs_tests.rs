@@ -510,13 +510,19 @@ fn rois_go_to_xml_and_come_back() {
     rois(&mut p).document.undo();
     assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
 
-    // On a series with one image only what has an image there.
+    // On a series with one image only what has an image there, and nothing of an offer for the
+    // series before.
+    offer(&mut p, &file);
     let id = study(&mut p).series_ids()[2];
     let a = crate::testing::app(&mut p);
     let v = view(a).unwrap().id;
     a.with_view(v, |view, services| view.show_series(0, id, services));
     settle(&mut p);
-    offer(&mut p, &file);
+    drop_file(&mut p, &file);
+    until(&mut p, "other question", |a| {
+        view(a).unwrap().rois().offered_rois() == Some(0)
+    });
+    p.run_steps(3);
     p.get_by_label("15 ROIs of all.xml left out: this series has only 1 image.");
     p.get_by_label("Add 0 ROIs").click();
     p.run_steps(2);
