@@ -3,7 +3,7 @@
 use super::capture::{self, Stored};
 use super::work::{self, DPI, Format, Names, Saved, Size, Sizes, Target, Trouble};
 use super::{Answer, Captures, Height, Settings, files};
-use crate::feature::{FeatureContext, Request};
+use crate::feature::{Fate, FeatureContext, Request, titled};
 use crate::films;
 use crate::handout::Copied;
 use crate::made::Made;
@@ -141,6 +141,10 @@ pub enum Purpose {
 
 pub struct MoviePage {
     pub number: u32,
+    /// Of the tab.
+    pub title: String,
+    /// Something was chosen here that is in no file and in no study yet.
+    touched: bool,
     purpose: Purpose,
     pub study: StudyId,
     /// None for a study of the list.
@@ -261,8 +265,15 @@ impl MoviePage {
             _ => Extent::Series,
         };
         let rois = &cx.settings.viewer.rois;
+        let kind = match purpose {
+            Purpose::Movie => "Movie Export",
+            Purpose::Images(_) => "Export Images",
+            Purpose::Study(..) => "Save as DICOM",
+        };
         let mut page = Self {
             number,
+            title: titled(kind, cx.services.library, study),
+            touched: false,
             purpose,
             rows: Vec::new(),
             _held: cx.services.library.hold_files(),
@@ -362,6 +373,26 @@ impl MoviePage {
     /// The pictures become images of the study.
     pub fn is_for_study(&self) -> bool {
         matches!(self.purpose, Purpose::Study(..))
+    }
+
+    /// What becomes of its place when another page is asked for.
+    pub fn fate(&self, new: &Self) -> Fate {
+        let kind = |p: &Self| (std::mem::discriminant(&p.purpose), p.for_mail);
+        if kind(self) != kind(new) || self.running.is_some() || self.picking {
+            return Fate::Stays;
+        }
+        let same = self.study == new.study
+            && self.made.is_none()
+            && new.made.is_none()
+            && self.purpose == new.purpose
+            && (self.series, &self.shown) == (new.series, &new.shown);
+        let is_done = matches!(self.report, Some(Ok(_))) || matches!(self.stored, Some(Ok(_)));
+        match () {
+            _ if self.touched && same => Fate::IsTheOne,
+            _ if self.touched => Fate::Stays,
+            _ if is_done || self.study == new.study && self.made.is_none() => Fate::Goes,
+            _ => Fate::Stays,
+        }
     }
 
     fn noun(&self) -> &'static str {
@@ -789,6 +820,7 @@ impl MoviePage {
             }
             Step::Stored(stored) => {
                 self.running = None;
+                self.touched &= stored.is_err();
                 self.stored = Some(stored);
             }
             Step::Done(report) => {
@@ -809,6 +841,7 @@ impl MoviePage {
                         Err(_) => mail::remove(&folder),
                     }
                 }
+                self.touched &= report.is_err();
                 self.report = Some(report);
             }
         }
@@ -1140,7 +1173,11 @@ impl MoviePage {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
+                            let before = (self.form.clone(), self.series_name.clone(), self.mark);
                             ui.add_enabled_ui(self.running.is_none(), |ui| self.form_ui(ui));
+                            let (form, name, mark) = before;
+                            self.touched |=
+                                form != self.form || name != self.series_name || mark != self.mark;
                         });
                 });
             Frame::new().fill(theme::WELL).show(ui, |ui| {

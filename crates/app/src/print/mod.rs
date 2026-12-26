@@ -18,7 +18,7 @@ pub mod windows;
 mod work;
 
 use crate::browser::Activity;
-use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::feature::{Command, Fate, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::made::Made;
 use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
@@ -201,6 +201,11 @@ impl Feature for Print {
         "Print"
     }
 
+    fn title(&self, tab: u32) -> String {
+        let page = self.pages.get(&tab);
+        page.map_or(self.name().into(), |p| p.title.clone())
+    }
+
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
     }
@@ -237,6 +242,26 @@ impl Feature for Print {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let (study, shown, is_made) = match &command {
+            Command::Made(made) => (made.study, None, true),
+            Command::Print { study, shown } => (*study, shown.as_deref(), false),
+            _ => return,
+        };
+        for (tab, old) in &self.pages {
+            if self.closed.contains(tab) {
+                continue;
+            }
+            let tab = FeatureTab(Kind::Print, *tab);
+            match old.fate(study, shown, is_made) {
+                Fate::Stays => {}
+                Fate::IsTheOne => {
+                    self.rois = None;
+                    cx.services.ask(Request::Show(tab));
+                    return;
+                }
+                Fate::Goes => cx.services.ask(Request::Close(tab)),
+            }
+        }
         if let Command::Made(made) = command {
             self.open_made(made, cx);
             return;
@@ -354,6 +379,7 @@ impl Feature for Print {
                 _ => What::AllSeries,
             };
             page.choose(what, cx);
+            page.keep();
             page.every = value["every"]
                 .as_u64()
                 .map_or(1, |n| n.clamp(1, 1000) as usize);

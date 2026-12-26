@@ -5,6 +5,7 @@
 mod menu;
 #[cfg(test)]
 mod menu_tests;
+mod tabs;
 
 use crate::adapter;
 use crate::args::Args;
@@ -512,6 +513,8 @@ pub struct App {
     pub listed: bool,
     /// Opened already, and held until this one has ended.
     next: Option<Next>,
+    /// Chosen in the list of all tabs.
+    wanted_tab: Option<Tab>,
     /// All work has ended, and the next one can begin.
     ended: bool,
     /// The window that shows its menu bar for now.
@@ -684,6 +687,7 @@ impl App {
             alt: None,
             stage: None,
             full_screen: None,
+            wanted_tab: None,
             features: Features::default(),
             handout: Handout::default(),
             backups: Backups::default(),
@@ -2158,13 +2162,18 @@ impl App {
             }
             _ => None,
         };
+        let names = self.tab_names(ui);
         let mut dock = std::mem::replace(&mut self.windows.dock, DockState::new(Vec::new()));
+        dock.translations.accessibility.add_button = tabs::ALL_TABS.into();
+        let fronts = names.too_many.then(|| dock.clone());
         let style = theme::dock_style(ui);
         DockArea::new(&mut dock)
             .style(style)
             .hidable_tab_bars(no_strip)
             .show_leaf_close_all_buttons(false)
             .show_leaf_collapse_buttons(false)
+            .show_add_buttons(names.too_many)
+            .show_add_popup(names.too_many)
             .show_inside(
                 ui,
                 &mut Tabs {
@@ -2173,10 +2182,19 @@ impl App {
                     requests: &mut requests,
                     views: &mut views,
                     closed: &mut closed,
+                    names: &names,
+                    fronts: fronts.as_ref(),
                 },
             );
+        if names.too_many && !no_strip {
+            tabs::mark_lists(ui, &dock);
+        }
         self.windows.dock = dock;
         self.windows.adopt_floating();
+        if let Some(tab) = self.wanted_tab.take() {
+            self.show(tab);
+            ui.ctx().request_repaint();
+        }
         for (id, request) in views {
             self.view_request(id, request);
         }
@@ -3055,6 +3073,9 @@ struct Tabs<'a> {
     requests: &'a mut Vec<Request>,
     views: &'a mut Vec<(ViewId, ViewRequest)>,
     closed: &'a mut Vec<FeatureTab>,
+    names: &'a tabs::Names,
+    /// Which tabs are in front, when there is a list of all.
+    fronts: Option<&'a DockState<Tab>>,
 }
 
 /// Windows that say themselves what has to be visible in them.
@@ -3078,13 +3099,19 @@ impl TabViewer for Tabs<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
-        match tab {
-            Tab::Studies => "Local Database".into(),
-            Tab::View(id) => match self.app.view(*id) {
-                Some(view) => view.title().into(),
-                None => "Study".into(),
-            },
-            Tab::Feature(tab) => self.app.features.get(tab.0).title(tab.1).into(),
+        self.names.shown(*tab).into()
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        let (whole, shown) = (self.names.whole(*tab), self.names.shown(*tab));
+        if whole != shown {
+            response.clone().on_hover_text(whole);
+        }
+    }
+
+    fn add_popup(&mut self, ui: &mut Ui, _: egui_dock::NodePath) {
+        if let Some(dock) = self.fronts {
+            self.app.all_tabs_menu(ui, dock, self.names);
         }
     }
 
