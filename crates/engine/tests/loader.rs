@@ -273,6 +273,32 @@ fn cache_stays_within_its_limit_and_does_not_thrash() {
     assert!(s.get(5).ready().is_some());
 }
 
+/// Four tiles, of which one shows many more images than the others.
+#[test]
+fn small_series_leave_their_memory_to_the_large_one() {
+    let fake = Arc::new(Fake::default());
+    let l = loader(&fake, config(3, 40));
+    let small: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|name| l.open(files(name, 4)))
+        .collect();
+    let large = l.open(files("d", 28));
+    for s in small.iter().chain([&large]) {
+        s.set_focus(Focus::frame(0));
+    }
+    until("all", || {
+        large.frames_ready() == 28 && large.frames_wait() == 0
+    });
+    assert!(small.iter().all(|s| s.frames_ready() == 4));
+    // With less memory than all of them need, the small ones stay whole.
+    l.set_cache_bytes(20 * BYTES);
+    settle(&l);
+    assert!(small.iter().all(|s| s.frames_ready() == 4));
+    assert_eq!((large.frames_ready(), large.frames_wait()), (8, 0));
+    large.set_focus(Focus::default());
+    assert_eq!(large.frames_wait(), 0);
+}
+
 #[test]
 fn recently_used_frames_survive_longest() {
     let fake = Arc::new(Fake::default());
