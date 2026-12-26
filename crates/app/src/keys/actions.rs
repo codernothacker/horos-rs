@@ -222,6 +222,7 @@ const EVERYWHERE: &[Line] = &[
     ("meta_data", "Meta-Data\u{2026}", &[(SHIFT, Key::I)]),
     ("workspace.save", "Save Workspace State\u{2026}", &[]),
     ("workspace.load", "Load Workspace State\u{2026}", &[]),
+    ("settings", "Settings\u{2026}", &[(COMMAND, Key::Comma)]),
     ("minimize", "Minimize", &[(COMMAND, Key::M)]),
     ("close", "Close Window", &[(COMMAND, Key::W)]),
     ("close_all", "Close All Viewers", &[(SHIFT, Key::W)]),

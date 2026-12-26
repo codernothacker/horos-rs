@@ -22,6 +22,7 @@ use crate::look::{self, search::Search};
 use crate::lost::{self, Lost};
 use crate::opening;
 use crate::place::{self, Place};
+use crate::preferences::{self, Preferences};
 use crate::restart::Restart;
 use crate::roi::{self, Leaving};
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
@@ -300,7 +301,8 @@ impl eframe::App for Shell {
         if let Some(app) = &mut self.app {
             timing::timed("logic", || app.logic(ctx));
             if let Some(flow) = &mut self.flow {
-                flow.tick(app, ctx);
+                // Makes files for some steps, and is a part of the frame.
+                timing::timed("flow", || flow.tick(app, ctx));
             }
             // Before anything is drawn, as egui panics when it draws with a lost device.
             let lost = timing::timed("lost", || self.restart.ask());
@@ -504,6 +506,7 @@ enum Shelf {
 
 pub struct App {
     pub databases: Databases,
+    pub preferences: Preferences,
     /// The folder is from the list, so nothing new is made there.
     pub listed: bool,
     /// Opened already, and held until this one has ended.
@@ -627,6 +630,7 @@ impl App {
         )?;
         Ok(Self {
             databases: Databases::new(&tasks, folder.clone()),
+            preferences: Preferences::new(&tasks),
             listed: false,
             next: None,
             ended: false,
@@ -1681,6 +1685,7 @@ impl App {
         self.take_handed_over();
         self.text_shown = self.settings.share_text(self.text_shown);
         self.databases.logic(&self.tasks);
+        self.preferences.logic(&self.settings, &self.tasks);
         self.thumbnails.update(ctx);
         self.share_memory();
         self.close_when_ready(ctx);
@@ -1933,6 +1938,15 @@ impl App {
             }
         }
         self.drop_hint(ui.ctx());
+        if self.library_open() && self.closing.is_none() {
+            let (settings, tasks) = (&self.settings, &self.tasks);
+            match self.preferences.ui(ui.ctx(), settings, tasks) {
+                Some(preferences::Wish::Use(new)) => self.change_settings(*new),
+                Some(preferences::Wish::Save) => self.save_settings(),
+                Some(preferences::Wish::Go(page)) => self.show_page(page),
+                None => {}
+            }
+        }
         if self.databases.is_shown() && self.closing.is_none() {
             let ends = self.ends();
             let (settings, tasks) = (&self.settings, &self.tasks);
@@ -2452,6 +2466,75 @@ impl App {
         }
     }
 
+    /// From the menus. The window with the settings is drawn above the main window.
+    fn show_settings(&mut self, own_window: bool) {
+        self.preferences.show();
+        if own_window {
+            let ctx = self.tasks.bus.ctx();
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+        }
+    }
+
+    fn show_page(&mut self, page: preferences::Page) {
+        use crate::{arrange, control, pacs, web};
+        use preferences::Page;
+        let show = |kind, tab| feature::Request::Show(FeatureTab(kind, tab));
+        let request = match page {
+            Page::Databases => return self.databases.show(),
+            Page::Plugins => feature::Request::To(Kind::Plugins, Command::Open),
+            Page::Keys => show(Kind::Arrange, arrange::KEYS),
+            Page::Protocols => show(Kind::Arrange, arrange::PROTOCOLS),
+            Page::Nodes => show(Kind::Pacs, pacs::SETTINGS),
+            Page::Auto => show(Kind::Pacs, pacs::AUTO),
+            Page::Shared => show(Kind::Pacs, pacs::SHARED),
+            Page::Web => show(Kind::Web, web::TAB),
+            Page::Control => show(Kind::Control, control::TAB),
+        };
+        self.request(request);
+    }
+
+    /// As with the buttons of the window with the settings, for the tests and `--flow`.
+    pub fn load_settings(&mut self, file: PathBuf) {
+        self.preferences
+            .load_from(file, &self.settings, &self.tasks);
+    }
+
+    pub fn save_settings_to(&mut self, file: PathBuf) {
+        self.preferences.save_to(file, &self.settings, &self.tasks);
+    }
+
+    /// As when the user agrees to what the window with the settings asks.
+    pub fn agree_to_settings(&mut self) {
+        if let Some(preferences::Wish::Use(new)) = self.preferences.agree(&self.settings) {
+            self.change_settings(*new);
+        }
+    }
+
+    pub fn ask_to_reset(&mut self) {
+        self.preferences.ask_reset(&self.settings);
+    }
+
+    /// Uses other settings from now on. They are not saved yet.
+    pub fn change_settings(&mut self, new: Settings) {
+        let old = std::mem::replace(&mut self.settings, new);
+        let new = &mut self.settings;
+        if new.viewer.own != old.viewer.own {
+            new.viewer.own.install();
+        }
+        // Whichever of the two was changed, as from the menus.
+        self.text_shown = new.share_text(self.text_shown);
+        if new.keys != old.keys {
+            crate::keys::use_settings(&new.keys);
+        }
+        let list = |s: &Settings| (s.browser.view, s.browser.sort, s.browser.descending);
+        if list(new) != list(&old) {
+            self.browser.use_settings(&self.settings.browser);
+        }
+        if self.settings.program != old.program {
+            self.use_memory_setting();
+        }
+    }
+
     fn save_settings(&mut self) {
         self.text_shown = self.settings.share_text(self.text_shown);
         let (settings, folder) = (self.settings.clone(), self.folder.clone());
@@ -2508,6 +2591,7 @@ impl App {
             Request::Import(folder) => self.import(vec![folder]),
             Request::PickFiles => self.pick(self.files_dialog),
             Request::Databases(None) => self.databases.show(),
+            Request::Settings => self.preferences.show(),
             Request::Databases(Some(folder)) => self.databases.open(folder, None, &self.tasks),
             Request::ShowViewers => self.show_viewers(),
             Request::ShowMenu => self.toggle_menu_bar(ViewportId::ROOT),

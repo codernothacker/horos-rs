@@ -104,6 +104,7 @@ pub enum Request {
     CancelImport,
     /// Opens another database, or shows the list of them.
     Databases(Option<PathBuf>),
+    Settings,
     /// Shows the menu bar, or hides it.
     ShowMenu,
     Open {

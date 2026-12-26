@@ -343,6 +343,11 @@ impl Browser {
         if ui.button("Databases\u{2026}").clicked() {
             cx.requests.push(Request::Databases(None));
         }
+        let keys = search::own_key(&crate::keys::of("settings"));
+        let settings = egui::Button::new("Settings\u{2026}").shortcut_text(keys);
+        if ui.add(settings).clicked() {
+            cx.requests.push(Request::Settings);
+        }
         search::sub(ui, "Columns", |ui| columns_menu(ui, &self.columns, cx));
         if ui.button("Save Database List As…").clicked() {
             self.ask_save_list();

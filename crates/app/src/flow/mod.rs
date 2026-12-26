@@ -34,6 +34,7 @@ mod report;
 mod restart;
 mod roi;
 mod script;
+mod settings;
 mod share;
 mod tools;
 mod video;
@@ -521,6 +522,7 @@ impl Flow {
             FlowPart::Data => data::steps(),
             FlowPart::Formats => formats::steps(),
             FlowPart::Databases => databases::steps(),
+            FlowPart::Settings => settings::steps(),
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
             FlowPart::Arrange => arrange::steps(),
@@ -904,7 +906,10 @@ impl Flow {
             let own = own.unwrap_or(0.0);
             say(format!("   longest work on one frame: {own:.0} ms"));
             // Not always of the same frame.
-            let parts = record.longest_ms.iter().filter(|p| *p.0 != "frame" && *p.1 >= 50.0);
+            let parts = record
+                .longest_ms
+                .iter()
+                .filter(|p| *p.0 != "frame" && *p.1 >= 50.0);
             for (what, ms) in parts {
                 say(format!("      of it {what}: {ms:.0} ms"));
             }

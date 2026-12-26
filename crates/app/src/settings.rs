@@ -1,5 +1,7 @@
 //! Where the library is, and the few things that are remembered between starts.
 
+pub mod file;
+
 use crate::{
     browser, control, cpr, keys, media, metadata, migrate, movie, mpr, pacs, print, report, viewer,
     volume3d,
@@ -26,8 +28,10 @@ pub struct Program {
     pub menu_bar: bool,
 }
 
-/// Each feature defines its own part, with a default for every value.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+/// Each feature defines its own part, with a default for every value. [`file`] decides about each
+/// of them whether it goes into a file for others.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub program: Program,
     pub viewer: viewer::Settings,

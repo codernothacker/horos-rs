@@ -61,6 +61,7 @@ pub use flat::Shades;
 pub use gpu::{Gfx, OVERLAY};
 #[cfg(test)]
 pub use hanging::Protocols;
+pub use mouse::MouseTool;
 pub use pair::{Pair, Partner, SavedPair};
 pub use preview::{Preview, Subject};
 pub use session::{SavedPicture, SavedView};

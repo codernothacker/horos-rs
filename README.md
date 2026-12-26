@@ -41,6 +41,10 @@ Arm64 are attached to the runs of `installer.yml`.
 - Plug-ins: WebAssembly modules in a sandbox, see `plugins/README.md`
 - Anonymising, export and discs, export as raw data, films as MP4, printing on paper and on DICOM
   printers, reports as OpenDocument and PDF
+- Several databases, each with its own nodes and accounts. A folder on another computer cannot be
+  one of them
+- One window for the settings (Ctrl ,) with a search. They can be saved to a file and loaded from
+  one, which shows what would change before it does. Nodes, accounts and passwords are never in it
 
 Alt shows the menus, and Ctrl K searches them. What belongs to MPR and 3D is in the bars of these
 windows.
@@ -67,7 +71,7 @@ windows.
 - Viewer: true size in mm on the monitor, series in time, shutters, merging and splitting of series
 - ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
-- Import of GIF, JPEG 2000, PICT and Analyze files; several databases; automatic cleaning
+- Import of GIF, JPEG 2000, PICT and Analyze files; automatic cleaning
 - Answering the searches and retrieves of other DICOM nodes; upload over the web server
 - Changing the metadata of files; other languages than English
 - Sharing with Horos over Bonjour: libraries are shared between copies of this program only

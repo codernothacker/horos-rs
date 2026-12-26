@@ -37,11 +37,12 @@ enum Act {
     CloseAll,
     SaveWorkspace,
     LoadWorkspace,
+    Settings,
 }
 
 impl Act {
     /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
-    const KEYS: [(Self, &str); 20] = [
+    const KEYS: [(Self, &str); 21] = [
         (Self::ShowDatabase, "database"),
         (Self::Import, "import"),
         (Self::Query, "query"),
@@ -59,6 +60,7 @@ impl Act {
         (Self::MetaData, "meta_data"),
         (Self::SaveWorkspace, "workspace.save"),
         (Self::LoadWorkspace, "workspace.load"),
+        (Self::Settings, "settings"),
         (Self::Minimize, "minimize"),
         (Self::CloseWindow, "close"),
         (Self::CloseAll, "close_all"),
@@ -363,6 +365,7 @@ impl App {
         match act {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
+            Act::Settings => open && self.closing.is_none(),
             Act::Send | Act::Mail | Act::Export | Act::Raw | Act::Burn | Act::Anonymize => {
                 open && studies() > 0
             }
@@ -396,6 +399,7 @@ impl App {
                 }
             }
             Act::Import => self.browser_request(Request::PickFiles),
+            Act::Settings => self.show_settings(front.own_window),
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
             Act::Mail => {
                 let view = front.view.and_then(|id| self.view_mut(id));
