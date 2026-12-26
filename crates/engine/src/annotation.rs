@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use viewer_dicom_core::{ImageSides, LocalTime};
-use viewer_types::{Pixels, PlaneGeometry, Vec3, dot, person_name};
+use viewer_types::{Pixels, PlaneGeometry, Vec3, VoiFunction, dot, person_name};
 
 use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
 use crate::spatial::Slice;
@@ -327,7 +327,16 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
                 width if width >= 1.0 => 2,
                 _ => 4,
             };
-            format!("WL: {:.decimals$} WW: {:.decimals$}", w.center, w.width)
+            // The same numbers look different with another function.
+            let sigmoid = |f| f == Some(VoiFunction::Sigmoid);
+            let used = viewport.windowing().map(|w| w.function);
+            let function = match (sigmoid(viewport.file_function()), sigmoid(used)) {
+                (_, true) => " SIGMOID",
+                (true, false) => " linear, not SIGMOID as in the file",
+                (false, false) => "",
+            };
+            let (center, width) = (w.center, w.width);
+            format!("WL: {center:.decimals$} WW: {width:.decimals$}{function}")
         }
         AnnotationField::Zoom => format!("Zoom: {:.0}%", viewport.view()?.zoom * 100.0),
         AnnotationField::Rotation => {

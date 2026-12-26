@@ -1265,6 +1265,7 @@ impl StudyView {
                 add = true;
                 ui.close();
             }
+            chosen = self.function_entries(ui).or(chosen.take());
             let mut number = 0;
             for list in [&usual, &file] {
                 if list.is_empty() {

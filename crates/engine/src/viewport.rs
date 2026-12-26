@@ -685,6 +685,26 @@ impl Viewport {
         .or_else(|| image.auto_window())
     }
 
+    /// The function that the file asks for. `None` for colour images and before the first image.
+    pub fn file_function(&self) -> Option<VoiFunction> {
+        let image = self.image.filter(|i| i.range.is_some())?;
+        Some(image.function)
+    }
+
+    /// The window of now with the function SIGMOID, or linear. For images whose file asks for
+    /// SIGMOID.
+    pub fn with_sigmoid(&self, on: bool) -> Option<Command> {
+        let file = self.file_function() == Some(VoiFunction::Sigmoid);
+        let window = self.windowing().filter(|_| file)?.window;
+        let function = match on {
+            true => VoiFunction::Sigmoid,
+            false if window.width >= 1.0 => VoiFunction::Linear,
+            false => VoiFunction::LinearExact,
+        };
+        let new = WindowChoice::Fixed(Windowing { window, function });
+        Some(Command::SetWindow(new))
+    }
+
     /// The transform to draw with. `None` before the first image.
     pub fn view(&self) -> Option<ViewTransform> {
         Some(self.placed(self.free_view()?))

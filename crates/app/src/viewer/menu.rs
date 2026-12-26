@@ -13,6 +13,7 @@ use crate::look::search;
 use eframe::egui::{Button, ScrollArea, Ui};
 use std::f64::consts::{FRAC_PI_2, PI};
 use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
+use viewer_types::VoiFunction;
 
 /// The usual key of a function, or for one without any its name in [`keys::actions`].
 pub(super) fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
@@ -320,6 +321,7 @@ impl StudyView {
             self.add_window();
             ui.close();
         }
+        chosen = self.function_entries(ui).or(chosen);
         let (usual, file) = self.presets();
         let mut number = 0;
         for list in [usual, file] {
@@ -338,6 +340,28 @@ impl StudyView {
         if let Some(command) = chosen {
             self.apply(command);
         }
+    }
+
+    /// For images whose file asks for another function than a linear one.
+    pub(super) fn function_entries(&self, ui: &mut Ui) -> Option<Command> {
+        let viewport = &self.active()?.viewport;
+        let now = viewport.windowing()?.function == VoiFunction::Sigmoid;
+        let mut chosen = None;
+        for (on, name) in [
+            (true, "SIGMOID, as in the file"),
+            (false, "Linear, as in Horos"),
+        ] {
+            let Some(command) = viewport.with_sigmoid(on) else {
+                break;
+            };
+            if on {
+                ui.separator();
+            }
+            if ui.radio(now == on, name).clicked() {
+                chosen = Some(command);
+            }
+        }
+        chosen
     }
 
     pub(super) fn colour_entries(&mut self, ui: &mut Ui) {
