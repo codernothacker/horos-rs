@@ -1235,7 +1235,12 @@ impl StudyView {
                 // One image beside one of the other study has the same area as that.
                 let fit = match narrower.filter(|_| places_count == 1) {
                     Some(width) => free.shrink2(vec2((free.width() - width).max(0.0) / 2.0, 0.0)),
-                    None => free,
+                    None => match content.shape_on_screen() {
+                        Some(ratio) if places_count == 1 => {
+                            stage.beside_header(free, ratio, &controls::taken(ui.ctx()))
+                        }
+                        _ => free,
+                    },
                 };
                 content.leave_free(rect, free, fit, scale);
                 content.text_line = line;

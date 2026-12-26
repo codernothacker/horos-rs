@@ -789,6 +789,22 @@ impl Content {
     }
 
     /// `free` is where no controls are. There the text goes, and the image is fitted into `fit`.
+    /// How wide the image is for its height, as it is turned. `None` before there is one, and
+    /// for several images side by side.
+    pub fn shape_on_screen(&self) -> Option<f32> {
+        if self.cells.len() != 1 {
+            return None;
+        }
+        let [columns, rows] = self.viewport.image()?.size.map(|n| f64::from(n) - 0.5);
+        let corners = [[-0.5, -0.5], [columns, -0.5], [columns, rows], [-0.5, rows]];
+        let mut all = Rect::NOTHING;
+        for corner in corners {
+            let [x, y] = self.viewport.pixel_to_screen(corner)?;
+            all.extend_with(pos2(x as f32, y as f32));
+        }
+        (all.is_positive()).then(|| all.width() / all.height())
+    }
+
     pub fn leave_free(&mut self, rect: Rect, free: Rect, fit: Rect, scale: f64) {
         let large = |r: Rect| r.width() > 60.0 && r.height() > 60.0;
         self.free = if large(free) { free } else { rect };
@@ -1462,6 +1478,7 @@ impl Content {
             obstacles: controls::taken(ui.ctx()),
             free: self.free.intersect(rect),
             line: self.text_line,
+            above: rect.top() + self.margins[1] as f32 / scale as f32,
             width: self.text_width,
             header: &o.frame.header,
             viewport,

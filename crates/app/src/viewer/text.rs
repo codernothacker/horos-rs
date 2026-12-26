@@ -201,6 +201,8 @@ pub struct ImageText<'a> {
     pub series: String,
     /// What floats above the images.
     pub obstacles: Vec<Rect>,
+    /// Where the image begins, which can be beside the controls at the top.
+    pub above: f32,
     /// Where the lowest text ends at most.
     pub line: f32,
     /// The texts are as large as for this width at most.
@@ -598,7 +600,16 @@ impl ImageText<'_> {
                     galley.size().x
                 };
                 // Not as far as the letter of the side in the middle, which would go up for it.
-                let most = whole / 2.0 - self.right - 40.0;
+                // Nor into a control beside it, such as the dock, or all would go above that.
+                let end = low.right_bottom() - vec2(self.right, 0.0);
+                let beside = self.obstacles.iter().chain(&self.taken);
+                let beside = beside.filter(|r| {
+                    r.y_range().contains(end.y - 1.0)
+                        && r.right() + 100.0 < end.x
+                        && !r.is_negative()
+                });
+                let beside = beside.map(|r| end.x - r.right() - 12.0);
+                let most = beside.fold(whole / 2.0 - self.right - 40.0, f32::min);
                 while !words.is_empty() && wide(&words) > most {
                     words.pop();
                 }
@@ -646,6 +657,9 @@ impl ImageText<'_> {
             }
             let galley = line(&text, letter, Weight::Semi, white, whole);
             let mut inner = inner;
+            if align == Align2::CENTER_TOP {
+                *inner.top_mut() = inner.top().min(self.above + edge);
+            }
             if align == Align2::RIGHT_CENTER {
                 // Beside the bar with the colours.
                 *inner.right_mut() -= self.right;

@@ -562,6 +562,7 @@ fn corner_text_never_meets() {
                         series: "Thorax with a long description".into(),
                         obstacles: Vec::new(),
                         line: f32::INFINITY,
+                        above: area.top(),
                         width: f32::INFINITY,
                         free: area,
                         header: &header,
@@ -965,6 +966,9 @@ fn keys_presets_and_typed_windows() {
     assert_eq!(state(&mut p).1, [40.0, 400.0]);
 
     // Typed. While the field has the focus, keys belong to it.
+    let window = p.ctx.content_rect();
+    p.hover_at(window.center_bottom() - vec2(0.0, 90.0));
+    p.run_steps(3);
     let fields: Vec<_> = p.get_all_by_role(Role::SpinButton).collect();
     assert_eq!(fields.len(), 2);
     fields[1].click();
@@ -1539,5 +1543,74 @@ fn a_window_and_colours_with_names_are_told_and_chosen_on_the_image() {
         assert_eq!(state, WindowChoice::AutoRange);
         content(&mut p).apply(Command::SetWindowValues(bone.window()));
         p.run_steps(2);
+    }
+}
+
+/// The texts of one image stay beside the dock. A long line would send all of them up over it.
+#[test]
+fn the_lower_corner_stays_beside_the_dock() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0100");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 1);
+    for width in [900.0, 1000.0, 1100.0, 1250.0, 1600.0] {
+        p.set_size(vec2(width, 800.0));
+        p.run_steps(4);
+        let taken = super::controls::taken(&p.ctx).into_iter();
+        // Not the note below it.
+        let dock = taken
+            .filter(|r| r.width() > 250.0)
+            .max_by(|a, b| a.bottom().total_cmp(&b.bottom()));
+        let dock = dock.unwrap();
+        let written = &content(&mut p).cells()[0].written;
+        for part in ["WL:", "mm thick", " of 12"] {
+            let there = written.iter().find(|w| w.0.contains(part)).map(|w| w.1);
+            // Only the line about the slice is left out where there is no room at all.
+            assert!(
+                there.is_some() || part == "mm thick",
+                "{width}: {part} {written:?}"
+            );
+            let high = there.is_some_and(|r| r.bottom() < dock.top());
+            assert!(!high, "{width}: {part} {there:?} over {dock}");
+        }
+    }
+}
+
+/// It has the height of the window but for the dock, and nothing that floats lies on it.
+#[test]
+fn one_image_is_as_high_as_the_controls_allow() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, mammogram);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0191");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 1);
+    until(&mut p, "image", |a| view(a).is_some_and(StudyView::settled));
+    for (width, height, least) in [
+        (1000.0, 800.0, 0.8),
+        (1600.0, 1000.0, 0.86),
+        (2752.0, 1500.0, 0.86),
+    ] {
+        p.set_size(vec2(width, height));
+        p.run_steps(6);
+        let own = view(app(&mut p)).unwrap().own;
+        let v = &content(&mut p).viewport;
+        let size = v.image().unwrap().size.map(|n| f64::from(n) - 0.5);
+        let at = |c| {
+            let [x, y] = v.pixel_to_screen(c).unwrap().map(|v| v as f32);
+            own.min + vec2(x, y)
+        };
+        let image = egui::Rect::from_two_pos(at([-0.5, -0.5]), at(size));
+        // Without the status line, which is there only for the probe of the tests.
+        let share = image.height() / own.height();
+        assert!(
+            share >= least || image.width() > width * 0.5,
+            "{width}: {share} {image}"
+        );
+        let mut taken = super::controls::taken(&p.ctx).into_iter();
+        let over = taken.find(|r| r.intersect(image.shrink(1.0)).is_positive());
+        assert!(over.is_none(), "{width}: {image} under {over:?}");
     }
 }

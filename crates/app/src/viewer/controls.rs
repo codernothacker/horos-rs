@@ -125,6 +125,28 @@ impl Stage {
         }
     }
 
+    /// One image alone goes up beside the controls at the top when none of them is over it.
+    /// `ratio` is its width for a height of 1, and `free` what lies below them.
+    pub(super) fn beside_header(&self, free: Rect, ratio: f32, taken: &[Rect]) -> Rect {
+        let top = self.all.top() + self.size.edge() / 2.0;
+        let header = self.all.top() + self.size.edge() + self.size.control() + 4.0;
+        let mut above = taken.iter().filter(|r| r.bottom() <= header).peekable();
+        // Before the first picture nobody knows how wide they are.
+        if self.hidden || !self.one || self.told || above.peek().is_none() || top >= free.top() {
+            return free;
+        }
+        let high = free.with_min_y(top);
+        let half = (high.height() * ratio).min(high.width()) / 2.0 + look::GAP;
+        let column = Rect::from_x_y_ranges(
+            high.center().x - half..=high.center().x + half,
+            top..=free.top(),
+        );
+        match above.any(|r| r.intersects(column)) {
+            true => free,
+            false => high,
+        }
+    }
+
     fn is_narrow(&self) -> bool {
         self.all.width() < 600.0
     }
@@ -295,7 +317,7 @@ impl StudyView {
                 + if beside && noted { NOTED } else { 0.0 },
             noted: 0.0,
             one,
-            options: one,
+            options: false,
             strip: self.navigator_height(),
             card: 0.0,
             aside: self
@@ -310,10 +332,8 @@ impl StudyView {
             let wide = all.width() - 2.0 * stage.size.edge();
             stage.noted = notes_height(ui, &cx.notes, wide, true) + 2.0;
         }
-        // Those for the ROIs have two rows, and one image goes on below them.
-        if !one || matches!(self.panel(cx), Panel::Rois | Panel::Subtract) {
-            stage.options = self.options_shown(ui.ctx(), &stage, cx);
-        }
+        // The image goes on below them.
+        stage.options = self.options_shown(ui.ctx(), &stage, cx);
         stage
     }
 
@@ -565,11 +585,8 @@ impl StudyView {
     fn ways(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
         let (edge, size) = (stage.size.edge(), stage.size);
         // In smaller windows it would take the best place of the image.
-        let search = if stage.all.width() < 1400.0 {
-            0.0
-        } else {
-            420.0
-        };
+        let wide = if stage.one { 2200.0 } else { 1400.0 };
+        let search = if stage.all.width() < wide { 0.0 } else { 420.0 };
         let words = "Find a tool, study or setting";
         let mut wanted = false;
         if search > 0.0 {
