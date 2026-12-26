@@ -20,7 +20,7 @@ const POINTS: f64 = 11.5;
 /// Smaller letters cannot be read on paper, mm.
 const LEAST: f64 = 1.0;
 /// How dark the box of a text is, as in the viewer.
-const GROUND: f64 = 150.0 / 255.0;
+const GROUND: f64 = 215.0 / 255.0;
 
 /// One of the drawings of an ROI, at image coordinates as in [`viewer_engine`]: whole numbers
 /// are the middles of pixels.
@@ -564,6 +564,21 @@ impl Place<'_> {
         }
         for label in labels {
             writer.fill(label.rect, BLACK, GROUND);
+            // In the colour of the ROI, so that nobody reads it for another one.
+            let r = label.rect.inset(point / 2.0);
+            writer.ops.push(Op::Path {
+                points: vec![
+                    [r.x, r.y],
+                    [r.right(), r.y],
+                    [r.right(), r.bottom()],
+                    [r.x, r.bottom()],
+                    [r.x, r.y],
+                ],
+                width: point,
+                color: label.color,
+                alpha: 1.0,
+                clip: self.rect,
+            });
             let style = Style {
                 size: label.size,
                 color: label.color,

@@ -351,6 +351,19 @@ pub(super) fn color_of(roi: &Roi) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// The colour of an ROI for its values and the edge round them, so that nobody reads them for
+/// another ROI. Dark colours, such as pure blue, become lighter until letters can be read on the
+/// dark ground of the card, also where a white image shines through that.
+pub(super) fn color_of_values(roi: &Roi) -> Color32 {
+    /// Relative luminance with a contrast of 4.5 (WCAG) on glass over white.
+    const LEAST: f32 = 0.35;
+    let color = eframe::egui::Rgba::from(color_of(roi));
+    let light = 0.2126 * color.r() + 0.7152 * color.g() + 0.0722 * color.b();
+    let white = ((LEAST - light) / (1.0 - light)).max(0.0);
+    let [r, g, b] = [color.r(), color.g(), color.b()].map(|v| v + (1.0 - v) * white);
+    eframe::egui::Rgba::from_rgb(r, g, b).into()
+}
+
 /// With more ROIs than this on an image, their lines are one picture.
 const PLAIN: usize = 1000;
 
@@ -795,6 +808,10 @@ impl Rois {
             wanted: cards.iter().map(|c| c.wanted.clone()).collect(),
         };
         let places = self.places.of(tile, canvas.key, scene);
+        // No line goes over the values of another ROI.
+        for (card, at) in cards.iter().zip(&places) {
+            card.tie(painter, *at);
+        }
         for (card, at) in cards.into_iter().zip(places) {
             card.draw(painter, at);
             self.labels.push(Label {
@@ -867,19 +884,14 @@ impl Rois {
         if !of.is_finite() || !of.expand(40.0).intersects(canvas.rect) {
             return None;
         }
-        let color = if roi.color.iter().sum::<f32>() < 0.6 {
-            theme::ANNOTATION
-        } else {
-            color_of(roi)
-        };
-        let room = canvas.room.intersect(canvas.rect).shrink(4.0);
-        // Small images have no room for cards.
-        let card = !self.plain && room.width() >= 380.0 && room.height() >= 280.0;
+        let color = color_of_values(roi);
+        let room = room_of(canvas);
+        let card = !self.plain && has_room_for_cards(room, &canvas.texts);
         let scale = settings.letters() / LETTERS;
         let galley = if card {
             let named = !roi.name.is_empty();
             let width = room.width() * 0.5;
-            card_text(painter, &lines, named, self.accent, width, scale)
+            card_text(painter, &lines, named, color, width, scale)
         } else {
             let font = theme::font(theme::SMALL * scale);
             let width = room.width().max(80.0) - 12.0;
@@ -1038,17 +1050,27 @@ struct Card {
 }
 
 impl Card {
-    fn draw(&self, painter: &Painter, at: Rect) {
-        if self.card || self.wanted.moved.is_some() {
+    /// The line to its ROI. A small box beside that needs none.
+    fn tie(&self, painter: &Painter, at: Rect) {
+        let near = self.wanted.of.expand(self.wanted.gap + 4.0);
+        if self.card || !near.intersects(at) {
             tie(painter, at, self.wanted.of, self.color);
         }
+    }
+
+    fn draw(&self, painter: &Painter, at: Rect) {
         if self.card {
             let ground = crate::look::shape(painter.ctx(), at, 16.0);
             painter.add(ground);
+            // As dark as the edge of the lines, for light images.
+            let dark = Stroke::new(1.0, Color32::from_black_alpha(150));
+            painter.rect_stroke(at, 16.0, dark, StrokeKind::Outside);
+            let edge = Stroke::new(1.5, self.color);
+            painter.rect_stroke(at, 16.0, edge, StrokeKind::Inside);
         } else {
-            painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(150));
+            painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(215));
             // Beside the image all is black, and the box would not be seen.
-            let edge = Stroke::new(1.0, theme::DIM.gamma_multiply(0.6));
+            let edge = Stroke::new(1.0, self.color);
             painter.rect_stroke(at, theme::RADIUS, edge, StrokeKind::Inside);
         }
         let galley = Arc::clone(&self.galley);
@@ -1056,23 +1078,23 @@ impl Card {
     }
 }
 
-/// The first value large, in the colour of the study, and all the rest small.
+/// The first value large, in the colour of the ROI, and all the rest small.
 fn card_text(
     painter: &Painter,
     lines: &[String],
     named: bool,
-    accent: Color32,
+    color: Color32,
     width: f32,
     scale: f32,
 ) -> Arc<Galley> {
     use crate::look::{BODY, DIM, INK, Weight, text};
     let mut job = LayoutJob::default();
     job.wrap.max_width = width.max(120.0);
-    let mut put = |words: &str, size: f32, weight: Weight, color: Color32| {
+    let mut put = |words: &str, size: f32, weight: Weight, ink: Color32| {
         job.append(
             words,
             0.0,
-            TextFormat::simple(text(size * scale, weight), color),
+            TextFormat::simple(text(size * scale, weight), ink),
         );
     };
     // The name can end with a number as well.
@@ -1085,7 +1107,7 @@ fn card_text(
         }
         match value_in(line).filter(|_| large == Some(i)) {
             Some((what, value)) => {
-                put(&format!("{value}  "), 22.0, Weight::Bold, accent);
+                put(&format!("{value}  "), 22.0, Weight::Bold, color);
                 put(what, 14.0, Weight::Medium, DIM);
             }
             None => put(line, 13.0, Weight::Medium, INK),
@@ -1184,6 +1206,15 @@ fn shift(before: &Roi, now: &Roi) -> Option<[f64; 2]> {
     all.then_some(by)
 }
 
+/// In a small image, or beside a control that takes much of it, a card would have no place but
+/// over its own ROI or over a text. Then the values are in a small box.
+fn has_room_for_cards(room: Rect, texts: &[Rect]) -> bool {
+    let wide = texts.iter().map(|t| t.intersect(room));
+    let wide = wide.filter(|t| t.is_positive() && t.width() > room.width() * 0.4);
+    let free = room.height() - wide.map(|t| t.height()).sum::<f32>();
+    room.width() >= 380.0 && free >= 320.0
+}
+
 /// Where the values can be.
 fn room_of(canvas: &Canvas) -> Rect {
     canvas.room.intersect(canvas.rect).shrink(4.0)
@@ -1261,6 +1292,64 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(value_in(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_control_over_the_image_leaves_no_room_for_cards() {
+        let room = Rect::from_min_size(pos2(100.0, 50.0), vec2(700.0, 400.0));
+        assert!(has_room_for_cards(room, &[]));
+        // Texts in the corners.
+        let corner = Rect::from_min_size(room.min, vec2(150.0, 60.0));
+        assert!(has_room_for_cards(room, &[corner, corner]));
+        let bar = Rect::from_min_max(pos2(300.0, 350.0), pos2(1200.0, 460.0));
+        assert!(!has_room_for_cards(room, &[corner, bar]));
+        // Over another image.
+        assert!(has_room_for_cards(room, &[bar.translate(vec2(0.0, 200.0))]));
+        // One of four in a small window.
+        let quarter = Rect::from_min_size(room.min, vec2(680.0, 294.0));
+        assert!(!has_room_for_cards(quarter, &[]));
+    }
+
+    #[test]
+    fn values_have_the_colour_of_their_roi_and_can_be_read() {
+        let of = |color: [f32; 3]| {
+            let mut roi = Roi::new(Shape::Point(Point::new(0.0, 0.0)));
+            roi.color = color;
+            color_of_values(&roi)
+        };
+        // Light ones are the very same, as is each colour of new ROIs.
+        assert_eq!(of([0.0, 1.0, 0.0]), Color32::from_rgb(0, 255, 0));
+        let light = |c: Color32| {
+            let c = eframe::egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        let glass = light(Color32::from_rgb(50, 54, 62));
+        for color in [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.3, 0.0, 0.4],
+            [1.0, 1.0, 1.0],
+        ] {
+            let shown = of(color);
+            let contrast = (light(shown) + 0.05) / (glass + 0.05);
+            assert!(contrast > 4.4, "{color:?} {shown:?} {contrast}");
+            // Still the same hue: the strongest part stays the strongest.
+            let strongest = color.iter().copied().fold(0.0, f32::max);
+            let parts = [shown.r(), shown.g(), shown.b()];
+            for (part, was) in parts.iter().zip(color) {
+                assert!(was < strongest || parts.iter().all(|p| p <= part));
+            }
+        }
+        for n in 0..8 {
+            let color = crate::roi::settings::color_in_turn(n);
+            let same = color.map(|c| (c * 255.0).round() as u8);
+            let shown = of(color);
+            let off = [shown.r(), shown.g(), shown.b()];
+            let off = off.iter().zip(same).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(off.unwrap() < 60, "{n}: {shown:?}");
         }
     }
 

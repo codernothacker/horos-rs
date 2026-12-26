@@ -1285,7 +1285,6 @@ impl StudyView {
         }
         self.look_for_phases(cx);
         self.rois.active = self.active;
-        self.rois.accent = look::of_study(cx.place);
         self.rois.plain = stage.hidden;
         self.rois.faded = self.dragging && !taken;
         let with_rois: Vec<usize> = drawn.iter().map(|d| d.0).collect();
