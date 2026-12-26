@@ -568,3 +568,21 @@ fn files_of_this_kind_are_known_by_their_names() {
     std::fs::write(place("b.jpg"), dicom).unwrap();
     assert!(matches!(Source::open(&place("b.jpg")), Err(Error::IsDicom)));
 }
+
+/// Found by the fuzz target `pictures`: 26 x 4294967278 pixels in 207 bytes. The library counts
+/// the strips in 32 bits, which ends in a panic or, without checks, in a wrong number.
+#[test]
+fn a_tiff_file_with_too_many_rows_is_an_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.tif");
+    let found = include_bytes!("../../../fuzz/findings/07-pictures-tiff-count-of-strips");
+    std::fs::write(&path, found).unwrap();
+    let source = Source::open(&path);
+    assert!(
+        matches!(
+            source,
+            Err(Error::Damaged | Error::TooLarge(_) | Error::Page(..))
+        ),
+        "{source:?}"
+    );
+}
