@@ -184,8 +184,7 @@ impl Solids<'_> {
     }
 
     pub(super) fn params(&self, base: &VolumeShape) -> Result<SolidParams, RenderError> {
-        let l = self.light;
-        let light = [l.ambient, l.diffuse, l.specular, l.power];
+        let light = self.light.checked()?;
         let surfaces = self.surfaces.map(|s| {
             s.unwrap_or(Isosurface {
                 value: 0.0,
@@ -203,14 +202,11 @@ impl Solids<'_> {
         if self.bodies.is_none() {
             colors[..MOST_BODIES].fill([0.0; 4]);
         }
-        let mut fractions = colors.iter().flatten().chain(&light[..3]);
+        let mut fractions = colors.iter().flatten();
         let values = surfaces.map(|s| s.value);
-        if !fractions.all(|v| (0.0..=1.0).contains(v))
-            || !(1.0..=1000.0).contains(&l.power)
-            || !values.iter().all(|v| v.is_finite())
-        {
+        if !fractions.all(|v| (0.0..=1.0).contains(v)) || !values.iter().all(|v| v.is_finite()) {
             return Err(RenderError::InvalidRaycast(
-                "colours, opacities and light of surfaces must be from 0 to 1",
+                "colours and opacities of surfaces must be from 0 to 1",
             ));
         }
         let (mut from_base, mut turned, mut dims) = ([[0.0; 4]; 3], [[0.0; 4]; 3], [1; 3]);

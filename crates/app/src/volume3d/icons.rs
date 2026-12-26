@@ -123,6 +123,13 @@ impl Symbol for Panel {
                     line(&ring.collect::<Vec<_>>());
                 }
             }
+            // Two surfaces around each other before a background.
+            Self::Appearance => {
+                let back = Rect::from_center_size(center, vec2(14.0, 14.0));
+                painter.rect_stroke(back, 2.0, stroke, StrokeKind::Middle);
+                painter.circle_stroke(center, 4.8, stroke);
+                painter.circle_filled(center, 2.2, color);
+            }
             Self::Presets => {
                 for (x, y) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
                     let part = Rect::from_min_size(at(x, y), vec2(6.0, 6.0));

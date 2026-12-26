@@ -295,6 +295,7 @@ impl Scene {
                 marks: both
                     .into_iter()
                     .chain(self.bodies_text())
+                    .chain(self.surfaces_text())
                     .chain(rendering)
                     .chain(marks)
                     .collect(),

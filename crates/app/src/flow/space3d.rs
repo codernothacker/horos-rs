@@ -10,7 +10,7 @@ use crate::app::App;
 use crate::feature::{FeatureTab, Kind};
 use crate::made::To;
 use crate::mpr::measure::value;
-use crate::volume3d::{Mode, Scene, Tool};
+use crate::volume3d::{Mode, Panel, Scene, Tool};
 use eframe::egui;
 use std::time::Duration;
 use viewer_library::SpaceMeasure;
@@ -152,6 +152,54 @@ pub fn bodies() -> Steps {
             s.bodies.alone = false;
             // The tissue around them is just seen.
             bone(s, 390.0, 740.0);
+        }),
+        Box::new(HandOn(Kind::Volume3d, To::Paper)),
+        size(1600.0),
+    ]
+}
+
+/// A slab, two surfaces, light, another background and the cube.
+pub fn appearance() -> Steps {
+    vec![
+        size(1000.0),
+        Box::new(Pick("EX-4600")),
+        open("bones", TAB, "Bones"),
+        look("two-surfaces", |s| {
+            s.panel = Some(Panel::Appearance);
+            s.mode = Mode::Volume;
+            s.bodies.alone = true;
+            s.appearance.cube = true;
+            let [bone, skin] = &mut s.appearance.surfaces;
+            (bone.on, skin.on) = (true, true);
+            s.turn([70.0, 40.0]);
+        }),
+        look("on-white", |s| s.appearance.background = [1.0; 3]),
+        size(1600.0),
+        size(2752.0),
+        size(1000.0),
+        look("slab-behind", |s| {
+            s.appearance.surfaces.iter_mut().for_each(|l| l.on = false);
+            s.appearance.background = [0.12, 0.2, 0.35];
+            bone(s, 400.0, 20.0);
+            s.look_from(ViewFrom::Anterior);
+            // The ball that is behind is there, and the one in front is not.
+            s.set_slab(true);
+            s.appearance.slab.depth = BALL_B[1];
+            s.appearance.slab.thickness = 30.0;
+        }),
+        look("glossy", |s| {
+            s.set_slab(false);
+            s.curve.light = crate::volume3d::Light::PRESETS[2].1;
+            s.turn([40.0, 20.0]);
+        }),
+        look("slab-of-a-projection", |s| {
+            s.mode = Mode::Mip;
+            s.set_slab(true);
+        }),
+        look("skin-on-paper", |s| {
+            s.set_slab(false);
+            s.mode = Mode::Volume;
+            s.appearance.surfaces.iter_mut().for_each(|l| l.on = true);
         }),
         Box::new(HandOn(Kind::Volume3d, To::Paper)),
         size(1600.0),

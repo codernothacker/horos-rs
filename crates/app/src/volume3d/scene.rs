@@ -1,6 +1,7 @@
 //! What a 3D window shows once its series is there: the volume, from where it is seen, and
 //! how it is drawn. No widgets.
 
+use super::appearance::Appearance;
 use super::bodies::Bodies;
 use super::crop::{Crop, Side};
 use super::curve::{Curve, presets};
@@ -106,6 +107,7 @@ pub enum Panel {
     Measure,
     Bodies,
     Phases,
+    Appearance,
     // Only icons.
     Crop,
     Presets,
@@ -219,6 +221,7 @@ pub struct Scene {
     pub look: Look,
     pub curve: Curve,
     pub crop: Crop,
+    pub appearance: Appearance,
     pub picture: Picture,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
@@ -282,6 +285,7 @@ impl Scene {
             name,
             short: String::new(),
             over: None,
+            appearance: Appearance::of(&volume, &look),
             curve: first_curve(&volume, &look)?,
             look: look.clone(),
             on_gpu: None,
@@ -801,7 +805,11 @@ impl Scene {
 
     pub fn ray_mode(&self, outside: f32) -> Result<RayMode, RenderError> {
         let mode = match self.mode {
-            Mode::Volume => return Ok(RayMode::Volume(self.curve.look()?)),
+            Mode::Volume => {
+                let mut look = self.curve.look()?;
+                look.background = self.appearance.background;
+                return Ok(RayMode::Volume(look));
+            }
             Mode::Mip => SlabMode::Max,
             Mode::MinIp => SlabMode::Min,
             Mode::Mean => SlabMode::Mean,
@@ -818,7 +826,8 @@ impl Scene {
     }
 
     pub fn crop_box(&self) -> Option<CropBox> {
-        self.crop.hides().then(|| self.crop.of(&self.whole))
+        let crop = || self.crop.hides().then(|| self.crop.of(&self.whole));
+        self.slab_box().or_else(crop)
     }
 
     /// The picture that belongs to the present state. `None` while something is on its way.
@@ -1091,7 +1100,8 @@ impl Scene {
             Some(Spot::Outside) => marks.push("The camera is outside the volume"),
             Some(Spot::Free) | None => {}
         }
-        if self.crop.hides() || shown.is_some_and(|s| s.wanted.crop.is_some()) {
+        let cropped = self.crop.hides() || shown.is_some_and(|s| s.wanted.crop.is_some());
+        if self.slab().is_none() && cropped {
             marks.push("Cropped: parts are hidden");
         }
         if self.cuts.hides() || shown.is_some_and(|s| s.wanted.mask.is_some()) {
@@ -1113,13 +1123,22 @@ impl Scene {
             }
         }
         if self.solids_are_missing() {
-            marks.push("ROI volumes are not in the picture yet");
+            marks.push(match self.bodies.seen.is_empty() {
+                true => "Surfaces are not in the picture yet",
+                false => "ROI volumes are not in the picture yet",
+            });
         }
-        if let Some(why) = self.no_bodies() {
-            marks.push(why);
-        }
-        if self.bodies.alone && !self.solids_are_missing() && self.within().is_some() {
-            marks.push("Only the ROI volumes are shown");
+        marks.extend(self.no_bodies());
+        marks.extend(self.no_surfaces());
+        if let Some(within) = self.within().filter(|w| w.alone)
+            && !self.solids_are_missing()
+        {
+            let surfaces = within.surfaces.iter().any(Option::is_some);
+            marks.push(match (within.sent.is_some(), surfaces) {
+                (true, false) => "Only the ROI volumes are shown",
+                (true, true) => "Only surfaces and ROI volumes are shown",
+                _ => "Only surfaces are shown",
+            });
         }
         if self.detail == Detail::Coarser {
             marks.push("Half resolution");
@@ -1131,7 +1150,12 @@ impl Scene {
         }
         // Whether they belong together matters more than all of that.
         let own = marks.into_iter().map(str::to_owned);
-        self.marks_of_over().into_iter().chain(own).collect()
+        let slab = self.slab().map(|s| {
+            let thickness = s.thickness;
+            format!("Slab of {thickness:.1} mm: all before and behind it is hidden")
+        });
+        let all = self.marks_of_over().into_iter().chain(slab);
+        all.chain(own).collect()
     }
 
     // Saving
@@ -1143,6 +1167,7 @@ impl Scene {
             look: self.look.save(),
             curve: self.curve.clone(),
             crop: self.crop,
+            appearance: Some(self.appearance.save(self.bodies.alone)),
             detail: self.detail,
             endo: self.endo,
             over: self.save_over(),
@@ -1166,6 +1191,10 @@ impl Scene {
         }
         if saved.crop.is_usable() {
             self.crop = saved.crop;
+        }
+        if let Some(appearance) = saved.appearance.filter(Appearance::is_usable) {
+            self.appearance = appearance;
+            self.bodies.alone = appearance.is_alone();
         }
         self.mode = saved.mode;
         self.look.restore(&saved.look);
@@ -1216,6 +1245,8 @@ pub struct SavedScene {
     curve: Curve,
     crop: Crop,
     detail: Detail,
+    #[serde(default)]
+    appearance: Option<Appearance>,
     #[serde(default)]
     endo: Option<Endo>,
     /// Loaded again by the window.
