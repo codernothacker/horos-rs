@@ -528,6 +528,7 @@ impl Flow {
             FlowPart::Space3d => space3d::steps(),
             FlowPart::Bodies3d => space3d::bodies(),
             FlowPart::Beat3d => beat3d::steps(),
+            FlowPart::Appearance3d => space3d::appearance(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),

@@ -117,17 +117,36 @@ impl TransferFunction {
 }
 
 /// Light from the viewer on surfaces, which are where values change. Even material keeps its
-/// colour. The first three are 0..=1.
+/// colour. The first two are 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shading {
     /// Colour that is seen in any position.
     pub ambient: f32,
     /// More colour, the more a surface faces the viewer.
     pub diffuse: f32,
-    /// White gloss on surfaces that face the viewer.
+    /// White gloss on surfaces that face the viewer, up to 2: above 1 more of it is white.
     pub specular: f32,
     /// From 1; larger makes the gloss smaller.
     pub power: f32,
+}
+
+impl Shading {
+    /// All four numbers for the shader, when they are in their ranges.
+    pub(super) fn checked(&self) -> Result<[f32; 4], RenderError> {
+        let fraction = |v: f32| (0.0..=1.0).contains(&v);
+        if !fraction(self.ambient) || !fraction(self.diffuse) {
+            return Err(RenderError::InvalidRaycast("light must be from 0 to 1"));
+        }
+        if !(0.0..=2.0).contains(&self.specular) {
+            return Err(RenderError::InvalidRaycast("gloss must be from 0 to 2"));
+        }
+        if !(1.0..=1000.0).contains(&self.power) {
+            return Err(RenderError::InvalidRaycast(
+                "the power of the gloss must be from 1 to 1000",
+            ));
+        }
+        Ok([self.ambient, self.diffuse, self.specular, self.power])
+    }
 }
 
 impl Default for Shading {
@@ -326,6 +345,26 @@ mod tests {
                     assert!((read(c) - e).abs() < 1e-3, "{preset:?} {value} {c}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn light_has_ranges() {
+        let of = |[ambient, diffuse, specular, power]: [f32; 4]| {
+            let light = Shading {
+                ambient,
+                diffuse,
+                specular,
+                power,
+            };
+            light.checked()
+        };
+        let glossy = [0.15, 0.28, 1.42, 50.0];
+        assert_eq!(of(glossy).unwrap(), glossy);
+        for (i, wrong) in [(0, 1.1), (1, -0.1), (2, 2.1), (3, 0.5), (2, f32::NAN)] {
+            let mut light = glossy;
+            light[i] = wrong;
+            assert!(of(light).is_err(), "{light:?}");
         }
     }
 }

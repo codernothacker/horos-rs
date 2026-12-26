@@ -53,6 +53,7 @@ enum What {
     Surface,
     Measure,
     Bodies,
+    Appearance,
     Text,
     Fit,
     /// Of the endoscope.
@@ -146,6 +147,8 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         let measure = is(Panel::Measure);
         entries.push(item(W::Measure, "Measure", Usual, 13, measure));
         entries.push(item(W::Bodies, "ROI Volumes", Usual, 9, is(Panel::Bodies)));
+        let on = is(Panel::Appearance);
+        entries.push(item(W::Appearance, "Appearance", Usual, 8, on));
         entries.push(item(W::Fusion, "Fusion", Usual, 12, scene.over.is_some()));
         let stereo = scene.stereo.is_on();
         entries.push(item(W::Stereo, "Stereo", Usual, 3, stereo));
@@ -341,6 +344,13 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
                     true => scene.panel = None,
                     false => scene.show_bodies(None),
                 }
+            }
+        }
+        What::Appearance => {
+            let on = scene.panel == Some(Panel::Appearance);
+            let hint = "Appearance: slab, surfaces, shading values, background and cube (A)";
+            if toolbar::button(ui, "Appearance", Panel::Appearance, on, hint).clicked() {
+                super::appearance::show_panel(scene);
             }
         }
         What::Text => {
@@ -881,7 +891,7 @@ fn cropping(ui: &mut Ui, scene: &mut Scene) {
         let hint = "Crop box: drag its handles in the picture";
         let on = scene.crop.on;
         if toolbar::cell(ui, Panel::Crop, on, hint).clicked() {
-            scene.crop.on = !on;
+            scene.set_crop(!on);
         }
         if floating::is_in_dock(ui) {
             return;
@@ -918,7 +928,7 @@ fn crop_side(ui: &mut Ui, scene: &mut Scene, side: Side) {
         let hint = format!("Part of the volume hidden from the {name} side");
         if ui.add(slider).on_hover_text(hint).changed() {
             let part = percent / 100.0;
-            scene.crop.on = true;
+            scene.set_crop(true);
             scene.set_side(side, if side.high { 1.0 - part } else { part });
         }
     });

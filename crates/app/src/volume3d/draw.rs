@@ -384,6 +384,7 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     }
     let mut taken = input.taken.clone();
     taken.retain(|t| t.intersects(rect));
+    let (below, first) = (painter.add(egui::Shape::Noop), taken.len());
     if input.text {
         let zoom = match &scene.endo {
             Some(endo) => format!("Angle of view: {:.0}°", endo.pose.size),
@@ -402,6 +403,8 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     scale(&painter, scene, place, rect, &mut taken);
     banner(&painter, rect, &marks, &mut taken);
     scene.paint_legend(&painter, rect, input.patient.is_some(), &mut taken);
+    super::appearance::plates(&painter, scene, below, &taken[first..]);
+    super::appearance::cube(&painter, scene, rect, &mut taken);
     if has_picture || input.gfx.is_none() {
         let pointer = response.hover_pos();
         scene.paint_measures(
@@ -480,12 +483,15 @@ pub fn saved(
         None => {}
     }
     let mut taken = Vec::new();
+    let below = painter.add(egui::Shape::Noop);
     let marked = Vec::new();
     corners(painter, scene, rect, vec![title], right, marked, &mut taken);
     letters(painter, scene, rect, &mut taken);
     scale(painter, scene, place, rect, &mut taken);
     banner(painter, rect, marks, &mut taken);
     scene.paint_legend(painter, rect, patient.is_some(), &mut taken);
+    super::appearance::plates(painter, scene, below, &taken);
+    super::appearance::cube(painter, scene, rect, &mut taken);
     scene.paint_measures(painter, place, patient.is_some(), None, &mut taken);
 }
 

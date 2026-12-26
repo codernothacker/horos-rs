@@ -56,13 +56,13 @@ fn show(p: &mut Program, series: SeriesId, name: &str) -> u32 {
     app(p).features.volume3d.last
 }
 
-fn picture_texts(p: &mut Program, tab: u32) -> String {
+pub fn picture_texts(p: &mut Program, tab: u32) -> String {
     let [x, y, w, h] = scene(p, tab).place.map(|v| v as f32);
     let rect = Rect::from_min_size(eframe::egui::pos2(x, y), eframe::egui::vec2(w, h));
     texts(p, rect).join("\n")
 }
 
-fn press(p: &mut Program, tab: u32, point: Vec3) {
+pub fn press(p: &mut Program, tab: u32, point: Vec3) {
     // A picture that comes between down and up would refuse the click.
     until(p, "the picture", settled);
     p.run_steps(2);
@@ -82,7 +82,7 @@ fn press(p: &mut Program, tab: u32, point: Vec3) {
     p.run_steps(2);
 }
 
-fn pixel(p: &mut Program, tab: u32, point: Vec3) -> [u8; 3] {
+pub fn pixel(p: &mut Program, tab: u32, point: Vec3) -> [u8; 3] {
     let (pixels, [width, _]) = screen(p, tab);
     let [x, y] = pixel_of(scene(p, tab), point).map(|v| v.round() as usize);
     let i = 4 * (y * width as usize + x);

@@ -1,6 +1,7 @@
 //! The widgets of a 3D window: tools, the panel at the side, and what is shown while there is
 //! no picture.
 
+use super::appearance;
 use super::bar;
 use super::bodies;
 use super::curve::OwnPreset;
@@ -98,6 +99,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                             Panel::Fly => fly_ui::panel(ui, scene, f),
                             Panel::Measure => measure::panel(ui, scene, f),
                             Panel::Bodies => bodies::panel(ui, scene),
+                            Panel::Appearance => appearance::panel(ui, scene),
                             Panel::Phases => phases::panel(ui, scene, f),
                             _ => surface(ui, scene),
                         });
@@ -218,6 +220,9 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
             true => scene.panel = None,
             false => scene.show_bodies(None),
         }
+    }
+    if pressed(Key::A) % 2 == 1 {
+        appearance::show_panel(scene);
     }
     if scene.mode != Mode::Volume && pressed(Key::I) % 2 == 1 {
         scene.look.invert = !scene.look.invert;

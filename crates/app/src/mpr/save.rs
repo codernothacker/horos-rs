@@ -300,6 +300,23 @@ fn film(order: Order, movie: &Movie, library: &Library, shared: &Shared) -> Resu
     result
 }
 
+/// A whole image, which is one of those in a movie and says so in its corner.
+fn whole(size: [u32; 2], pixel_aspect: f64, place: usize, of: usize) -> Viewport {
+    let mut viewport = Viewport::new(of, [1.0; 2]);
+    viewport.set_image(ImageInfo {
+        size,
+        pixel_aspect,
+        window: None,
+        function: VoiFunction::default(),
+        lut_range: None,
+        range: None,
+        usual: None,
+        fractional: false,
+    });
+    viewport.renumber(of, |_| place);
+    viewport
+}
+
 fn draw(
     files: &[PathBuf],
     movie: &Movie,
@@ -307,24 +324,14 @@ fn draw(
     shared: &Shared,
 ) -> Result<(), Trouble> {
     let source = films::source();
-    let picture = |path: &PathBuf| -> Result<Picture, String> {
+    let picture = |(i, path): (usize, &PathBuf)| -> Result<Picture, String> {
         let of = FrameRef {
             path: path.clone(),
             frame: 0,
         };
         let header = source.header(&of).map_err(|e| e.to_string())?;
-        // The whole image.
-        let mut viewport = Viewport::new(1, [1.0; 2]);
-        viewport.set_image(ImageInfo {
-            size: [header.width, header.height],
-            pixel_aspect: header.pixel_aspect,
-            window: None,
-            function: VoiFunction::default(),
-            lut_range: None,
-            range: None,
-            usual: None,
-            fractional: false,
-        });
+        let size = [header.width, header.height];
+        let viewport = whole(size, header.pixel_aspect, i, files.len());
         Ok(Picture {
             source: of,
             header: Arc::new(header),
@@ -335,7 +342,7 @@ fn draw(
             withheld: 0,
         })
     };
-    let pictures: Result<Vec<_>, _> = files.iter().map(picture).collect();
+    let pictures: Result<Vec<_>, _> = files.iter().enumerate().map(picture).collect();
     let layout = Layout {
         identity: match movie.names {
             true => Identity::Show,
@@ -1160,6 +1167,14 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The numbers of the line "Im: 3/10".
+    #[test]
+    fn an_image_of_a_movie_knows_its_place() {
+        let third = whole([40, 30], 1.0, 2, 10);
+        assert_eq!((third.state().frame, third.frame_count()), (2, 10));
+        assert!(third.image().is_some_and(|i| i.size == [40, 30]));
+    }
 
     #[test]
     fn numbers_fit_into_their_place() {

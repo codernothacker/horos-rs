@@ -11,6 +11,67 @@ const GAP: f64 = 1e-3;
 /// Nobody edits more by hand.
 pub const MOST: usize = 24;
 
+/// The light on surfaces, with the names of Horos.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Light {
+    pub ambient: f32,
+    pub diffuse: f32,
+    pub specular: f32,
+    pub power: f32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self::PRESETS[0].1
+    }
+}
+
+impl Light {
+    /// The first is for the start. The others are those of Horos.
+    pub const PRESETS: [(&str, Self); 5] = {
+        const fn light(ambient: f32, diffuse: f32, specular: f32, power: f32) -> Light {
+            Light {
+                ambient,
+                diffuse,
+                specular,
+                power,
+            }
+        }
+        [
+            ("Standard", light(0.25, 0.75, 0.2, 16.0)),
+            ("Bright", light(0.15, 0.9, 0.3, 15.0)),
+            ("Glossy Bone", light(0.15, 0.24, 1.17, 6.98)),
+            ("Glossy Vascular", light(0.15, 0.28, 1.42, 50.0)),
+            ("Endoscopy", light(0.12, 0.64, 0.73, 50.0)),
+        ]
+    };
+
+    /// Of the four numbers.
+    pub const RANGES: [std::ops::RangeInclusive<f32>; 4] =
+        [0.0..=1.0, 0.0..=1.0, 0.0..=2.0, 1.0..=100.0];
+
+    fn numbers(&self) -> [f32; 4] {
+        [self.ambient, self.diffuse, self.specular, self.power]
+    }
+
+    fn is_usable(&self) -> bool {
+        let numbers = self.numbers();
+        Self::RANGES
+            .iter()
+            .zip(&numbers)
+            .all(|(r, n)| r.contains(n))
+    }
+
+    pub fn shading(&self) -> Shading {
+        Shading {
+            ambient: self.ambient,
+            diffuse: self.diffuse,
+            specular: self.specular,
+            power: self.power,
+        }
+    }
+}
+
 /// The opacity of 1 mm.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Knot {
@@ -33,6 +94,8 @@ pub struct Curve {
     opacity: Vec<Knot>,
     colors: Vec<Stop>,
     pub shading: bool,
+    #[serde(default)]
+    pub light: Light,
 }
 
 /// Something with a place on the range.
@@ -151,6 +214,7 @@ impl Curve {
                 })
                 .collect(),
             shading: look.shading.is_some(),
+            light: Light::default(),
         })
     }
 
@@ -171,6 +235,7 @@ impl Curve {
             opacity: knots.map(|(at, opacity)| Knot { at, opacity }).to_vec(),
             colors: stops.map(|(at, color)| Stop { at, color }).collect(),
             shading: true,
+            light: Light::default(),
         };
         if !dark_inside {
             for knot in &mut made.opacity {
@@ -191,6 +256,17 @@ impl Curve {
         let mut mixed = now.clone();
         mixed.center = number(around.map(|c| c.center));
         mixed.width = number(around.map(|c| c.width));
+        let lights = around.map(|c| c.light.numbers());
+        let [ambient, diffuse, specular, power] = std::array::from_fn(|i| {
+            let [low, high] = [Light::RANGES[i].start(), Light::RANGES[i].end()];
+            (number(lights.map(|l| l[i].into())) as f32).clamp(*low, *high)
+        });
+        mixed.light = Light {
+            ambient,
+            diffuse,
+            specular,
+            power,
+        };
         let same =
             |c: &&Self| c.opacity.len() == now.opacity.len() && c.colors.len() == now.colors.len();
         if !around.iter().all(same) {
@@ -338,7 +414,7 @@ impl Curve {
         });
         Ok(VolumeLook {
             transfer: TransferFunction::new(points.collect())?,
-            shading: self.shading.then(Shading::default),
+            shading: self.shading.then(|| self.light.shading()),
             background: [0.0; 3],
         })
     }
@@ -350,6 +426,7 @@ impl Curve {
             && self.center.is_finite()
             && self.width.is_finite()
             && self.width > 0.0
+            && self.light.is_usable()
             && self.look().is_ok()
     }
 }

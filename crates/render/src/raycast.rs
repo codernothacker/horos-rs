@@ -514,20 +514,13 @@ impl RaycastJob<'_> {
             RayMode::Volume(look) => {
                 (table, first, scale) = look.transfer.table();
                 background = look.background;
-                let mut fractions = background.to_vec();
-                if let Some(s) = look.shading {
-                    light = [s.ambient, s.diffuse, s.specular, s.power];
+                if let Some(shading) = look.shading {
+                    light = shading.checked()?;
                     shaded = 1;
-                    fractions.extend(&light[..3]);
-                    if !(1.0..=1000.0).contains(&s.power) {
-                        return Err(RenderError::InvalidRaycast(
-                            "the power of the gloss must be from 1 to 1000",
-                        ));
-                    }
                 }
-                if !fractions.iter().all(|v| (0.0..=1.0).contains(v)) {
+                if !background.iter().all(|v| (0.0..=1.0).contains(v)) {
                     return Err(RenderError::InvalidRaycast(
-                        "light and background must be from 0 to 1",
+                        "the background must be from 0 to 1",
                     ));
                 }
             }

@@ -339,7 +339,8 @@ pub fn file_menu(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 pub fn file_note(ui: &mut Ui, text: &str) {
     ui.separator();
     let text = RichText::new(text).size(theme::SMALL).color(theme::DIM);
-    ui.add(egui::Label::new(text).wrap().halign(egui::Align::Min));
+    // Menus stretch their lines, which is for buttons and not for sentences.
+    ui.vertical(|ui| ui.add(egui::Label::new(text).wrap()));
 }
 
 /// Starts it, or says why not.
