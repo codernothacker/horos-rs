@@ -1,7 +1,7 @@
 //! Writing films with Windows Media Foundation.
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -114,12 +114,18 @@ pub(crate) fn available() -> Result<()> {
     thread.join().unwrap_or(Err(VideoError::Panicked))
 }
 
+/// How often a film with one picture is written again.
+const AGAIN: usize = 4;
+
 /// The fields are dropped in this order.
 pub(crate) struct Writer {
     writer: IMFSinkWriter,
     stream: u32,
     shape: Shape,
     count: u32,
+    path: PathBuf,
+    /// The first picture, as long as there is no other one.
+    alone: Option<Vec<u8>>,
     functions: Functions,
     _platform: Platform,
     _com: Com,
@@ -201,6 +207,8 @@ impl Writer {
                 stream,
                 shape,
                 count: 0,
+                path: path.to_path_buf(),
+                alone: None,
                 functions,
                 _platform: platform,
                 _com: com,
@@ -232,12 +240,31 @@ impl Writer {
                 .and_then(|()| self.writer.WriteSample(self.stream, &sample))
                 .map_err(failed)?;
         }
+        self.alone = (self.count == 0).then(|| nv12.to_vec());
         self.count += 1;
         Ok(())
     }
 
     /// Waits until all is in the file.
-    pub fn finish(self) -> Result<()> {
+    ///
+    /// Now and then Windows says of a film with one picture that no picture has arrived. Then
+    /// it is written again.
+    pub fn finish(mut self) -> Result<()> {
+        for _ in 0..AGAIN {
+            // SAFETY: a call on a valid object.
+            match unsafe { self.writer.Finalize() } {
+                Err(e) if e.code() == MF_E_SINK_NO_SAMPLES_PROCESSED => {}
+                done => return done.map_err(failed),
+            }
+            let Some(picture) = self.alone.take() else {
+                return Err(failed(MF_E_SINK_NO_SAMPLES_PROCESSED.into()));
+            };
+            let (path, shape) = (std::mem::take(&mut self.path), self.shape);
+            // It has the file open.
+            drop(self);
+            self = Self::create(&path, shape)?;
+            self.picture(&picture)?;
+        }
         // SAFETY: a call on a valid object.
         unsafe { self.writer.Finalize() }.map_err(failed)
     }
@@ -299,8 +326,11 @@ mod tests {
                 height,
                 rate,
             };
-            if let Err(e) = there_and_back(shape, count) {
-                panic!("{shape:?}: {e}");
+            // Windows sometimes loses the only picture of a film.
+            for _ in 0..if count == 1 { 25 } else { 1 } {
+                if let Err(e) = there_and_back(shape, count) {
+                    panic!("{shape:?}: {e}");
+                }
             }
         }
     }

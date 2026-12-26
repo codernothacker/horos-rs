@@ -4682,6 +4682,7 @@ dependencies = [
 name = "viewer-fuzz-app"
 version = "0.0.0"
 dependencies = [
+ "arboard",
  "chrono",
  "dicom-core",
  "dicom-dictionary-std",
