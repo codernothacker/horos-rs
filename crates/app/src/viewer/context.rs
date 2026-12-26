@@ -53,18 +53,17 @@ impl StudyView {
         let on_roi = self.rois.pointed_entries(ui, &mut cx.settings.rois);
         if on_roi {
             ui.separator();
-        }
-        if self.rois.tool().is_some() {
+            search::sub(ui, "All ROIs", |ui| self.rois.context_entries(ui));
+            search::sub(ui, "Image", |ui| self.image_entries(ui, cx, on_roi));
+        } else if self.rois.tool().is_some() {
             self.rois.context_entries(ui);
-        }
-        if on_roi || self.rois.tool().is_some() {
-            search::sub(ui, "Image", |ui| self.image_entries(ui, cx));
+            search::sub(ui, "Image", |ui| self.image_entries(ui, cx, on_roi));
         } else {
-            self.image_entries(ui, cx);
+            self.image_entries(ui, cx, on_roi);
         }
     }
 
-    fn image_entries(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    fn image_entries(&mut self, ui: &mut Ui, cx: &mut ViewContext, on_roi: bool) {
         let failed = self.active().is_some_and(|c| c.failed);
         if failed && ui.button("Try again").clicked() {
             self.active_mut().into_iter().for_each(Content::retry);
@@ -95,7 +94,8 @@ impl StudyView {
         search::sub(ui, "Series", |ui| self.series_of_study(ui, cx));
         search::sub(ui, "Tiling", |ui| self.tiling_menus(ui, active, cx));
         ui.separator();
-        if self.rois.tool().is_none() {
+        // Otherwise they are beside this menu.
+        if self.rois.tool().is_none() && !on_roi {
             search::sub(ui, "ROIs", |ui| self.rois.context_entries(ui));
         }
         ui.add_enabled_ui(active, |ui| {

@@ -120,6 +120,20 @@ fn the_right_button_on_an_roi_is_about_that_one() {
     p.key_press(Key::Escape);
     p.run_steps(3);
 
+    // Also with a tool it is a short one.
+    rois(&mut p).set_tool(Some(Tool::Rect));
+    p.run_steps(3);
+    let there = at(&mut p, 40.0, 40.0);
+    right_click(&mut p, there);
+    let shown = (is_shown(&p, "Delete"), is_shown(&p, "Copy ROIs"));
+    assert_eq!(shown, (true, false), "{line} {there}");
+    choose(&mut p, "All ROIs");
+    assert!(is_shown(&p, "Copy ROIs"));
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    rois(&mut p).set_tool(None);
+    p.run_steps(3);
+
     right_click(&mut p, line);
     choose(&mut p, "ROI Info\u{2026}");
     assert_eq!(rois(&mut p).tool(), Some(Tool::Select));
