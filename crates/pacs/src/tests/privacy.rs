@@ -105,6 +105,30 @@ fn nothing_personal_is_written_down() {
     shown += &format!("{:?}", side.service.send_jobs().unwrap());
     shown += &format!("{:?}", side.service.send_job_files(job).unwrap());
 
+    // Searched and retrieved by a node, by somebody else, and to a place that is none.
+    side.service
+        .add_node(&NodeConfig::new("asker", "127.0.0.1", sink.port, "ASKER"))
+        .unwrap();
+    let port = side.answer("OURS");
+    let query = viewer_net::Query::studies().matching(tags::PATIENT_NAME, NAME);
+    let target = viewer_net::RetrieveTarget::Study {
+        study_uid: UID.into(),
+    };
+    let token = CancellationToken::new();
+    runtime().block_on(async {
+        let found = client(port, "ASKER").find(&query, &token).await.unwrap();
+        assert_eq!(found.matches.len(), 1);
+        for to in ["ASKER", AE] {
+            let moved = client(port, "ASKER")
+                .move_to(&target, to, |_| {}, &token)
+                .await;
+            assert_eq!(moved.unwrap().status == Status::SUCCESS, to == "ASKER");
+        }
+        assert!(client(port, AE).find(&query, &token).await.is_err());
+    });
+    let delivered = || side.activity(ActivityKind::Deliver).len() == 2;
+    wait_for("the log", delivered);
+
     // Errors.
     let bad = RetrieveRequest {
         study_instance_uid: NAME.into(),
@@ -129,6 +153,8 @@ fn nothing_personal_is_written_down() {
         ActivityKind::Retrieve,
         ActivityKind::Route,
         ActivityKind::Send,
+        ActivityKind::Answer,
+        ActivityKind::Deliver,
     ] {
         assert!(log.iter().any(|a| a.kind == kind), "{kind:?}");
     }
@@ -161,7 +187,10 @@ fn nothing_personal_is_written_down() {
         for i in 0..columns {
             let value = format!("{:?}", row.get_ref(i).unwrap());
             if let Ok(text) = row.get_ref(i).unwrap().as_str() {
-                assert!(["archive", "gone", "sink"].contains(&text), "{value}");
+                assert!(
+                    ["archive", "gone", "sink", "asker"].contains(&text),
+                    "{value}"
+                );
             }
         }
     }

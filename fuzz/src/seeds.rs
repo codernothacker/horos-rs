@@ -447,6 +447,26 @@ fn network(out: &mut Out) {
             (3, 2, &small[9..]),
         ]),
     );
+    // Searches and retrieves of a node, at several levels.
+    let level = |name: &str| DataSet::default().text(0x0008_0052, "CS", name);
+    let study = level("STUDY")
+        .text(0x0008_0020, "DA", "20240101-20241231")
+        .text(0x0010_0010, "PN", "MADE*")
+        .text(0x0010_0020, "LO", "ID1");
+    let image = level("IMAGE")
+        .text(0x0008_0018, "UI", "1.2.3\\1.2.4")
+        .text(0x0010_0020, "LO", "ID1")
+        .text(0x0020_000D, "UI", "1.2")
+        .text(0x0020_000E, "UI", "1.3");
+    for (n, set) in [study, image].into_iter().enumerate() {
+        let file = set.file(IMPLICIT);
+        // Behind the header, which only has the transfer syntax.
+        let set = &file[132 + 8 + IMPLICIT.len().next_multiple_of(2)..];
+        for kind in [0, 2, 3, 5, 18, 0x80, 0x81] {
+            out.choice("net_answers", kind + 8 * n as u8, set);
+        }
+    }
+
     // A whole association request, by hand.
     let item =
         |kind: u8, body: &[u8]| [&[kind, 0], &(body.len() as u16).to_be_bytes()[..], body].concat();

@@ -120,7 +120,11 @@ pub fn use_film(data: &[u8], container: Container) {
     }
     // The tables have about 40 bytes for each picture, and none is shorter than 4.
     let len = film.len();
-    assert!(len <= 4096 + 64 * data.len() as u64, "{len} of {}", data.len());
+    assert!(
+        len <= 4096 + 64 * data.len() as u64,
+        "{len} of {}",
+        data.len()
+    );
     // Nothing can fail here any more, as it was all read before.
     let mut whole = Vec::new();
     let mut piece = [0; 5000];

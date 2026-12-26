@@ -1,7 +1,7 @@
 //! Everything that a peer can send to our Store SCP: PDUs, commands and data
 //! sets. The modules of `viewer-net` are private, so they are included here.
 //! They run on a connection in memory, which is ten times as fast as a socket
-//! and leaves no ports behind. Only the loop of `scp::Service` is repeated.
+//! and leaves no ports behind.
 #![no_main]
 #![allow(dead_code, unused_imports)]
 
@@ -21,6 +21,8 @@ mod receive;
 mod scp;
 #[path = "../../crates/net/src/scu.rs"]
 mod scu;
+#[path = "../../crates/net/src/serve.rs"]
+mod serve;
 #[path = "../../crates/net/src/status.rs"]
 mod status;
 #[path = "../../crates/net/src/store.rs"]
@@ -35,6 +37,7 @@ pub use query::*;
 pub use receive::*;
 pub use scp::*;
 pub use scu::*;
+pub use serve::*;
 pub use status::*;
 pub use store::*;
 pub use tls::*;
@@ -44,7 +47,6 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assoc::{Association, Ctl, Limits};
 use command::{Command, elem, field};
 use dicom_ul::Pdu;
 use dicom_ul::pdu::{AssociationRQ, PresentationContextProposed, UserVariableItem, write_pdu};
@@ -146,46 +148,6 @@ fn bytes(kind: u8, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// As `scp::Service::serve` and `messages`.
-async fn serve(
-    io: tokio::io::DuplexStream,
-    config: &ScpConfig,
-    receiver: &Receiver<Handler>,
-) -> Result<()> {
-    let limits = Limits {
-        max_pdu: config.max_pdu,
-        association: config.association_timeout,
-        read: config.idle_timeout,
-        write: config.write_timeout,
-    };
-    let token = CancellationToken::new();
-    let peer = ([127, 0, 0, 1], 1).into();
-    let mut assoc = Association::accept(Box::new(io), peer, config, false, limits, &token)
-        .await
-        .map_err(|e| e.0)?;
-    let result = async {
-        loop {
-            let mut ctl = Ctl::abort_on(&token);
-            let Some((context, request)) = assoc.recv_command(&mut ctl).await? else {
-                return Ok(());
-            };
-            if request.command_field()? == field::C_STORE_RQ {
-                receiver
-                    .receive(&mut assoc, context, &request, &mut ctl)
-                    .await?;
-            } else {
-                receive::answer_other(&mut assoc, context, &request, &mut ctl).await?;
-            }
-        }
-    }
-    .await;
-    match &result {
-        Ok(()) => assoc.confirm_release().await?,
-        Err(_) => assoc.abort().await,
-    }
-    result
-}
-
 libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
     let Some((&kind, data)) = data.split_first() else { return };
     if kind & 0x80 != 0 {
@@ -215,8 +177,10 @@ libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
         config.storage.durable = false;
         config.storage.max_dataset_bytes = 1 << 20;
         config.storage.prepare().await.unwrap();
-        let receiver = Receiver::new(config.storage.clone(), Arc::new(Handler));
+        let tokens = (CancellationToken::new(), CancellationToken::new());
+        let service = scp::Service::new(config, Handler, None, tokens);
         let (ours, mut peer) = tokio::io::duplex(1 << 16);
+        let address = ([127, 0, 0, 1], 1).into();
         let peer = async {
             let (mut read, mut write) = tokio::io::split(&mut peer);
             let send = async {
@@ -227,7 +191,7 @@ libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
             let mut answer = Vec::new();
             tokio::join!(send, read.read_to_end(&mut answer)).1.unwrap();
         };
-        let both = async { tokio::join!(serve(ours, &config, &receiver), peer).0 };
+        let both = async { tokio::join!(service.talk(Box::new(ours), address, 1, false), peer).0 };
         tokio::time::timeout(Duration::from_secs(3600), both).await
     });
     if let Err(e) = ended.expect("an association ends when the peer has gone") {

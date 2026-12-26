@@ -329,6 +329,7 @@ pub enum Reach {
 pub struct ListenerForm {
     pub ae_title: String,
     pub enabled: bool,
+    pub answers: bool,
     pub reach: Reach,
     pub address: String,
     pub port: String,
@@ -352,6 +353,7 @@ impl ListenerForm {
         Self {
             ae_title: ae_title.into(),
             enabled: l.enabled,
+            answers: l.answers,
             reach,
             address: match reach {
                 Reach::One => l.address.to_string(),
@@ -390,6 +392,7 @@ impl ListenerForm {
         };
         Ok(ListenerSettings {
             enabled: self.enabled,
+            answers: self.answers,
             address,
             port: port(&self.port)?,
             allowed_callers: (!callers.is_empty()).then_some(callers),
@@ -409,7 +412,7 @@ fn is_here(address: IpAddr) -> bool {
 /// Whether the user has to be asked first: others can reach the listener then, and this is
 /// not what the user has agreed to before.
 pub fn must_ask(before: &ListenerSettings, after: &ListenerSettings) -> bool {
-    after.enabled && !is_here(after.address) && before != after
+    after.runs() && !is_here(after.address) && before != after
 }
 
 fn place(l: &ListenerSettings) -> String {
@@ -421,12 +424,38 @@ fn place(l: &ListenerSettings) -> String {
 
 /// What the listener does with these settings, in full sentences.
 pub fn listener_text(l: &ListenerSettings) -> String {
-    if !l.enabled {
-        return "Off. Nobody can send images to this viewer.".into();
+    if !l.runs() {
+        return "Off. Nobody can send images to this viewer or search it.".into();
     }
     let mut text = format!("The viewer listens {}. ", place(l));
     if is_here(l.address) {
-        text += "Only programs on this computer can send images to it.";
+        text += match (l.enabled, l.answers) {
+            (true, false) => "Only programs on this computer can send images to it.",
+            (false, _) => "Only nodes on this computer can search it and fetch images.",
+            (true, true) => {
+                "Only programs on this computer can send images to it, and only nodes on this \
+                 computer can search it and fetch images."
+            }
+        };
+        return text;
+    }
+    if l.answers {
+        text += "The nodes in the list can search the whole library and fetch images, each from \
+                 its own address. ";
+        text += match &l.tls {
+            Some(t) if t.client_roots.is_some() => "",
+            Some(_) => "Somebody in the network could pretend to be one of them. ",
+            None => {
+                "Somebody in the network could pretend to be one of them, and read names and \
+                 images on their way. "
+            }
+        };
+    }
+    if !l.enabled {
+        text += match &l.tls {
+            Some(_) => "Connections are encrypted. Nobody can send images to it.",
+            None => "Connections are not encrypted. Nobody can send images to it.",
+        };
         return text;
     }
     text += "Others on the network can send images to it, and these are stored in the library. ";
@@ -553,7 +582,16 @@ mod tests {
             let open = form.read().unwrap();
             assert!(must_ask(&off, &open) && must_ask(&here, &open));
             assert!(!must_ask(&open, &open));
+            // Who is let in to search has to be agreed to as well, for itself.
+            let mut asked = open.clone();
+            asked.answers = true;
+            assert!(must_ask(&open, &asked) && listener_text(&asked).contains("whole library"));
+            asked.enabled = false;
+            assert!(must_ask(&off, &asked) && must_ask(&open, &asked));
+            let text = listener_text(&asked);
+            assert!(text.contains("whole library") && text.contains("Nobody can send"));
             let text = listener_text(&open);
+            assert!(!text.contains("whole library"));
             assert!(text.contains("Others on the network can send images"));
             assert!(text.contains("port 11112") && text.contains("not encrypted"));
             // Another port, or less protection, is another question.
@@ -574,6 +612,7 @@ mod tests {
     fn the_listener_comes_back_as_it_was_typed() {
         let l = ListenerSettings {
             enabled: true,
+            answers: true,
             address: "192.0.2.10".parse().unwrap(),
             port: 2000,
             allowed_callers: Some(vec!["CT ROOM 1".into(), "MR".into()]),

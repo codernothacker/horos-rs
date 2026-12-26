@@ -1,6 +1,7 @@
 //! The PACS side of the viewer without any user interface: nodes, a listener
 //! that stores into the library, query and retrieve, a persistent send queue,
-//! routing rules and an activity log.
+//! routing rules, answers to the searches and retrieves of nodes, and an
+//! activity log.
 //!
 //! [`PacsService`] owns its threads. Its methods return at once or after short
 //! database work; what takes longer reports through channels. No method needs
@@ -38,10 +39,12 @@
 //! errors, in `Debug` output or in tracing output. `pacs.sqlite` does hold the
 //! UIDs of received and routed objects, like the library database next to it.
 
+mod answer;
 mod auto;
 mod db;
 mod error;
 mod listener;
+mod matching;
 mod model;
 mod net;
 mod patient;

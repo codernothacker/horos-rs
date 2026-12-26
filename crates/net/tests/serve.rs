@@ -442,10 +442,9 @@ fn questions_that_make_no_sense_are_refused() {
             "{root:?} {retrieve} {keys:?}"
         );
     }
-    let many = InMemDicomObject::from_element_iter(
+    let mut many = InMemDicomObject::from_element_iter(
         (0..300).map(|n| DataElement::new(dicom_core::Tag(0x0009, 0x1000 + n), VR::LO, "x")),
     );
-    let mut many = many;
     many.put(DataElement::new(
         tags::QUERY_RETRIEVE_LEVEL,
         VR::CS,

@@ -7,8 +7,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
-use viewer_net::{ScpConfig, ScpServer, StorageConfig};
+use viewer_net::{Archive, ScpConfig, ScpServer, StorageConfig};
 
+use crate::answer::Answers;
 use crate::error::Reason;
 use crate::model::{Event, ListenerState, Settings};
 use crate::net;
@@ -29,7 +30,7 @@ pub(crate) async fn run(shared: Arc<Shared>, mut settings: watch::Receiver<Setti
         if changed && let Some(server) = server.take() {
             server.shutdown().await;
         }
-        if wanted.listener.enabled && server.is_none() {
+        if wanted.listener.runs() && server.is_none() {
             shared.set_listener(ListenerState::Starting);
             shared.set_listener(match start(&shared, &wanted).await {
                 Ok(started) => {
@@ -40,10 +41,10 @@ pub(crate) async fn run(shared: Arc<Shared>, mut settings: watch::Receiver<Setti
                 }
                 Err(reason) => ListenerState::Failed(reason),
             });
-        } else if !wanted.listener.enabled {
+        } else if !wanted.listener.runs() {
             shared.set_listener(ListenerState::Off);
         }
-        let failed = wanted.listener.enabled && server.is_none();
+        let failed = wanted.listener.runs() && server.is_none();
         current = Some(wanted);
         tokio::select! {
             () = shared.stop.cancelled() => break,
@@ -63,6 +64,7 @@ async fn start(shared: &Arc<Shared>, settings: &Settings) -> Result<ScpServer, R
     let mut config = ScpConfig::new(&settings.ae_title, storage);
     config.bind = SocketAddr::new(listener.address, listener.port);
     config.allowed_calling_aes = listener.allowed_callers.clone();
+    config.receives = listener.enabled;
     config.shutdown_grace = Duration::from_secs(3);
     if let Some(tls) = listener.tls.clone() {
         let tls = spawn_blocking(move || net::server_tls(&tls)).await;
@@ -72,7 +74,14 @@ async fn start(shared: &Arc<Shared>, settings: &Settings) -> Result<ScpServer, R
         shared: shared.clone(),
         source: Source::Listener,
     };
-    ScpServer::bind(config, intake).await.map_err(|e| match e {
+    let answers = listener.answers.then(|| -> Arc<dyn Archive> {
+        Arc::new(Answers {
+            shared: shared.clone(),
+            receives: listener.enabled,
+        })
+    });
+    let server = ScpServer::bind_with(config, intake, answers).await;
+    server.map_err(|e| match e {
         viewer_net::Error::Network(_) => Reason::CannotListen,
         e => Reason::of(&e),
     })

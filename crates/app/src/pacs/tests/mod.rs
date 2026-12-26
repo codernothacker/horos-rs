@@ -642,7 +642,7 @@ fn the_listener_is_off_and_opens_to_others_only_after_a_question() {
     assert_eq!(desk(app(&mut p)).common.listener, ListenerState::Off);
     assert!(!desk(app(&mut p)).common.settings.listener.enabled);
     tab(&mut p, SETTINGS);
-    p.get_by_label("Off. Nobody can send images to this viewer.");
+    p.get_by_label("Off. Nobody can send images to this viewer or search it.");
 
     // A port that another program uses.
     let used = TcpListener::bind("127.0.0.1:0").unwrap();

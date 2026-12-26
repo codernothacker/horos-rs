@@ -596,7 +596,18 @@ impl Nodes {
             &mut f.enabled,
             "Receive images from other systems (listener)",
         );
-        ui.add_enabled_ui(f.enabled, |ui| {
+        ui.checkbox(
+            &mut f.answers,
+            "Let the nodes in the list search here and fetch images",
+        );
+        if f.answers {
+            hint(
+                ui,
+                "A node is known by its AE title and its address. When it asks to send images \
+                 to another place, they only go to nodes with “Send to it”.",
+            );
+        }
+        ui.add_enabled_ui(f.enabled || f.answers, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
                 named(ui, "Can be reached from", |ui| {
@@ -623,8 +634,10 @@ impl Nodes {
                     field(ui, name, &mut f.address, 150.0, "192.0.2.10");
                 }
                 field(ui, "Port of the listener", &mut f.port, 60.0, "11112");
-                let name = "Accept only these AE titles";
-                field(ui, name, &mut f.callers, 200.0, "all; or CT1, MR1");
+                if f.enabled || !f.answers {
+                    let name = "Accept only these AE titles";
+                    field(ui, name, &mut f.callers, 200.0, "all; or CT1, MR1");
+                }
             });
             ui.checkbox(&mut f.encrypted, "Accept only encrypted connections (TLS)");
             if f.encrypted {
@@ -660,7 +673,7 @@ impl Nodes {
             Ok(l) => {
                 let what = if changed { "After saving: " } else { "" };
                 let text = format!("{what}{}", listener_text(&l));
-                if l.enabled && !l.address.is_loopback() {
+                if l.runs() && !l.address.is_loopback() {
                     warn(ui, &text);
                 } else {
                     ui.label(text);

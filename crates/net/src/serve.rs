@@ -32,6 +32,8 @@ use tokio_util::sync::CancellationToken;
 /// Largest identifier of a request.
 const MAX_IDENTIFIER: usize = 1 << 20;
 const MAX_KEYS: usize = 256;
+/// Longest value of a key other than a list of UIDs. Texts to search for are much shorter.
+const MAX_TEXT: usize = 4096;
 /// The counters have 16 bits.
 const MAX_FILES: usize = u16::MAX as usize;
 /// In Explicit VR a list of UIDs has a length of 16 bits.
@@ -58,7 +60,7 @@ pub struct ServeLimits {
 impl Default for ServeLimits {
     fn default() -> Self {
         Self {
-            results: 5_000,
+            results: 10_000,
             find_time: Duration::from_secs(120),
             retrieve_time: Duration::from_secs(6 * 60 * 60),
             finds: 8,
@@ -180,11 +182,11 @@ impl Question {
             }
             // Sequences have no text, and nobody here answers them.
             let value = element.to_str().map(|v| clean(&v)).unwrap_or_default();
-            keys.push(Key {
-                tag,
-                vr: element.vr(),
-                value,
-            });
+            let vr = element.vr();
+            if vr != VR::UI && value.len() > MAX_TEXT {
+                return Err(Status::CANNOT_UNDERSTAND);
+            }
+            keys.push(Key { tag, vr, value });
         }
         let out = Self {
             root,

@@ -102,6 +102,8 @@ fn kind_text(kind: ActivityKind) -> &'static str {
         ActivityKind::Send => "Send",
         ActivityKind::Route => "Sent on by a rule",
         ActivityKind::Test => "Connection test",
+        ActivityKind::Answer => "Searched here",
+        ActivityKind::Deliver => "Fetched from here",
     }
 }
 
@@ -118,7 +120,7 @@ fn result_text(result: ActivityResult) -> (&'static str, Color32) {
 pub fn details(a: &Activity) -> String {
     let c = &a.counts;
     let ok = match a.kind {
-        ActivityKind::Query => count(c.ok as usize, "result", "results"),
+        ActivityKind::Query | ActivityKind::Answer => count(c.ok as usize, "result", "results"),
         ActivityKind::Test => String::new(),
         _ => count(c.ok as usize, "object", "objects"),
     };
@@ -131,7 +133,12 @@ pub fn details(a: &Activity) -> String {
             parts.push(format!("{n} {what}"));
         }
     }
-    if c.failed > 0 && !matches!(a.kind, ActivityKind::Query | ActivityKind::Test) {
+    let whole = [
+        ActivityKind::Query,
+        ActivityKind::Answer,
+        ActivityKind::Test,
+    ];
+    if c.failed > 0 && !whole.contains(&a.kind) {
         parts.push(format!("{} failed", c.failed));
     }
     parts.extend(a.reason.map(|r| r.to_string()));

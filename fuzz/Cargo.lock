@@ -4643,6 +4643,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "turbojpeg-sys",
+ "unicode-normalization",
  "uuid",
  "viewer-deid",
  "viewer-dicom-core",

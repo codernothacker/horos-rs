@@ -264,11 +264,15 @@ pub struct ListenerTls {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ListenerSettings {
+    /// Take objects that others send.
     pub enabled: bool,
+    /// Let the nodes search and retrieve: those that call from the address of a node with its
+    /// AE title, and nobody else. Independent of `enabled`.
+    pub answers: bool,
     /// Other computers cannot reach the default, 127.0.0.1.
     pub address: IpAddr,
     pub port: u16,
-    /// Accept only these calling AE titles. `None` accepts all. This keeps out
+    /// Take objects only from these calling AE titles. `None` accepts all. This keeps out
     /// mistakes, not attackers, since any program can claim any title.
     pub allowed_callers: Option<Vec<String>>,
     pub tls: Option<ListenerTls>,
@@ -278,6 +282,7 @@ impl Default for ListenerSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            answers: false,
             address: Ipv4Addr::LOCALHOST.into(),
             port: 11112,
             allowed_callers: None,
@@ -287,10 +292,18 @@ impl Default for ListenerSettings {
 }
 
 impl ListenerSettings {
+    /// Something of it is switched on.
+    pub fn runs(&self) -> bool {
+        self.enabled || self.answers
+    }
+
     /// Other computers can reach the listener, and nothing limits who may
     /// store objects.
     pub fn is_exposed(&self) -> bool {
-        !self.address.is_loopback() && self.allowed_callers.is_none() && self.tls.is_none()
+        self.enabled
+            && !self.address.is_loopback()
+            && self.allowed_callers.is_none()
+            && self.tls.is_none()
     }
 }
 
@@ -537,10 +550,14 @@ pub enum ActivityKind {
     /// Objects queued by a routing rule.
     Route,
     Test,
+    /// A node searched here.
+    Answer,
+    /// A node had objects sent, to itself or to another one.
+    Deliver,
 }
 
 impl ActivityKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::Receive,
         Self::Conflict,
         Self::Query,
@@ -548,6 +565,8 @@ impl ActivityKind {
         Self::Send,
         Self::Route,
         Self::Test,
+        Self::Answer,
+        Self::Deliver,
     ];
 
     pub(crate) fn code(self) -> i64 {

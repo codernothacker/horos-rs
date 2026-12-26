@@ -8,9 +8,11 @@ if ((Get-FileHash dcmtk.zip -Algorithm SHA256).Hash -ne $sum) { throw "this is n
 Expand-Archive dcmtk.zip dcmtk
 $dcmtk = "$PWD\dcmtk\$version"
 $env:DCMDICTPATH = "$dcmtk\share\dcmtk-3.6.9\dicom.dic"
-# dcmqrscp listens on all addresses. This rule does not concern connections from here.
-New-NetFirewallRule -DisplayName "archive of the tests" -Direction Inbound -Action Block `
-  -Program "$dcmtk\bin\dcmqrscp.exe" | Out-Null
+# These listen on all addresses. The rules do not concern connections from here.
+foreach ($name in "dcmqrscp", "movescu") {
+  New-NetFirewallRule -DisplayName "$name of the tests" -Direction Inbound -Action Block `
+    -Program "$dcmtk\bin\$name.exe" | Out-Null
+}
 
 New-Item -ItemType Directory -Force area, out | Out-Null
 @"
@@ -43,3 +45,5 @@ $env:VIEWER_FLOW_ARCHIVE_PORT = "21112"
 $env:VIEWER_FLOW_LISTENER_PORT = "21113"
 $env:VIEWER_FLOW_ARCHIVE_AREA = "$PWD\area"
 $env:VIEWER_FLOW_ARCHIVE_DATA = "$PWD\data-archive"
+# For flow/serve.rs.
+$env:VIEWER_FLOW_DCMTK = "$dcmtk\bin"

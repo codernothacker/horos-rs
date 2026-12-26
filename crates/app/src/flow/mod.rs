@@ -32,6 +32,7 @@ mod report;
 mod restart;
 mod roi;
 mod script;
+mod serve;
 mod share;
 mod tools;
 mod video;
@@ -496,6 +497,7 @@ impl Flow {
             FlowPart::Pacs => pacs::steps(),
             FlowPart::Network => network::steps(),
             FlowPart::Share => share::steps(),
+            FlowPart::Serve => serve::steps(),
             FlowPart::Mpr => mpr::steps(),
             FlowPart::Volume3d => volume3d::steps(),
             FlowPart::Fly => fly::steps(),

@@ -742,7 +742,11 @@ impl Db {
         let reason = reason.map(Reason::code);
         let joined = matches!(
             kind,
-            ActivityKind::Receive | ActivityKind::Conflict | ActivityKind::Send
+            ActivityKind::Receive
+                | ActivityKind::Conflict
+                | ActivityKind::Send
+                | ActivityKind::Answer
+                | ActivityKind::Deliver
         );
         self.write(|tx| {
             let c = counts;
@@ -994,7 +998,7 @@ mod tests {
 
     #[test]
     fn reasons_and_kinds_survive_the_database() {
-        for code in 0..=38 {
+        for code in 0..=45 {
             assert_eq!(Reason::from_code(code).code(), code);
         }
         for r in [Reason::Answer(0xA700), Reason::Answer(0)] {
@@ -1002,6 +1006,7 @@ mod tests {
         }
         assert_eq!(Reason::from_code(-5), Reason::Internal);
         assert_eq!(ActivityKind::from_code(6), Some(ActivityKind::Test));
-        assert_eq!(ActivityKind::from_code(7), None);
+        assert_eq!(ActivityKind::from_code(8), Some(ActivityKind::Deliver));
+        assert_eq!(ActivityKind::from_code(9), None);
     }
 }

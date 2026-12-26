@@ -50,7 +50,10 @@ fn a_port_in_use_is_reported() {
 /// Only the rule is tested: a test must not open a port to the network.
 #[test]
 fn open_listeners_are_exposed_without_names_or_tls() {
-    let mut listener = ListenerSettings::default();
+    let mut listener = ListenerSettings {
+        enabled: true,
+        ..ListenerSettings::default()
+    };
     assert!(!listener.is_exposed());
     listener.address = "0.0.0.0".parse().unwrap();
     assert!(listener.is_exposed());

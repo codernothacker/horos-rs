@@ -27,7 +27,7 @@ Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
-                     measure, pacs, network, share, mpr, combine, tools, volume3d, fly, cpr,
+                     measure, pacs, network, share, serve, mpr, combine, tools, volume3d, fly, cpr,
                      print, media, report, migrate, metadata, movie, video, home, data,
                      plugins, output or arrange. Each has its own data, see
                      examples/make_test_data.
@@ -104,6 +104,7 @@ pub enum FlowPart {
     Network,
     /// Libraries of other viewers, links and other programs.
     Share,
+    Serve,
     /// What changes how studies and files are kept, and other ways into the library.
     Data,
     Plugins,
@@ -253,6 +254,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "pacs" => FlowPart::Pacs,
                         "network" => FlowPart::Network,
                         "share" => FlowPart::Share,
+                        "serve" => FlowPart::Serve,
                         "mpr" => FlowPart::Mpr,
                         "volume3d" => FlowPart::Volume3d,
                         "fly" => FlowPart::Fly,

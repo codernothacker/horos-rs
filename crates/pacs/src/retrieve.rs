@@ -242,9 +242,12 @@ pub(crate) fn start(
     if !node.config.for_query {
         return Err(Error::Invalid("this node is not used for queries"));
     }
-    let running = matches!(*lock(&shared.listener), ListenerState::Running { .. });
-    if node.config.retrieve == RetrieveMethod::Move && !running {
-        return Err(Error::ListenerOff);
+    if node.config.retrieve == RetrieveMethod::Move {
+        // It may also run for answering alone, and takes nothing then.
+        let running = matches!(*lock(&shared.listener), ListenerState::Running { .. });
+        if !running || !shared.db.settings()?.listener.enabled {
+            return Err(Error::ListenerOff);
+        }
     }
     let target = match series_uid.clone() {
         None => RetrieveTarget::Study {
