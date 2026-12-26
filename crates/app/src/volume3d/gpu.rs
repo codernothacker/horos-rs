@@ -14,6 +14,7 @@ use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
 use eframe::egui_wgpu::{self, CallbackResources, ScreenDescriptor};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -443,6 +444,9 @@ pub enum Detail {
     Full,
     /// Every second voxel in each direction, after smoothing: an eighth of the memory.
     Coarser,
+    /// All voxels, with less grain.
+    #[serde(skip)]
+    Smooth,
 }
 
 pub struct Sent {
@@ -590,7 +594,7 @@ fn upload(
 ) -> Result<GpuVolume, RenderError> {
     let less;
     let volume = match detail {
-        Detail::Full => volume,
+        Detail::Full | Detail::Smooth => volume,
         Detail::Coarser => {
             less = coarser(volume);
             &less
@@ -603,7 +607,15 @@ fn upload(
     let shape = VolumeShape::from(volume);
     // A few slices at a time, so that a closed window ends it soon.
     let slice = volume.dims[0] as usize * volume.dims[1] as usize;
+    let width = volume.dims[0] as usize;
     let pieces = volume.voxels.chunks(slice.max(1) * 16);
+    let pieces = pieces.map(|slices| match detail {
+        Detail::Smooth => {
+            let slices = slices.chunks(slice.max(1));
+            Cow::Owned(slices.flat_map(|s| smooth(s, width)).collect())
+        }
+        Detail::Full | Detail::Coarser => Cow::Borrowed(slices),
+    });
     GpuVolume::from_slices(&gfx.device, &gfx.queue, &shape, options, pieces, |p| {
         let percent = u64::from(p.slices) * 100 / u64::from(p.total.max(1));
         state.percent.store(percent as u32, Ordering::Relaxed);
@@ -613,6 +625,35 @@ fn upload(
             ControlFlow::Continue(())
         }
     })
+}
+
+/// A slice with less grain: the filter "Basic Smooth 5x5" of the presets in Horos, whose
+/// weights are 1 in 5 x 5 pixels, 4 in 3 x 3 of them and 12 in the middle. Beyond the edge
+/// the values go on.
+pub fn smooth(slice: &[f32], width: usize) -> Vec<f32> {
+    let height = slice.len() / width.max(1);
+    // The sum of so many neighbours to both sides, along one axis.
+    let sums = |from: &[f32], reach: isize, down: bool| -> Vec<f32> {
+        let (count, step) = if down { (height, width) } else { (width, 1) };
+        let mut sums = Vec::with_capacity(from.len());
+        for y in 0..height {
+            for x in 0..width {
+                let at = if down { y } else { x };
+                let begin = x + y * width - at * step;
+                let near = (-reach..=reach).map(|by| {
+                    let i = at.saturating_add_signed(by).min(count - 1);
+                    from[begin + i * step]
+                });
+                sums.push(near.sum());
+            }
+        }
+        sums
+    };
+    let square = |reach| sums(&sums(slice, reach, false), reach, true);
+    let (small, large) = (square(1), square(2));
+    let all = small.iter().zip(&large).zip(slice);
+    all.map(|((small, large), v)| (large + 3.0 * small + 8.0 * v) / 60.0)
+        .collect()
 }
 
 /// Of some millions of values at most, which is enough for a picture of it.
@@ -1713,5 +1754,31 @@ mod tests {
             frames += 1;
             assert!(frames <= 10, "{}", speed.now);
         }
+    }
+
+    #[test]
+    fn the_filter_has_the_weights_of_horos() {
+        // 60 in the middle of 7 x 6 pixels gives the weights themselves.
+        let mut slice = vec![0.0; 42];
+        slice[3 + 7 * 2] = 60.0;
+        #[rustfmt::skip]
+        let wanted = [
+            0.0, 1.0, 1.0,  1.0, 1.0, 1.0, 0.0,
+            0.0, 1.0, 4.0,  4.0, 4.0, 1.0, 0.0,
+            0.0, 1.0, 4.0, 12.0, 4.0, 1.0, 0.0,
+            0.0, 1.0, 4.0,  4.0, 4.0, 1.0, 0.0,
+            0.0, 1.0, 1.0,  1.0, 1.0, 1.0, 0.0,
+            0.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0,
+        ];
+        let made = smooth(&slice, 7);
+        let near = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-5;
+        assert!(made.iter().zip(&wanted).all(near), "{made:?}");
+        // At the edges too, nothing gets brighter or darker.
+        assert!(
+            smooth(&[-1000.0; 42], 7)
+                .iter()
+                .all(|v| (v + 1000.0).abs() < 1e-3)
+        );
+        assert!(smooth(&[7.0; 2], 1).iter().all(|v| (v - 7.0).abs() < 1e-6));
     }
 }

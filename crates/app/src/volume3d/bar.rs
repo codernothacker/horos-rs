@@ -2,12 +2,13 @@
 //! it for what the tool in the hand needs and says.
 
 use super::crop::{self, Crop, Side};
-use super::curve::{Curve, OwnPreset, preset_name, presets as ready_made};
+use super::curve::OwnPreset;
 use super::cuts::{Action, Cut, amount};
 use super::endo::Spot;
 use super::eye::SIDES;
 use super::fusion::Adding;
 use super::gpu::Detail;
+use super::presets;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
 use super::stereo::How;
 use super::turning::{Goal, Route};
@@ -713,16 +714,14 @@ fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
     {
         let hint = "3D presets: opacity and colours for tissues";
+        // In a small window it stands beside another menu, which it must not cover.
+        let across = if egui::containers::menu::is_in_menu(ui) {
+            3
+        } else {
+            5
+        };
         toolbar::menu(ui, "3D Presets", Panel::Presets, hint, true, |ui| {
-            for preset in ready_made(hounsfield) {
-                if ui.button(preset_name(*preset)).clicked() {
-                    if let Ok(curve) = Curve::of(*preset, images) {
-                        scene.curve = curve;
-                        scene.chosen = None;
-                    }
-                    ui.close();
-                }
-            }
+            ready_presets(ui, scene, across);
             ui.separator();
             let mut gone = None;
             for (i, preset) in f.own.iter().enumerate() {
@@ -753,6 +752,49 @@ fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
                 scene.naming = Some(String::new());
             }
         });
+    }
+}
+
+/// With small pictures of this volume, in the groups of Horos.
+fn ready_presets(ui: &mut Ui, scene: &mut Scene, across: usize) {
+    let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
+    let wake = Arc::clone(&scene.wake);
+    let small = scene
+        .small
+        .get(ui.ctx(), &scene.volume, images, &wake)
+        .to_vec();
+    let all = presets::offered(hounsfield, images);
+    let mut taken = None;
+    let height = (ui.ctx().content_rect().height() * 0.6).clamp(160.0, 560.0);
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, |ui| {
+            let mut from = 0;
+            for group in all.chunk_by(|a, b| a.group == b.group) {
+                if !group[0].group.is_empty() {
+                    ui.label(RichText::new(group[0].group).color(theme::DIM));
+                }
+                for (row, line) in group.chunks(across).enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, preset) in line.iter().enumerate() {
+                            let picture = small.get(from + row * across + i);
+                            let picture = picture.and_then(Option::as_ref);
+                            if presets::tile(ui, preset, picture).clicked() {
+                                taken = Some(from + row * across + i);
+                            }
+                        }
+                    });
+                }
+                from += group.len();
+            }
+        });
+    if let Some(preset) = taken.and_then(|i| all.into_iter().nth(i)) {
+        scene.curve = preset.curve;
+        scene.chosen = None;
+        scene.appearance.background = preset.background;
+        scene.appearance.smooth = preset.smooth;
+        ui.close();
     }
 }
 

@@ -196,7 +196,7 @@ impl Scene {
         let Some(mut phases) = self.phases.take() else {
             return;
         };
-        phases.look_after(gfx, self.detail);
+        phases.look_after(gfx, self.sent_as());
         // A thread that changes the cuts has the volume of now.
         if phases.shown != phases.store.current()
             && !self.cuts.is_busy()

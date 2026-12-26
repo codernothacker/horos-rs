@@ -1,18 +1,18 @@
 //! The appearance of a picture, against what lies where in the test data.
 
-use super::appearance::Appearance;
+use super::appearance::{Appearance, side_at};
 use super::bodies_tests::{picture_texts, pixel, press};
 use super::curve::{Curve, Light};
-use super::gpu::Pace;
+use super::gpu::{Detail, Pace};
 use super::scene::{SavedScene, Tool};
 use super::tests::{compare, gfx, open, program, scene, settled};
 use super::*;
 use crate::testing::make_test_data::volume3d::CUBE;
-use crate::testing::{Program, app, until};
-use eframe::egui::{Key, accesskit::Role};
+use crate::testing::{self, Program, app, until};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role, vec2};
 use egui_kittest::kittest::Queryable;
 use viewer_render::ViewFrom;
-use viewer_types::{Vec3, Window as Levels};
+use viewer_types::{Vec3, Window as Levels, dot};
 
 /// In the body, with nothing but tissue of 40 HU before and behind it.
 const TISSUE: Vec3 = [-30.0, 0.0, 112.0];
@@ -23,6 +23,20 @@ fn drawn(p: &mut Program) {
     p.step();
     until(p, "the picture", settled);
     p.run_steps(2);
+}
+
+fn click_at(p: &mut Program, at: Pos2) {
+    p.hover_at(at);
+    p.step();
+    for pressed in [true, false] {
+        p.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    }
 }
 
 fn is_near(a: [u8; 3], b: [u8; 3]) -> bool {
@@ -173,7 +187,7 @@ fn the_panel_changes_the_picture_and_it_is_kept() {
     let s = scene(&mut p, tab);
     assert_eq!(s.mode, Mode::Volume);
     let made = s.appearance;
-    assert!(made.cube && made.slab.on && made.surfaces.map(|l| l.on) == [false, true]);
+    assert!(!made.cube && made.slab.on && made.surfaces.map(|l| l.on) == [false, true]);
     assert_eq!(made.background, [1.0; 3]);
     assert!(s.is_bright());
     s.appearance.background = SKY;
@@ -224,4 +238,104 @@ fn an_older_curve_has_the_usual_light() {
     assert!((mixed.light.specular - 0.7).abs() < 1e-6);
     shiny.light.power = f32::NAN;
     assert!(!shiny.is_usable());
+}
+
+/// Stands at the upper right from the start, below the name, and a click on a side shows it.
+#[test]
+fn the_cube_shows_the_side_that_is_clicked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    p.run_steps(3);
+    let s = scene(&mut p, tab);
+    let cube = s.cube_at.get().expect("the cube");
+    let [left, top, width, height] = s.place.map(|n| n as f32);
+    assert!(cube.center().x > left + width * 0.8 && cube.center().y < top + height * 0.4);
+    assert!(cube.top() > top + 20.0, "it is on the name");
+
+    // From the front and above three sides are seen: L to the right, H at the top.
+    s.look_from(ViewFrom::Anterior);
+    s.turn([-60.0, 60.0]);
+    let oblique = s.eye;
+    p.run_steps(2);
+    let half = cube.width() / 2.0;
+    let mut seen = Vec::new();
+    for by in [vec2(0.45, 0.1), vec2(-0.3, 0.2), vec2(0.0, -0.55)] {
+        scene(&mut p, tab).eye = oblique;
+        p.run_steps(2);
+        let at = cube.center() + by * half;
+        let wanted = side_at(scene(&mut p, tab), at).expect("a side");
+        click_at(&mut p, at);
+        p.run_steps(2);
+        let s = scene(&mut p, tab);
+        assert!(s.marked.is_none(), "the volume was clicked too");
+        let [direction, up] = wanted.axes();
+        let camera = s.camera();
+        assert!(dot(camera.direction, direction) > 0.999 && dot(camera.up, up) > 0.999);
+        seen.push(wanted);
+    }
+    seen.sort_by_key(|s| *s as u8);
+    seen.dedup();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    // Beside it nothing is a side.
+    let s = scene(&mut p, tab);
+    assert!(side_at(s, cube.left_bottom() + vec2(-3.0, 3.0)).is_none());
+    s.appearance.cube = false;
+    p.run_steps(2);
+    let s = scene(&mut p, tab);
+    assert!(side_at(s, cube.center()).is_none());
+}
+
+/// The ready-made looks: what one of them sets, the picture with less grain, and the small
+/// pictures.
+#[test]
+fn a_ready_made_look_sets_everything() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let guard = gfx(&mut p, Pace::HARDWARE);
+    let tab = open(&mut p, 4000, "Straight");
+    scene(&mut p, tab).mode = Mode::Volume;
+    drawn(&mut p);
+    testing::open_menu(&mut p, "3D Presets");
+    let all = |p: &mut Program| scene(p, tab).small.shown().len() >= 5 + 29;
+    let begun = std::time::Instant::now();
+    while !all(&mut p) {
+        p.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(begun.elapsed().as_secs() < 300);
+    }
+    assert!(scene(&mut p, tab).small.shown().iter().all(Option::is_some));
+    p.get_by_label("Pencil").scroll_to_me();
+    p.run_steps(8);
+    p.get_by_label("Pencil").click();
+    p.run_steps(3);
+    let s = scene(&mut p, tab);
+    let w = s.curve.window();
+    assert_eq!((w.center, w.width), (381.5, 640.5));
+    assert_eq!(s.curve.light, Light::PRESETS[2].1);
+    assert!(s.is_bright() && !s.appearance.smooth);
+    drawn(&mut p);
+    if guard.is_some() {
+        compare(&mut p, tab, "Pencil");
+    }
+
+    testing::open_menu(&mut p, "3D Presets");
+    p.get_by_label("Black & White").scroll_to_me();
+    p.run_steps(8);
+    p.get_by_label("Black & White").click();
+    p.run_steps(3);
+    drawn(&mut p);
+    assert!(scene(&mut p, tab).appearance.smooth);
+    let text = picture_texts(&mut p, tab);
+    assert!(text.contains("Smoothed: small structures"), "{text}");
+    if guard.is_some() {
+        compare(&mut p, tab, "with less grain");
+        let s = scene(&mut p, tab);
+        assert_eq!(s.on_gpu.as_ref().unwrap().detail, Detail::Smooth);
+        // The largest value of a ray is one that is there.
+        s.mode = Mode::Mip;
+        drawn(&mut p);
+        assert!(!picture_texts(&mut p, tab).contains("Smoothed"));
+        compare(&mut p, tab, "MIP");
+    }
 }

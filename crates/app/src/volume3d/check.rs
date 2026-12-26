@@ -49,7 +49,10 @@ impl Scene {
         if shown.wanted.within.is_some() {
             return Err("the reference has no bodies and no surfaces".into());
         }
-        let mut rays = Rays::new(self.volume.volume(), &shown.wanted, hidden)?;
+        let smooth = self.sent_as() == Detail::Smooth;
+        let smooth = smooth.then(|| smoothed(self.volume.volume()));
+        let volume = smooth.as_ref().unwrap_or(self.volume.volume());
+        let mut rays = Rays::new(volume, &shown.wanted, hidden)?;
         let top = match &shown.wanted.top {
             None => None,
             Some(top) => {
@@ -116,6 +119,32 @@ impl Scene {
                 .map(|(pixel, color)| Point { pixel, color })
                 .collect(),
         })
+    }
+}
+
+/// Each slice with the filter "Basic Smooth 5x5" of Horos, weight by weight.
+fn smoothed(volume: &Volume) -> Volume {
+    let [width, height, _] = volume.dims.map(i64::from);
+    let weight = |x: i64, y: i64| match x.abs().max(y.abs()) {
+        0 => 12.0,
+        1 => 4.0,
+        _ => 1.0,
+    };
+    let near = || (-2..=2).flat_map(|y| (-2..=2).map(move |x| (x, y)));
+    let voxel = |i: usize| {
+        let i = i as i64;
+        let (x, y) = (i % width, i / width % height);
+        let slice = i - x - y * width;
+        let sum = near().map(|(dx, dy)| {
+            let there = [(x + dx).clamp(0, width - 1), (y + dy).clamp(0, height - 1)];
+            let value = volume.voxels[(slice + there[0] + there[1] * width) as usize];
+            weight(dx, dy) * f64::from(value)
+        });
+        (sum.sum::<f64>() / 60.0) as f32
+    };
+    Volume {
+        voxels: (0..volume.voxels.len()).map(voxel).collect(),
+        ..volume.clone()
     }
 }
 

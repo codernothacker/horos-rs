@@ -16,7 +16,7 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 use viewer_engine::PixelUnit;
 use viewer_mpr::SeriesVolume;
-use viewer_render::{Camera, CropBox, Isosurface, MOST_SURFACES, Paint};
+use viewer_render::{Camera, CropBox, Isosurface, MOST_SURFACES, Paint, ViewFrom};
 use viewer_types::{Vec3, dot};
 
 /// Only what lies between two planes that face the viewer. It turns with the picture.
@@ -42,6 +42,9 @@ pub struct Layer {
 pub struct Appearance {
     pub background: [f32; 3],
     pub cube: bool,
+    /// Less grain, in volume rendering.
+    #[serde(default)]
+    pub smooth: bool,
     pub slab: Slab,
     pub surfaces: [Layer; MOST_SURFACES],
     /// Of the bodies too, but they are not saved.
@@ -66,7 +69,8 @@ impl Appearance {
         };
         Self {
             background: [0.0; 3],
-            cube: false,
+            cube: true,
+            smooth: false,
             slab: Slab {
                 on: false,
                 thickness: 20.0,
@@ -217,18 +221,19 @@ pub(super) fn plates(painter: &Painter, scene: &Scene, at: egui::layers::ShapeId
 
 /// A side of the patient: its axis, whether it is the one of larger numbers, its letter, and
 /// its colour in Horos.
-const SIDES: [(usize, bool, &str, [u8; 3]); 6] = [
-    (0, true, "L", [70, 110, 255]),
-    (0, false, "R", [70, 110, 255]),
-    (1, true, "P", [60, 200, 90]),
-    (1, false, "A", [60, 200, 90]),
-    (2, true, "H", [235, 80, 70]),
-    (2, false, "F", [235, 80, 70]),
+const SIDES: [(ViewFrom, usize, bool, &str, [u8; 3]); 6] = [
+    (ViewFrom::Left, 0, true, "L", [70, 110, 255]),
+    (ViewFrom::Right, 0, false, "R", [70, 110, 255]),
+    (ViewFrom::Posterior, 1, true, "P", [60, 200, 90]),
+    (ViewFrom::Anterior, 1, false, "A", [60, 200, 90]),
+    (ViewFrom::Head, 2, true, "H", [235, 80, 70]),
+    (ViewFrom::Feet, 2, false, "F", [235, 80, 70]),
 ];
 
 /// A side that is seen: its corners from the middle of the cube, to the right and down, with the
 /// cube reaching from -1 to 1, and how much it faces the viewer.
 struct Face {
+    from: ViewFrom,
     letter: &'static str,
     color: [u8; 3],
     corners: [[f64; 2]; 4],
@@ -239,42 +244,74 @@ fn faces(camera: &Camera) -> Vec<Face> {
     let Ok([right, down, forward]) = camera.axes() else {
         return Vec::new();
     };
-    let seen = SIDES.into_iter().filter_map(|(axis, high, letter, color)| {
-        let sign = if high { 1.0 } else { -1.0 };
-        let facing = -sign * forward[axis];
-        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
-        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[u, v]| {
-            let mut p = [0.0; 3];
-            (p[axis], p[a], p[b]) = (sign, u, v);
-            [dot(p, right), dot(p, down)]
+    let seen = SIDES
+        .into_iter()
+        .filter_map(|(from, axis, high, letter, color)| {
+            let sign = if high { 1.0 } else { -1.0 };
+            let facing = -sign * forward[axis];
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[u, v]| {
+                let mut p = [0.0; 3];
+                (p[axis], p[a], p[b]) = (sign, u, v);
+                [dot(p, right), dot(p, down)]
+            });
+            (facing > 1e-3).then_some(Face {
+                from,
+                letter,
+                color,
+                corners,
+                facing,
+            })
         });
-        (facing > 1e-3).then_some(Face {
-            letter,
-            color,
-            corners,
-            facing,
-        })
-    });
     seen.collect()
 }
 
-/// Turns as the volume does. Without certain sides there is none.
-pub(super) fn cube(painter: &Painter, scene: &Scene, rect: Rect, taken: &mut Vec<Rect>) {
+/// From corner to corner it is just as wide as its place.
+fn on_cube(place: Rect, corners: &[[f64; 2]; 4]) -> Vec<Pos2> {
+    let half = place.width() / 2.0 / 3f32.sqrt();
+    let at = |[x, y]: &[f64; 2]| place.center() + vec2(*x as f32, *y as f32) * half;
+    corners.iter().map(at).collect()
+}
+
+/// The side of the cube at a point of the window.
+pub(super) fn side_at(scene: &Scene, at: Pos2) -> Option<ViewFrom> {
+    let place = scene.cube_at.get()?;
+    let faces = faces(&scene.seen());
+    let mut faces = faces.into_iter();
+    let face = faces.find(|face| {
+        let corners = on_cube(place, &face.corners);
+        // Within, when it is on the same side of all edges.
+        let sides = (0..4).map(|i| {
+            let (edge, to) = (corners[(i + 1) % 4] - corners[i], at - corners[i]);
+            edge.x * to.y - edge.y * to.x
+        });
+        let sides: Vec<f32> = sides.collect();
+        sides.iter().all(|s| *s > 0.0) || sides.iter().all(|s| *s < 0.0)
+    });
+    face.map(|face| face.from)
+}
+
+/// Turns as the volume does. Without certain sides there is none. It stands at the upper right,
+/// as in Horos, below what is written there. Returns its place.
+pub(super) fn cube(
+    painter: &Painter,
+    scene: &Scene,
+    rect: Rect,
+    taken: &mut Vec<Rect>,
+) -> Option<Rect> {
     if !scene.appearance.cube || scene.volume.sides_unknown() {
-        return;
+        return None;
     }
     let side = (0.1 * rect.width().min(rect.height())).clamp(52.0, 96.0);
-    let corner = rect.right_bottom() - vec2(6.0, 6.0) - egui::Vec2::splat(side);
+    let corner = rect.right_top() + vec2(-6.0 - side, 6.0);
     let place = Rect::from_min_size(corner, egui::Vec2::splat(side));
-    let place = settle(place, rect, true, taken);
+    let place = settle(place, rect, false, taken);
     taken.push(place);
-    // From corner to corner it is just as wide as its place.
-    let half = side / 2.0 / 3f32.sqrt();
-    let at = |[x, y]: [f64; 2]| place.center() + vec2(x as f32, y as f32) * half;
+    let half = place.width() / 2.0 / 3f32.sqrt();
     for face in faces(&scene.seen()) {
         let light = 0.45 + 0.55 * face.facing;
         let [r, g, b] = face.color.map(|c| (f64::from(c) * light) as u8);
-        let corners: Vec<Pos2> = face.corners.iter().map(|c| at(*c)).collect();
+        let corners = on_cube(place, &face.corners);
         let edge = Stroke::new(1.0, Color32::from_gray(40));
         let fill = Color32::from_rgb(r, g, b);
         let middle = Rect::from_points(&corners).center();
@@ -293,6 +330,7 @@ pub(super) fn cube(painter: &Painter, scene: &Scene, rect: Rect, taken: &mut Vec
             );
         }
     }
+    Some(place)
 }
 
 // The panel
@@ -346,7 +384,7 @@ pub fn panel(ui: &mut Ui, scene: &mut Scene) {
     ui.separator();
     background(ui, scene);
     ui.separator();
-    let hint = "A cube with the sides of the patient, which turns with the picture";
+    let hint = "A cube with the sides of the patient, which turns with the picture. A click on a side shows that side";
     ui.checkbox(&mut scene.appearance.cube, "Orientation cube")
         .on_hover_text(hint);
     if scene.appearance.cube && scene.volume.sides_unknown() {
@@ -446,6 +484,9 @@ fn shading(ui: &mut Ui, scene: &mut Scene) {
                 ui.selectable_value(&mut curve.light, light, name);
             }
         });
+    let hint = "Less grain, but small structures can be missing. For volume rendering only";
+    ui.checkbox(&mut scene.appearance.smooth, "Smooth")
+        .on_hover_text(hint);
     let light = &mut curve.light;
     let [ambient, diffuse, specular, power] = Light::RANGES;
     for (name, value, range, hint) in [
@@ -500,7 +541,7 @@ fn background(ui: &mut Ui, scene: &mut Scene) {
 mod tests {
     use super::*;
     use crate::volume3d::eye::{Body, Eye};
-    use viewer_render::{ViewFrom, VolumeShape};
+    use viewer_render::VolumeShape;
     use viewer_types::PlaneGeometry;
 
     fn body() -> Body {

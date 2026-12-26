@@ -52,6 +52,7 @@ mod phases;
 #[cfg(test)]
 mod phases_tests;
 mod planes;
+mod presets;
 pub mod save;
 mod scene;
 mod stereo;

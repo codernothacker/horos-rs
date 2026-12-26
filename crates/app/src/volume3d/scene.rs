@@ -15,6 +15,7 @@ use super::kept::Kind as KeptAs;
 use super::measure::{Aim, Measuring};
 use super::phases::Phases;
 use super::planes::Planes;
+use super::presets::Pictures;
 use super::save::Saving;
 use super::stereo::{How as StereoHow, Right, Stereo};
 use super::surface::{How, Parts, Surface};
@@ -22,8 +23,9 @@ use super::turning::Turning;
 use crate::mpr::look::{Look, SavedLook, Unit, no_suv, reading, unit_of, usual_range};
 use crate::mpr::position;
 use crate::tasks::Tasks;
-use eframe::egui;
+use eframe::egui::{self, Rect};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -257,6 +259,9 @@ pub struct Scene {
     pub wake: Arc<dyn Fn() + Send + Sync>,
     /// The name of a new preset while it is being typed.
     pub naming: Option<String>,
+    pub small: Pictures,
+    /// Where the orientation cube was last drawn, for the mouse.
+    pub cube_at: Cell<Option<Rect>>,
     /// Picture without anything on it, for a comparison with the reference.
     pub bare: bool,
     /// As it began, to know whether something was changed.
@@ -346,6 +351,8 @@ impl Scene {
             file_dialog: None,
             wake: Arc::new(|| {}),
             naming: None,
+            small: Pictures::default(),
+            cube_at: Cell::default(),
             bare: false,
             fresh: None,
             as_left: false,
@@ -798,13 +805,14 @@ impl Scene {
         if self
             .on_gpu
             .as_ref()
-            .is_some_and(|g| g.detail != self.detail)
+            .is_some_and(|g| g.detail != self.sent_as())
         {
             self.on_gpu = None;
         }
         if let (None, Some(gfx)) = (&self.on_gpu, gfx) {
-            let there = self.offered.take().filter(|_| self.detail == Detail::Full);
-            self.on_gpu = Some(OnGpu::start(gfx, &self.volume, self.detail, there));
+            let detail = self.sent_as();
+            let there = self.offered.take().filter(|_| detail == Detail::Full);
+            self.on_gpu = Some(OnGpu::start(gfx, &self.volume, detail, there));
         }
         self.learn_measures();
         self.surface.logic();
@@ -832,6 +840,15 @@ impl Scene {
         if let Some(at) = self.cuts.found.take() {
             let value = self.volume.sample(at).map(|s| reading(&s));
             self.marked = Some(Marked::Point(at, value.unwrap_or_default()));
+        }
+    }
+
+    /// Less grain is for volume rendering only: the largest value of a ray has to be one that is
+    /// there. Half the resolution is smooth already.
+    pub(super) fn sent_as(&self) -> Detail {
+        match self.detail {
+            Detail::Full if self.appearance.smooth && self.mode == Mode::Volume => Detail::Smooth,
+            detail => detail,
         }
     }
 
@@ -1190,6 +1207,9 @@ impl Scene {
         }
         if self.detail == Detail::Coarser {
             marks.push("Half resolution");
+        }
+        if self.sent_as() == Detail::Smooth {
+            marks.push("Smoothed: small structures can be missing");
         }
         // One of another size is stretched or shrunk.
         let draft = |s: &Shown| !s.is_full() || s.wanted.size != self.size();

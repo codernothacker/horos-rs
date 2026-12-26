@@ -2,6 +2,7 @@
 //! follows [`Scene::seen`], the camera of the picture that is on the screen.
 
 use super::Wheel;
+use super::appearance::side_at;
 use super::crop::{self, Side};
 use super::gpu::{Gfx, Picture};
 use super::scene::{DRAFT, Grab, Marked, Mode, Outline, Scene, Tool};
@@ -230,9 +231,14 @@ pub fn mouse(
     if ui.input(|i| i.pointer.primary_pressed()) {
         let at = ui.input(|i| i.pointer.press_origin());
         let at = at.filter(|at| response.contains_pointer() && before.rect.contains(*at));
+        let at = at.filter(|at| side_at(scene, *at).is_none());
         scene.press(at.map(|at| before.pixel(at)));
     }
-    if response.clicked()
+    let clicked = response.interact_pointer_pos();
+    let clicked = clicked.filter(|_| response.clicked());
+    if let Some(from) = clicked.and_then(|at| side_at(scene, at)) {
+        scene.look_from(from);
+    } else if response.clicked()
         && !scene.stereo.is_on()
         && let (Some(at), Some(gfx)) = (response.interact_pointer_pos(), gfx)
         && handle_at(scene, before, at).is_none()
@@ -262,7 +268,9 @@ pub fn mouse(
     if factor != 1.0 {
         scene.zoom_at(factor, place.pixel(pointer));
     }
-    if scene.grab.is_none() && handle_at(scene, seen, pointer).is_some() {
+    if scene.grab.is_none() && side_at(scene, pointer).is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    } else if scene.grab.is_none() && handle_at(scene, seen, pointer).is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
     response
@@ -387,6 +395,7 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
         theme::notice(ui, rect, title, &error.to_string(), theme::ERROR);
     }
     if scene.bare {
+        scene.cube_at.set(None);
         return;
     }
     // Without a GPU, in tests, there is never a picture.
@@ -417,7 +426,9 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     banner(&painter, rect, &marks, &mut taken);
     scene.paint_legend(&painter, rect, input.patient.is_some(), &mut taken);
     super::appearance::plates(&painter, scene, below, &taken[first..]);
-    super::appearance::cube(&painter, scene, rect, &mut taken);
+    let cube = super::appearance::cube(&painter, scene, rect, &mut taken);
+    // Two of them would have to be told apart.
+    scene.cube_at.set(cube.filter(|_| !scene.stereo.is_on()));
     if has_picture || input.gfx.is_none() {
         let pointer = response.hover_pos();
         scene.paint_measures(

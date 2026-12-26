@@ -222,6 +222,22 @@ impl Curve {
         })
     }
 
+    /// Of points in the order of their places.
+    pub(super) fn from_points(
+        window: Window,
+        (opacity, colors): (Vec<Knot>, Vec<Stop>),
+        light: Option<Light>,
+    ) -> Self {
+        Self {
+            center: window.center,
+            width: window.width,
+            opacity,
+            colors,
+            shading: light.is_some(),
+            light: light.unwrap_or_default(),
+        }
+    }
+
     /// For an eye inside: what is within is clear, and the wall is dense from the middle of
     /// `wall` on. The inside is darker than the wall, or brighter.
     pub fn of_wall(wall: Window, dark_inside: bool) -> Self {

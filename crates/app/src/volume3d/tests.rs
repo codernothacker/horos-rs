@@ -1154,7 +1154,11 @@ fn presets_of_the_user_are_kept() {
     s.curve.drag(40.0, 25.0);
     s.curve.add_opacity(0.41);
     let mine = s.curve.clone();
-    choose(&mut p, "3D Presets", "Save as preset…");
+    testing::open_menu(&mut p, "3D Presets");
+    // The menu takes its place with a known height.
+    p.step();
+    p.get_by_label("Save as preset…").click();
+    p.run_steps(3);
     p.event(Event::Text("Thin bone".into()));
     p.step();
     assert_eq!(scene(&mut p, tab).naming.as_deref(), Some("Thin bone"));
@@ -1955,6 +1959,8 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
     let s = scene(&mut p, tab);
     s.look_from(ViewFrom::Left);
     s.mode = Mode::Volume;
+    // It would be in the corner of the names.
+    s.appearance.cube = false;
     assert!(s.drawing(&gfx, 1.0, None).is_none());
     p.step();
     until(&mut p, "the picture", settled);
