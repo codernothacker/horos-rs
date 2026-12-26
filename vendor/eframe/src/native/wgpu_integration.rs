@@ -37,6 +37,10 @@ use crate::{
 
 use super::{epi_integration, event_loop_context, winit_integration, winit_integration::WinitApp};
 
+/// Added for the viewer: after this time without another size, a window is no longer drawn as
+/// while its edge is moved.
+const RESIZE_IS_OVER: core::time::Duration = core::time::Duration::from_millis(250);
+
 // ----------------------------------------------------------------------------
 // Types:
 
@@ -90,6 +94,9 @@ pub struct SharedState {
     viewport_from_window: HashMap<WindowId, ViewportId>,
     focused_viewport: Option<ViewportId>,
     resized_viewport: Option<ViewportId>,
+
+    /// Added for the viewer: when it last got another size.
+    resized_at: Instant,
 
     /// Passed on to each [`egui_winit::State`]. See [`NativeOptions::clipboard_shortcuts`].
     clipboard_shortcuts: bool,
@@ -373,6 +380,7 @@ impl<'app> WgpuWinitApp<'app> {
             painter,
             focused_viewport: Some(ViewportId::ROOT),
             resized_viewport: None,
+            resized_at: Instant::now(),
             clipboard_shortcuts: self.native_options.clipboard_shortcuts,
         }));
 
@@ -641,6 +649,15 @@ impl WgpuWinitRunning<'_> {
         let (viewport_ui_cb, raw_input, is_visible, show_ui) = {
             profiling::scope!("Prepare");
             let mut shared_lock = shared.borrow_mut();
+
+            // Changed for the viewer: the original waits for another event of that window, and
+            // none comes when the program itself has changed the size.
+            if let Some(id) = shared_lock.resized_viewport
+                && shared_lock.resized_at.elapsed() > RESIZE_IS_OVER
+            {
+                shared_lock.painter.on_window_resize_state_change(id, false);
+                shared_lock.resized_viewport = None;
+            }
 
             let SharedState {
                 viewports, painter, ..
@@ -1027,6 +1044,11 @@ impl WgpuWinitRunning<'_> {
                         NonZeroU32::new(physical_size.height),
                     )
                 {
+                    // Changed for the viewer.
+                    shared.resized_at = Instant::now();
+                    integration
+                        .egui_ctx
+                        .request_repaint_after_for(RESIZE_IS_OVER * 2, ViewportId::ROOT);
                     if shared.resized_viewport != viewport_id {
                         shared.resized_viewport = viewport_id;
                         shared.painter.on_window_resize_state_change(id, true);
