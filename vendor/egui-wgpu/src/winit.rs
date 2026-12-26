@@ -961,7 +961,7 @@ impl Painter {
                 .request_repaint_after_for(crate::unchanged::AGAIN, viewport_id);
             // Not even an empty submission. Whoever waits for earlier work still has to hear of it.
             render_queue_guard.commands_submitted = true;
-            _ = render_state.device.poll(wgpu::PollType::Poll);
+            crate::under_way::look(&render_state.device);
             crate::counts::count(|c| c.skipped += 1);
             return vsync_sec;
         }
@@ -969,13 +969,9 @@ impl Painter {
 
         // Changed for the viewer: not on every system the next step waits for the frames before.
         let before = web_time::Instant::now();
-        surface_state.under_way.make_room(|frame| {
-            // A lost device shows itself elsewhere.
-            _ = render_state.device.poll(wgpu::PollType::Wait {
-                submission_index: Some(frame),
-                timeout: Some(crate::under_way::PATIENCE),
-            });
-        });
+        surface_state
+            .under_way
+            .make_room(|frame| crate::under_way::finish(&render_state.device, &frame));
         let waited = before.elapsed();
         vsync_sec += waited.as_secs_f32();
         crate::counts::count(|c| c.waited_ms += waited.as_secs_f64() * 1e3);

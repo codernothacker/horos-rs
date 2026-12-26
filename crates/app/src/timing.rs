@@ -450,6 +450,47 @@ mod tests {
         assert_eq!(waits, 1);
     }
 
+    /// Between two frames the device may be lost. The next one finds that out in order.
+    #[test]
+    fn waiting_for_a_frame_survives_a_lost_device() {
+        use eframe::egui_wgpu::under_way::{finish, look, wait};
+        use viewer_render::wgpu::{self, PollError};
+        // As wgpu does it when the driver was reset.
+        for in_pieces in [false, true] {
+            wait::<()>(Duration::from_secs(60), in_pieces, |_| {
+                panic!("made by the test: Error in Device::poll: Parent device is lost")
+            });
+        }
+        // With OpenGL the others have a turn in between, and it ends.
+        let mut asked = 0;
+        wait::<()>(Duration::from_millis(40), true, |timeout| {
+            asked += 1;
+            assert!(timeout <= Duration::from_millis(1));
+            Err(PollError::Timeout)
+        });
+        assert!(asked > 1);
+        let mut asked = 0;
+        wait::<()>(Duration::from_millis(40), false, |timeout| {
+            asked += 1;
+            assert_eq!(timeout, Duration::from_millis(40));
+            Err(PollError::Timeout)
+        });
+        assert_eq!(asked, 1);
+        // And a real one.
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()));
+        let Ok(adapter) = adapter else {
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let frame = queue.submit([]);
+        device.destroy();
+        finish(&device, &frame);
+        look(&device);
+        assert!(viewer_render::is_lost(&device));
+    }
+
     #[test]
     fn only_frames_with_something_new_are_drawn() {
         const RED: Color32 = Color32::RED;
