@@ -20,7 +20,7 @@ const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::COMMAND;
 
 /// A library with this many made-up studies.
-pub(super) fn small(folder: &Path, studies: u32) -> Program {
+pub(crate) fn small(folder: &Path, studies: u32) -> Program {
     let make = |data: &Path| make_test_data::browser::make_some(data, studies);
     let mut p = with_data(folder, studies, make);
     app(&mut p).report = None;
@@ -41,7 +41,7 @@ fn with_conflicts(folder: &Path) -> Program {
     p
 }
 
-pub(super) fn idle(p: &mut Program) {
+pub(crate) fn idle(p: &mut Program) {
     // What was clicked in the last step.
     p.run_steps(2);
     until(p, "idle", |a| a.browser.idle());

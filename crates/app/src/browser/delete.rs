@@ -351,6 +351,10 @@ impl Browser {
         if deleting.waiting.is_none() {
             return;
         }
+        if cx.merges_asked {
+            ctx.request_repaint();
+            return;
+        }
         let open: Vec<StudyId> = cx
             .open_studies
             .iter()

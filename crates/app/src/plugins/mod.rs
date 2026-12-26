@@ -25,7 +25,7 @@ use eframe::egui::{Button, Ui};
 use page::Page;
 pub use panel::Panel;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +79,8 @@ enum Answer {
     /// A file that the user has chosen, or none.
     File(Option<File>),
     Panel(Place, u64, Box<panel::Step>),
+    /// Studies of panels, and one that is merged with them has changed.
+    Images(Vec<StudyId>),
 }
 
 /// The bytes of a package, and what is in it, or why it is none.
@@ -242,11 +244,26 @@ impl Plugins {
         Arc::clone(&self.offers)
     }
 
-    /// Other images, or other studies that are merged with these.
-    pub fn images_changed(&mut self, studies: &[StudyId], library: &Library) {
-        for panel in self.floating.values_mut().chain(self.tabs.values_mut()) {
-            panel.images_changed(studies, library);
-        }
+    fn forget(&mut self, studies: &[StudyId]) -> Vec<StudyId> {
+        let panels = self.floating.values_mut().chain(self.tabs.values_mut());
+        panels.filter_map(|p| p.images_changed(studies)).collect()
+    }
+
+    /// Other images, or other studies that are merged with these. What is merged is asked in the
+    /// background, as the database can take long while much is imported.
+    pub fn images_changed(&mut self, studies: &[StudyId], services: Services) {
+        let mut others = self.forget(studies);
+        let Some((post, _)) = self.mail.as_ref().filter(|_| !others.is_empty()) else {
+            return;
+        };
+        let (post, library, studies) = (post.clone(), services.library.clone(), studies.to_vec());
+        services.tasks.query(move |_| {
+            let shown: HashSet<StudyId> = studies.iter().map(|s| library.shown_in(*s)).collect();
+            others.retain(|s| shown.contains(&library.shown_in(*s)));
+            if !others.is_empty() {
+                post.send(Answer::Images(others));
+            }
+        });
     }
 
     fn read_store(&self, cx: &FeatureContext) {
@@ -478,6 +495,9 @@ impl Feature for Plugins {
                         page.file(file);
                     }
                 }
+                Answer::Images(studies) => {
+                    self.forget(&studies);
+                }
                 Answer::Panel(place, run, step) => {
                     let note = self
                         .panel(place)
@@ -544,7 +564,7 @@ impl Feature for Plugins {
     }
 
     fn imported(&mut self, studies: &[StudyId], cx: &mut FeatureContext) {
-        self.images_changed(studies, cx.services.library);
+        self.images_changed(studies, cx.services);
     }
 
     fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {
