@@ -753,6 +753,23 @@ fn a_click_finds_the_point_and_moves_mpr() {
         return;
     };
     let id = series(&mut p, 4000, "Straight");
+    let study = app(&mut p).with_features(|_, cx| {
+        let library = cx.services.library;
+        let uid = "2.25.301794261948172.4000";
+        library.studies_by_study_instance_uid(uid).unwrap()[0].id
+    });
+    app(&mut p).request(Request::OpenStudy(study.unwrap(), Some(id)));
+    until(&mut p, "the 2D viewer", |a| {
+        let active = testing::view(a).and_then(|v| v.active());
+        active.is_some_and(|c| c.row.id == id && c.is_placed())
+    });
+    // From the plane of the image that the 2D viewer shows.
+    let off_image = |p: &mut Program, at: Vec3| {
+        let content = testing::view(app(p)).unwrap().active().unwrap();
+        let geometry = content.geometry();
+        let plane = geometry.slices[content.viewport.state().frame].unwrap();
+        plane.plane.patient_to_pixel(at).2.abs()
+    };
     app(&mut p).request(Request::To(Kind::Mpr, Command::OpenSeries(id)));
     let ready = |a: &App| {
         a.features
@@ -823,6 +840,8 @@ fn a_click_finds_the_point_and_moves_mpr() {
                 // At most half a voxel from it, when it is in the outermost ones.
                 assert!(near(crosshair(&mut p), at, 1.1), "{from:?}: {at:?}");
                 assert!(value.starts_with("3000"), "{value}");
+                let off = off_image(&mut p, at);
+                assert!(off < 1.1, "the 2D viewer is {off} mm away");
             }
         }
     }
@@ -2045,7 +2064,7 @@ fn a_turning_film_keeps_the_size_of_a_volume_that_fills_the_window() {
     let (eye, size, body) = (s.eye, s.size(), s.body);
     let field = |part: f64| {
         let mut eye = eye;
-        eye.turn_by(part * std::f64::consts::TAU, &body);
+        eye.turn_by(part * std::f64::consts::TAU, false, &body);
         eye.camera(&body, size).field[0]
     };
     assert!(
@@ -2139,8 +2158,8 @@ fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
     for (i, film) in all.iter().enumerate() {
         let s = scene(&mut p, tab);
         s.eye = held;
-        s.eye
-            .turn_by(i as f64 / 8.0 * std::f64::consts::TAU, &s.body);
+        let angle = i as f64 / 8.0 * std::f64::consts::TAU;
+        s.eye.turn_by(angle, false, &s.body);
         until(&mut p, "the picture", settled);
         let drawing = scene(&mut p, tab).drawing(&gfx, 1.0, None).unwrap();
         let wanted = super::turning::even(drawing.pixels(&gfx).unwrap());
@@ -2159,8 +2178,30 @@ fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
     testing::open_menu(&mut p, "Movie Export");
     p.run_steps(3);
     assert!(p.query_by_label_contains("Save as movie").is_some());
-    p.key_press(eframe::egui::Key::Escape);
-    p.run_steps(3);
+    for text in ["180°", "Vertical"] {
+        p.get_by_label(text).click();
+        p.run_steps(3);
+    }
+    let way = super::turning::Way {
+        half: true,
+        vertical: true,
+    };
+    assert_eq!(scene(&mut p, tab).turning.way, way);
+    // The fewest that can be chosen.
+    scene(&mut p, tab).turning.count = 12;
+    p.run_steps(2);
+    p.get_by_label("Add turning to the study").click();
+    p.run_steps(2);
+    until(&mut p, "the series", idle);
+    let s = scene(&mut p, tab);
+    let said = s.turning.said.clone().unwrap().unwrap();
+    assert!(said.contains("in the study"), "{said}");
+    assert_eq!(s.eye, eye);
+    until(&mut p, "the study", |a| a.browser.settled());
+    let made = series(&mut p, 4000, "3D turning");
+    let images = app(&mut p).with_features(|_, cx| cx.services.library.frames(made).unwrap().len());
+    assert_eq!(images, Some(12));
+    scene(&mut p, tab).turning.way = Default::default();
 
     // Another look in the middle of it: no film rather than a wrong one.
     until(&mut p, "the picture", settled);

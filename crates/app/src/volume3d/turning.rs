@@ -63,6 +63,7 @@ pub struct Turning {
     /// Pictures of a whole turn.
     pub count: u32,
     pub seconds: f64,
+    pub way: Way,
     asking: Option<Receiver<Option<PathBuf>>>,
     format: Format,
     /// What the question is about.
@@ -82,6 +83,7 @@ impl Default for Turning {
         Self {
             count: 72,
             seconds: 6.0,
+            way: Way::default(),
             asking: None,
             format: Format::default(),
             of: Route::Turn,
@@ -92,6 +94,28 @@ impl Default for Turning {
             #[cfg(test)]
             slow: Default::default(),
         }
+    }
+}
+
+/// How the volume turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Way {
+    /// Only to the other side: 180 instead of 360 degrees.
+    pub half: bool,
+    /// Around the horizontal line of the picture instead of the vertical one.
+    pub vertical: bool,
+}
+
+impl Way {
+    /// Of one of `count` pictures, in radians. A whole turn ends one step before its begin, so
+    /// that it can go on without a halt. A half one ends at the other side.
+    fn angle(self, i: u32, count: u32) -> f64 {
+        use std::f64::consts::{PI, TAU};
+        let (whole, steps) = match self.half {
+            true => (PI, count.saturating_sub(1).max(1)),
+            false => (TAU, count.max(1)),
+        };
+        f64::from(i) / f64::from(steps) * whole
     }
 }
 
@@ -124,6 +148,7 @@ struct Before {
 
 struct Film {
     route: Route,
+    way: Way,
     before: Before,
     /// The eye with the size of the first picture. A volume that fills the window would get
     /// another size from each side.
@@ -280,7 +305,8 @@ impl Scene {
                         let sources = sources.map_err(failed)?;
                         let (name, what) = match route {
                             Route::Phases => ("3D phases", "The phases are"),
-                            _ => ("Fly Thru", "The flight is"),
+                            Route::Turn => ("3D turning", "The turning volume is"),
+                            Route::Flight => ("Fly Thru", "The flight is"),
                         };
                         let mut made = Series::new(&library, name).map_err(failed)?;
                         for _ in 0..count {
@@ -304,6 +330,7 @@ impl Scene {
         })?;
         self.turning.film = Some(Film {
             route,
+            way: self.turning.way,
             before: Before {
                 eye: self.eye,
                 key: Box::new(self.key()),
@@ -412,9 +439,9 @@ impl Scene {
                     } else {
                         match film.route {
                             Route::Turn => {
-                                let part = f64::from(film.done) / f64::from(film.count);
+                                let angle = film.way.angle(film.done, film.count);
                                 self.eye = film.held;
-                                self.eye.turn_by(part * std::f64::consts::TAU, &self.body);
+                                self.eye.turn_by(angle, film.way.vertical, &self.body);
                             }
                             Route::Flight => self.go_to_frame(film.done),
                             Route::Phases => self.go_to_phase(film.done as usize),
@@ -453,7 +480,30 @@ pub(super) fn even(pixels: Pixels) -> Pixels {
 
 #[cfg(test)]
 mod tests {
+    use super::super::eye::Body;
     use super::*;
+
+    #[test]
+    fn a_whole_turn_goes_on_and_a_half_one_ends_at_the_other_side() {
+        let degrees = |half: bool| {
+            let way = Way {
+                half,
+                vertical: false,
+            };
+            [0, 1, 4].map(|i| way.angle(i, 5).to_degrees().round())
+        };
+        assert_eq!(degrees(false), [0.0, 72.0, 288.0]);
+        assert_eq!(degrees(true), [0.0, 45.0, 180.0]);
+        // The front of a cube goes down, and its top comes to the front.
+        let body = Body::of(&viewer_render::CropBox {
+            center: [0.0; 3],
+            half_axes: [[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]],
+        });
+        let mut eye = Eye::new(&body);
+        eye.turn_by(std::f64::consts::FRAC_PI_2, true, &body);
+        let seen = super::super::eye::seen_from(&eye.camera(&body, [9, 9]));
+        assert_eq!(seen, "From the head");
+    }
 
     #[test]
     fn odd_sides_lose_their_last_line() {

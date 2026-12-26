@@ -477,6 +477,7 @@ impl Window {
             if let Some(position) = scene.picked() {
                 let show = Command::ShowPosition(self.series, position);
                 env.services.ask(Request::To(Kind::Mpr, show));
+                env.services.ask(Request::ShowPoint(self.series, position));
             }
         }
     }

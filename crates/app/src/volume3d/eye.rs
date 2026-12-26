@@ -208,9 +208,11 @@ impl Eye {
         }
     }
 
-    /// Around the vertical line of the picture through the middle: the front goes to the right.
-    pub fn turn_by(&mut self, radians: f64, body: &Body) {
-        if let Ok(camera) = self.camera(body, [100, 100]).orbited(radians, 0.0) {
+    /// Around the vertical line of the picture through the middle, so that the front goes to
+    /// the right, or around the horizontal one, so that it goes down.
+    pub fn turn_by(&mut self, radians: f64, down: bool, body: &Body) {
+        let [right, down] = if down { [0.0, radians] } else { [radians, 0.0] };
+        if let Ok(camera) = self.camera(body, [100, 100]).orbited(right, down) {
             (self.direction, self.up) = (camera.direction, camera.up);
         }
     }

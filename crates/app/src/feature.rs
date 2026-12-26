@@ -214,6 +214,9 @@ pub enum Request {
     OpenStudy(StudyId, Option<SeriesId>),
     /// Shows this image in the view of its study, and opens that when there is none.
     OpenImage(StudyId, SeriesId, Place),
+    /// Views that show the series go to the image at this point of the patient, in mm as in
+    /// DICOM.
+    ShowPoint(SeriesId, [f64; 3]),
     /// The study list reads the library again.
     LibraryChanged,
     /// Files and folders, as they are.

@@ -10,7 +10,7 @@ use super::fusion::Adding;
 use super::gpu::Detail;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
 use super::stereo::How;
-use super::turning::Route;
+use super::turning::{Goal, Route};
 use super::ui::{Frame, Wish, fraction, memory};
 use super::window::Window;
 use crate::look::{Glyph, widgets};
@@ -851,8 +851,27 @@ fn film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
             ui.separator();
         }
         let turning = &mut scene.turning;
+        let way = &mut turning.way;
+        for (on, texts, hint) in [
+            (
+                &mut way.half,
+                ["360°", "180°"],
+                "Once around, or to the other side",
+            ),
+            (
+                &mut way.vertical,
+                ["Horizontal", "Vertical"],
+                "Around the upright line of the picture, or over head and feet",
+            ),
+        ] {
+            ui.horizontal(|ui| {
+                for (value, text) in [false, true].into_iter().zip(texts) {
+                    ui.radio_value(on, value, text).on_hover_text(hint);
+                }
+            });
+        }
         ui.horizontal(|ui| {
-            ui.label("Once around in");
+            ui.label("Turning in");
             let field = DragValue::new(&mut turning.seconds).range(1.0..=60.0);
             ui.add(field.max_decimals(1).suffix(" s"));
             ui.label("with");
@@ -869,6 +888,21 @@ fn film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
             if let Err(e) = scene.ask_for_film(Route::Turn, &f.env.services) {
                 scene.turning.said = Some(Err(e));
             }
+            ui.close();
+        }
+        let [w, h] = scene.seen_size().map(u64::from);
+        let count = scene.turning.count;
+        let mb = (w * h * 3 * u64::from(count)).div_ceil(1 << 20);
+        let study = ui.add_enabled(
+            ready && scene.ids.is_some(),
+            Button::new("Add turning to the study"),
+        );
+        let study = study.on_disabled_hover_text("As soon as the full picture is there");
+        let study = study.on_hover_text(format!("A new series of {count} images, about {mb} MB"));
+        if let (true, Some((study, series))) = (study.clicked(), scene.ids) {
+            scene
+                .turning
+                .give((Goal::Study(study, series), Route::Turn));
             ui.close();
         }
         if scene.fly.flight.count() > 0 {

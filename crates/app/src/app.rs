@@ -2453,6 +2453,12 @@ impl App {
                     view.show_image_soon(series, place);
                 }
             }
+            R::ShowPoint(series, at) => {
+                let linked = self.settings.viewer.sync_position;
+                for view in self.views.values_mut() {
+                    view.go_to_point(series, at, linked);
+                }
+            }
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
             R::StudyChanged(study) => self.study_changed(study),

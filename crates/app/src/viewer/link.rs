@@ -334,6 +334,29 @@ impl StudyView {
         found
     }
 
+    /// Tiles with this series go to the image at a point of the patient, and with `linked` also
+    /// those of other series that lie in the same coordinates. Where the point is beside all
+    /// images, a tile stays as it is.
+    pub fn go_to_point(&mut self, series: SeriesId, point: Vec3, linked: bool) {
+        let placed = |c: &&Content| c.is_placed();
+        let mut contents = self.tiles.iter().filter_map(Tile::content).filter(placed);
+        let Some(source) = contents.find(|c| c.row.id == series) else {
+            return;
+        };
+        let source = source.geometry();
+        for target in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            if !target.is_placed() || !(linked || target.row.id == series) {
+                continue;
+            }
+            let current = target.viewport.state().frame;
+            let place = locate_point(point, &source, &target.geometry(), current, &RULES);
+            if let Ok(hit) = place {
+                target.stop();
+                target.go_to(hit.index);
+            }
+        }
+    }
+
     /// What a tile shows of the active one.
     pub(super) fn marks(
         &self,

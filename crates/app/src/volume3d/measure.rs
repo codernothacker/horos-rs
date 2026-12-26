@@ -660,6 +660,7 @@ fn go(scene: &Scene, m: &SpaceMeasure, end: usize, f: &Frame) {
     if let (Some((_, series)), Some(at)) = (scene.ids, places(m).get(end)) {
         let show = Command::ShowPosition(series, *at);
         f.env.services.ask(Request::To(Feature::Mpr, show));
+        f.env.services.ask(Request::ShowPoint(series, *at));
     }
 }
 
