@@ -450,6 +450,13 @@ const MPR: &[Line] = &[
     ("mpr.length", "Length", &[(NONE, Key::L)]),
     ("mpr.angle", "Angle", &[(NONE, Key::A)]),
     ("mpr.point", "Point", &[(NONE, Key::X)]),
+    ("mpr.rectangle", "Rectangle", &[(NONE, Key::Q)]),
+    ("mpr.oval", "Oval", &[(NONE, Key::C)]),
+    ("mpr.closed_polygon", "Closed polygon", &[(NONE, Key::G)]),
+    ("mpr.open_polygon", "Open polygon", &[(NONE, Key::U)]),
+    ("mpr.pencil", "Pencil", &[(NONE, Key::D)]),
+    ("mpr.arrow", "Arrow", &[(NONE, Key::W)]),
+    ("mpr.text", "Text", &[(NONE, Key::T)]),
 ];
 
 const CPR: &[Line] = &[
@@ -474,6 +481,7 @@ const VOLUME: &[Line] = &[
     ("3d.bone", "Mouse: bone removal", &[(NONE, Key::B)]),
     ("3d.length", "Length", &[(NONE, Key::L)]),
     ("3d.point", "Point", &[(NONE, Key::X)]),
+    ("3d.bodies", "ROI Volumes", &[(NONE, Key::V)]),
     ("3d.side.1", "Look from the front", &[(NONE, Key::Num1)]),
     ("3d.side.2", "Look from the back", &[(NONE, Key::Num2)]),
     ("3d.side.3", "Look from the left", &[(NONE, Key::Num3)]),

@@ -401,6 +401,7 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     letters(&painter, scene, rect, &mut taken);
     scale(&painter, scene, place, rect, &mut taken);
     banner(&painter, rect, &marks, &mut taken);
+    scene.paint_legend(&painter, rect, input.patient.is_some(), &mut taken);
     if has_picture || input.gfx.is_none() {
         let pointer = response.hover_pos();
         scene.paint_measures(
@@ -482,6 +483,7 @@ pub fn saved(
     letters(painter, scene, rect, &mut taken);
     scale(painter, scene, place, rect, &mut taken);
     banner(painter, rect, marks, &mut taken);
+    scene.paint_legend(painter, rect, patient.is_some(), &mut taken);
     scene.paint_measures(painter, place, patient.is_some(), None, &mut taken);
 }
 
@@ -618,7 +620,7 @@ fn corners(
     let mut lines = Vec::new();
     if scene.seen_mode() == Mode::Volume {
         lines.push(match scene.shows_measures() {
-            true => "Rendering: ends of lengths depend on what it shows".to_owned(),
+            true => "Rendering: ends of lengths depend on what is shown".to_owned(),
             false => "Rendering: not for measurements".to_owned(),
         });
     }

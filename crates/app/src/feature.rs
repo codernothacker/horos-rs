@@ -289,6 +289,8 @@ pub enum Command {
     OpenPlanes(Planes),
     /// 3D that begins with volume rendering instead of the projection of the largest value.
     OpenRendering(SeriesId),
+    /// 3D with the ROIs of this name as a body.
+    ShowBody(SeriesId, String),
     /// 3D Endoscopy: from inside a hollow organ or a vessel.
     OpenEndoscopy(SeriesId),
     /// Moves the crosshair of open tabs with this series. The position is that of the patient

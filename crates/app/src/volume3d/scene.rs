@@ -1,6 +1,7 @@
 //! What a 3D window shows once its series is there: the volume, from where it is seen, and
 //! how it is drawn. No widgets.
 
+use super::bodies::Bodies;
 use super::crop::{Crop, Side};
 use super::curve::{Curve, presets};
 use super::cuts::{Action, Connected, Cut, Cuts, Kept, Seen, Target};
@@ -102,6 +103,7 @@ pub enum Panel {
     Surface,
     Fly,
     Measure,
+    Bodies,
     // Only icons.
     Crop,
     Presets,
@@ -229,6 +231,8 @@ pub struct Scene {
     pressed: Option<(Option<Wanted>, [f64; 2])>,
     picking: Option<(Picking, Why)>,
     pub measures: Measuring,
+    /// ROIs over several images.
+    pub bodies: Bodies,
     pub cuts: Cuts,
     pub cutting: Cutting,
     pub outline: Option<Outline>,
@@ -295,6 +299,7 @@ impl Scene {
             pressed: None,
             picking: None,
             measures: Measuring::default(),
+            bodies: Bodies::default(),
             cuts: Cuts::default(),
             cutting: Cutting {
                 not_behind: false,
@@ -539,8 +544,10 @@ impl Scene {
         self.pressed = pixel.map(|pixel| (shown, pixel));
     }
 
-    /// Looks for the point under the pixel that the button went down on: with the camera, mode, curve, crop box and cuts, whatever is wanted by now, and with all samples, also when
-    /// it is a draft. Nothing is said when it is not the picture that the button went down on.
+    /// Looks for the point under the pixel that the button went down on: with the camera, mode,
+    /// curve, crop box and cuts of the picture on the screen, whatever is wanted by now, and with
+    /// all samples, also when it is a draft. Nothing is said when it is not the picture that the
+    /// button went down on.
     pub fn pick(&mut self, gfx: &Arc<Gfx>) {
         let Some((pressed, pixel)) = self.pressed.take() else {
             return;
@@ -566,6 +573,10 @@ impl Scene {
         }
         let mut wanted = shown.wanted.clone();
         let ray = wanted.camera.ray(wanted.size, pixel);
+        if connected {
+            // What is hidden is of the volume, not of a body.
+            wanted.within = None;
+        }
         let why = match ray {
             Ok(ray) if connected => Why::Bone(Bone {
                 ray: ray.direction,
@@ -816,6 +827,7 @@ impl Scene {
             camera: self.camera(),
             mode,
             top,
+            within: self.within(),
             crop: self.crop_box(),
             mask: self.cuts.mask(on_gpu.number).ok()?,
             size: self.size(),
@@ -823,6 +835,9 @@ impl Scene {
         // Until its shader is there, the volume alone can be turned. The picture says so.
         if !gfx.is_ready_with_top(&wanted) {
             wanted.top = None;
+        }
+        if !gfx.is_ready_with_solids(&wanted) {
+            wanted.within = None;
         }
         Some(wanted)
     }
@@ -930,6 +945,7 @@ impl Scene {
             && !self.surface.is_busy()
             && !self.saving.is_busy()
             && !self.fly.is_busy()
+            && self.bodies.is_settled()
             && self.going_inside.is_none()
             && (!needs_gpu
                 || self.gpu_error().is_some()
@@ -940,6 +956,7 @@ impl Scene {
                     && self.glasses_are_there()
                     && self.is_present()
                     && !self.over_is_missing()
+                    && !self.solids_are_missing()
                     && self.cuts_are_shown())
     }
 
@@ -949,6 +966,7 @@ impl Scene {
             || !self.cuts.is_busy()
                 && self.is_present()
                 && !self.over_is_missing()
+                && !self.solids_are_missing()
                 && self.cuts_are_shown()
     }
 
@@ -1014,6 +1032,7 @@ impl Scene {
         let more = [no_suv(volume), tilt(volume), self.note.clone()];
         let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
         all.extend(self.notices_of_over());
+        all.extend(self.bodies.error.clone());
         for said in [
             &self.cuts.said,
             &self.surface.said,
@@ -1069,6 +1088,15 @@ impl Scene {
                 Warning::UnknownSides => marks.push("Sides of the patient unknown"),
                 _ => {}
             }
+        }
+        if self.solids_are_missing() {
+            marks.push("ROI volumes are not in the picture yet");
+        }
+        if let Some(why) = self.no_bodies() {
+            marks.push(why);
+        }
+        if self.bodies.alone && !self.solids_are_missing() && self.within().is_some() {
+            marks.push("Only the ROI volumes are shown");
         }
         if self.detail == Detail::Coarser {
             marks.push("Half resolution");

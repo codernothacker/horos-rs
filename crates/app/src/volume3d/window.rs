@@ -103,6 +103,8 @@ pub struct Window {
     saved: Option<SavedScene>,
     /// Without anything saved.
     pub first: First,
+    /// The name of the ROIs that it was opened for.
+    pub body: Option<String>,
     /// When the volume shows only a part of the series.
     note: Option<String>,
     /// Which one of a series in time that is, from 0.
@@ -192,6 +194,7 @@ impl Window {
             part: None,
             saved: None,
             first: First::Mode(Mode::default()),
+            body: None,
             note: None,
             phase: None,
             measures: None,
@@ -265,6 +268,11 @@ impl Window {
         let parts = [self.kind(), name.trim(), &date(&study.row.study_date)].map(str::to_owned);
         let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
         parts.join("  ")
+    }
+
+    /// It shows the whole series.
+    pub fn note_is_none(&self) -> bool {
+        self.note.is_none()
     }
 
     pub fn scene(&self) -> Option<&Scene> {
@@ -429,6 +437,7 @@ impl Window {
         self.adding_logic(env);
         if let Stage::Ready(scene) = &mut self.stage {
             scene.logic(env.gfx);
+            scene.bodies_logic(env.gfx, env.services.library);
             if let Some(position) = scene.picked() {
                 let show = Command::ShowPosition(self.series, position);
                 env.services.ask(Request::To(Kind::Mpr, show));
@@ -451,6 +460,9 @@ impl Window {
         scene.measures.store = shared.map(|m| (m.0, Arc::clone(&m.1)));
         scene.wake = Arc::clone(&self.wake);
         scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
+        if let Some(name) = self.body.take() {
+            scene.show_bodies(Some(name));
+        }
         match self.first {
             First::Mode(mode) => scene.mode = mode,
             First::Inside => scene.go_inside(viewer_flight::Fill::Air),

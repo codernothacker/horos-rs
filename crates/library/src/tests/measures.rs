@@ -1,7 +1,7 @@
 //! Measurements in the patient.
 
 use super::*;
-use crate::{Sight, SpaceMeasure, StudyId};
+use crate::{Sight, SpaceMeasure, SpaceShape, StudyId};
 
 fn length(uid: &str) -> SpaceMeasure {
     SpaceMeasure {
@@ -12,6 +12,7 @@ fn length(uid: &str) -> SpaceMeasure {
         phase: Some(3),
         name: String::new(),
         sight: None,
+        shape: None,
     }
 }
 
@@ -111,4 +112,43 @@ fn names_and_doubts_are_kept() {
     changed.unwrap();
     assert_eq!(library.space_measures(study).unwrap(), put[1..]);
     assert_eq!(blob("a"), newer);
+}
+
+/// A program that knows points, lengths and angles only finds no place at all.
+#[test]
+fn shapes_are_kept_and_are_nothing_else_without_their_kind() {
+    let t = Setup::new();
+    t.add("a", &Dicom::new(1, 1, 1));
+    t.import();
+    let study = t.library.studies(&Default::default()).unwrap().rows[0].id;
+    let shaped = |uid: &str, shape: SpaceShape, points: usize| SpaceMeasure {
+        points: (0..points).map(|i| [i as f64 / 3.0, 1e-9, -2.5]).collect(),
+        shape: Some(shape),
+        ..length(uid)
+    };
+    let put = [
+        shaped("a", SpaceShape::Rectangle, 4),
+        shaped("b", SpaceShape::OpenPolygon, 2),
+        shaped("c", SpaceShape::Pencil, crate::MOST_POINTS),
+        SpaceMeasure {
+            name: "Here".into(),
+            ..shaped("d", SpaceShape::Text, 1)
+        },
+    ];
+    let library = &t.library;
+    library.change_space_measures(study, &put, &[]).unwrap();
+    assert_eq!(library.space_measures(study).unwrap(), put);
+    for uid in ["a", "b", "c", "d"] {
+        let db = library.inner.read();
+        let query = "SELECT points FROM space_measure WHERE uid = ?1";
+        let blob: Vec<u8> = db.query_row(query, [uid], |r| r.get(0)).unwrap();
+        assert_eq!(blob[..24], [0xFF; 24]);
+    }
+    for wrong in [
+        shaped("e", SpaceShape::Oval, 3),
+        shaped("e", SpaceShape::ClosedPolygon, 2),
+        shaped("e", SpaceShape::Pencil, crate::MOST_POINTS + 1),
+    ] {
+        assert!(library.change_space_measures(study, &[wrong], &[]).is_err());
+    }
 }

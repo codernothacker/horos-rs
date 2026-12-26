@@ -6,6 +6,7 @@
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
 //! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
 //! - `fusion.rs`: another series on top,
+//! - `bodies.rs`: ROIs over several images, with their volumes,
 //! - `measure.rs`: lengths and named points, which MPR has too,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
@@ -16,6 +17,9 @@
 //! Loading, windows and colours, the coarser volume and some icons are those of `mpr`.
 
 mod bar;
+mod bodies;
+#[cfg(test)]
+mod bodies_tests;
 mod check;
 #[cfg(test)]
 mod corpus;
@@ -62,6 +66,7 @@ use crate::adapter;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::mpr::load::Answer;
 use crate::mpr::{Loaded, Mpr};
+use crate::roi::Rois;
 use crate::tasks::Post;
 use crate::theme;
 use curve::OwnPreset;
@@ -72,7 +77,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use viewer_library::SeriesId;
+use viewer_library::{SeriesId, StudyId};
 use viewer_render::RenderError;
 // Here already, because this folder's package does not change `Cargo.toml`.
 use window::{Env, First, SavedWindow};
@@ -165,6 +170,35 @@ impl Volume3d {
                 window.fuse(series, env);
             }
         });
+    }
+
+    /// The ROIs of a name as a body: in the newest window of the series, or in a new one.
+    fn show_body(&mut self, series: SeriesId, name: String, cx: &FeatureContext) {
+        let open = self.windows.iter_mut().rev();
+        let mut open = open.filter(|(_, w)| w.series == series && w.note_is_none());
+        if let Some((tab, scene)) = open.find_map(|(t, w)| Some((*t, w.scene_mut()?)))
+            && scene.endo.is_none()
+        {
+            scene.show_bodies(Some(name));
+            cx.services
+                .ask(Request::Show(FeatureTab(Kind::Volume3d, tab)));
+            return;
+        }
+        self.open(series, First::Mode(Mode::Volume), cx);
+        if let Some(window) = self.windows.get_mut(&self.last) {
+            window.body = Some(name);
+        }
+    }
+
+    /// Before each frame: the ROIs of the studies that are open, also when they are not saved.
+    pub fn look_at_rois<'a>(&mut self, rois: impl Fn(StudyId) -> Option<&'a Rois>) {
+        for window in self.windows.values_mut() {
+            if let Some(scene) = window.scene_mut()
+                && let Some((study, _)) = scene.ids
+            {
+                scene.bodies.look_at(rois(study));
+            }
+        }
     }
 
     /// Learns which volumes MPR has, and which measurements. Before the logic of each frame.
@@ -322,6 +356,7 @@ impl Feature for Volume3d {
         match command {
             Command::OpenSeries(series) => self.open(series, First::Mode(Mode::Mip), cx),
             Command::OpenRendering(series) => self.open(series, First::Mode(Mode::Volume), cx),
+            Command::ShowBody(series, name) => self.show_body(series, name, cx),
             Command::OpenEndoscopy(series) => self.open(series, First::Inside, cx),
             _ => {}
         }

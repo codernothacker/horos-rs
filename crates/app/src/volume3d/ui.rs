@@ -2,6 +2,7 @@
 //! no picture.
 
 use super::bar;
+use super::bodies;
 use super::curve::OwnPreset;
 use super::cuts::{Action, Cut};
 use super::draw;
@@ -90,6 +91,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                             Panel::Editor => edit_curve(ui, scene),
                             Panel::Fly => fly_ui::panel(ui, scene, f),
                             Panel::Measure => measure::panel(ui, scene, f),
+                            Panel::Bodies => bodies::panel(ui, scene),
                             _ => surface(ui, scene),
                         });
                 });
@@ -198,6 +200,12 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
                 true => scene.tool = Tool::Turn,
                 false => scene.measure_with(tool),
             }
+        }
+    }
+    if pressed(Key::V) % 2 == 1 {
+        match scene.panel == Some(Panel::Bodies) {
+            true => scene.panel = None,
+            false => scene.show_bodies(None),
         }
     }
     if scene.mode != Mode::Volume && pressed(Key::I) % 2 == 1 {

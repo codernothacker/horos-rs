@@ -46,6 +46,9 @@ impl Scene {
             (Some(_), None) => return Err("the cuts are changing".into()),
             (None, _) => None,
         };
+        if shown.wanted.within.is_some() {
+            return Err("the reference has no bodies and no surfaces".into());
+        }
         let mut rays = Rays::new(self.volume.volume(), &shown.wanted, hidden)?;
         let top = match &shown.wanted.top {
             None => None,

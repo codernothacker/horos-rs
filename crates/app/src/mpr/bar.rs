@@ -4,7 +4,7 @@
 use super::draw::{Drag, mode_name};
 use super::icons::Icon;
 use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets, unit_of};
-use super::measure::{Kind, unsure};
+use super::measure::{TOOLS, unsure};
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
@@ -400,11 +400,7 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
     let hint = "Lengths, angles and points in the patient, saved with the study";
     toolbar::menu(ui, "Measure", Icon::Measure, hint, true, |ui| {
         ui.set_min_width(260.0);
-        for (kind, text) in Kind::ALL.into_iter().zip([
-            "Length (L): drag from end to end",
-            "Angle (A): drag the first side, then click the end of the second",
-            "Point (X): the value at a place",
-        ]) {
+        for (kind, _, text) in TOOLS {
             let on = scene.measures.tool() == Some(kind);
             if ui.add(Button::selectable(on, text)).clicked() {
                 scene.measures.set_tool((!on).then_some(kind));
@@ -421,7 +417,7 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
         if ui.checkbox(&mut shown, "Show in the views").changed() {
             scene.measures.hidden = !shown;
         }
-        let (mut go, mut gone) = (None, None);
+        let (mut go, mut gone, mut name) = (None, None, None);
         egui::ScrollArea::vertical()
             .id_salt("measurements")
             .max_height(320.0)
@@ -430,10 +426,15 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
                     let (title, about) = scene.about(m);
                     ui.horizontal(|ui| {
                         let on = scene.measures.chosen.as_ref() == Some(&m.uid);
-                        let row = Button::selectable(on, title).min_size(vec2(220.0, theme::ROW));
+                        let row = Button::selectable(on, title).min_size(vec2(250.0, theme::ROW));
                         let row = ui.add(row).on_hover_text("Go there");
                         if row.clicked() {
                             go = Some(m);
+                        }
+                        let hint = format!("Name of measurement {}", i + 1);
+                        if theme::tool(ui, Icon::Text, false, &hint).clicked() {
+                            name = Some((m.clone(), m.name.clone()));
+                            ui.close();
                         }
                         let hint = format!("Remove measurement {}", i + 1);
                         if theme::tool(ui, theme::Close, false, &hint).clicked() {
@@ -452,6 +453,9 @@ fn measures(ui: &mut Ui, scene: &mut Scene) {
         ui.separator();
         if ui.button("Remove all of them").clicked() {
             scene.remove_measures(|_| true);
+        }
+        if name.is_some() {
+            scene.measures.naming = name;
         }
         if let Some(m) = go {
             scene.show_measure(m);

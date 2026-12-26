@@ -112,6 +112,16 @@ impl Symbol for Panel {
                 line(&[top, at(-0.6, -0.4), low]);
             }
             Self::Measure => crate::mpr::icons::Icon::Measure.draw(painter, center, color),
+            // Outlines on images above each other.
+            Self::Bodies => {
+                for (y, r) in [(-5.0, 4.0), (0.0, 6.6), (5.0, 4.4)] {
+                    let ring = (0..=20).map(|i| {
+                        let a = i as f32 * std::f32::consts::TAU / 20.0;
+                        at(r * a.cos(), y + r * 0.34 * a.sin())
+                    });
+                    line(&ring.collect::<Vec<_>>());
+                }
+            }
             Self::Presets => {
                 for (x, y) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
                     let part = Rect::from_min_size(at(x, y), vec2(6.0, 6.0));

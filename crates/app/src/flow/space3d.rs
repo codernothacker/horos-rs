@@ -1,6 +1,7 @@
 //! Measuring in the 3D window. Data: `examples/make_test_data/space.rs`. How far the two balls
 //! are apart follows from the numbers there alone.
 
+use super::base::OpenStudy;
 use super::fly::Size;
 use super::volume3d::{Do, FULL_LIMIT, Pick, Save, Steps, Work, open, scene};
 use super::{Picture, Stage, Step};
@@ -86,7 +87,250 @@ pub fn steps() -> Steps {
         }),
         Box::new(Save(TAB)),
         Box::new(InMpr),
+        Box::new(Shapes),
+        size(1600.0),
+        size(2752.0),
+        size(1000.0),
+        Box::new(Pick("EX-4600")),
+        Box::new(OpenStudy {
+            place: 0,
+            layout: Some((1, 1)),
+            name: "images".into(),
+        }),
+        outlines(
+            "first-outlines",
+            "Ball in front",
+            [0.95, 0.75, 0.2],
+            BALL_A,
+            18,
+        ),
+        outlines(
+            "second-outlines",
+            "Ball behind",
+            [0.25, 0.7, 0.95],
+            BALL_B,
+            0,
+        ),
+        Box::new(Body("first-body", "Ball in front", 866.0)),
+        Box::new(Body("second-body", "Ball behind", 870.0)),
+        look("body-in-the-bone", |s| {
+            s.bodies.seen.iter_mut().for_each(|b| b.opacity = 0.5);
+            bone(s, 500.0, 1300.0);
+        }),
+        look("bodies-alone", |s| {
+            s.bodies.seen.iter_mut().for_each(|b| b.opacity = 1.0);
+            s.bodies.alone = true;
+            s.turn([40.0, 20.0]);
+        }),
+        size(1600.0),
+        size(2752.0),
+        size(1000.0),
+        look("bodies-in-mip", |s| s.mode = Mode::Mip),
     ]
+}
+
+/// Circles around a ball on each image that has a part of it, but for `without`.
+fn outlines(
+    step: &'static str,
+    name: &'static str,
+    color: [f32; 3],
+    ball: Vec3,
+    without: u32,
+) -> Box<dyn Step> {
+    // The first image is at 2 mm, and the others follow every 2 mm.
+    let image = |z: f64| (z / 2.0) as u32 - 1;
+    let all = image(ball[2] - 10.0)..=image(ball[2] + 10.0);
+    Box::new(Outlines {
+        step,
+        name,
+        color,
+        ball,
+        left: all.filter(|i| *i != without).rev().collect(),
+        now: None,
+    })
+}
+
+struct Outlines {
+    step: &'static str,
+    name: &'static str,
+    color: [f32; 3],
+    ball: Vec3,
+    left: Vec<u32>,
+    now: Option<u32>,
+}
+
+impl Step for Outlines {
+    fn name(&self) -> String {
+        self.step.into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        use viewer_engine::Command;
+        use viewer_roi::{Point, Roi, Shape};
+        if !stage.settled(app) {
+            return Ok(false);
+        }
+        let view = stage.view_mut(app)?;
+        if let Some(image) = self.now.take() {
+            const CORNER: f64 = -127.0 / 2.0 * 1.5;
+            let [x, y, z] = self.ball;
+            let off = f64::from(image + 1) * 2.0 - z;
+            let radius = (RADIUS * RADIUS - off * off).sqrt() / 1.5;
+            let mut roi = Roi::new(Shape::Oval {
+                center: Point::new((x - CORNER) / 1.5, (y - CORNER) / 1.5),
+                rx: radius,
+                ry: radius,
+            });
+            roi.name = self.name.into();
+            roi.color = self.color;
+            view.rois_mut().put(0, [roi])?;
+        }
+        let Some(next) = self.left.pop() else {
+            return Ok(true);
+        };
+        view.apply(Command::GoTo(next as usize));
+        self.now = Some(next);
+        Ok(false)
+    }
+}
+
+/// As "Show in 3D" in the window with the volume does.
+struct Body(&'static str, &'static str, f64);
+
+impl Step for Body {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        use crate::feature::{Command, Request};
+        let (_, series) = scene(app, TAB)?.ids.ok_or("the study is not known")?;
+        // The study is behind it now, where nothing of it is drawn any more.
+        stage.view = None;
+        stage.tab = Some(FeatureTab(Kind::Volume3d, TAB));
+        let show = Command::ShowBody(series, self.1.into());
+        app.request(Request::To(Kind::Volume3d, show));
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let bodies = &scene(app, TAB)?.bodies;
+        if let Some(why) = &bodies.error {
+            return Err(why.clone());
+        }
+        let there = bodies.seen.iter().any(|b| b.name == self.1);
+        Ok(there && stage.settled(app))
+    }
+
+    fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let scene = scene(app, TAB)?;
+        let body = scene.bodies.list().iter().find(|b| b.name == self.1);
+        let volume = body.ok_or("no body")?.volume.clone();
+        let volume = volume.map_err(|e| format!("{e:?}"))?;
+        // Of circles with r2 = 121 - z2, one every 2 mm from -10 to 10. Their sum is 891, and of
+        // both ends only the half of 21 counts. The one that is missing is taken from its
+        // neighbours, which are smaller by 4.
+        let mm3 = std::f64::consts::PI * self.2 * 2.0;
+        match (volume.mm3 - mm3).abs() < 5.0 {
+            true => Ok(()),
+            false => Err(format!("{} mm3 in place of {mm3}", volume.mm3)),
+        }
+    }
+}
+
+/// One of each kind in a plane, made with their tools.
+struct Shapes;
+
+impl Step for Shapes {
+    fn name(&self) -> String {
+        "shapes-in-mpr".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        use viewer_library::SpaceShape as S;
+        use viewer_mpr::View;
+        let window = app.features.mpr.window_mut(1);
+        let s = window.and_then(|w| w.scene_mut()).ok_or("no planes")?;
+        s.reset();
+        s.apply(viewer_mpr::Command::MoveCrosshair { to: BALL_B });
+        let z = BALL_B[2];
+        let corners = |[x, y]: [f64; 2], [w, h]: [f64; 2]| {
+            vec![[x, y, z], [x + w, y, z], [x + w, y + h, z], [x, y + h, z]]
+        };
+        let made: [(S, Vec<Vec3>, &str); 6] = [
+            (S::Oval, corners([21.0, 14.0], [22.0, 22.0]), ""),
+            (S::Rectangle, corners([-60.0, 0.0], [30.0, 20.0]), "Soft"),
+            (
+                S::ClosedPolygon,
+                vec![[-20.0, -45.0, z], [10.0, -40.0, z], [-5.0, -20.0, z]],
+                "",
+            ),
+            (
+                S::OpenPolygon,
+                vec![[-20.0, 30.0, z], [-5.0, 45.0, z], [15.0, 40.0, z]],
+                "",
+            ),
+            (S::Arrow, vec![[43.0, 14.0, z], [60.0, -10.0, z]], "Dense"),
+            (S::Text, vec![[30.0, -30.0, z]], "Written here"),
+        ];
+        for (shape, points, name) in made {
+            s.keep_shape(View::Axial, points, Some(shape));
+            let last = s.measured().last().cloned().ok_or("it was not kept")?;
+            s.measures.naming = Some((last, name.into()));
+            s.end_naming();
+        }
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let window = app.features.mpr.window(1).and_then(|w| w.scene());
+        let s = window.ok_or("no planes")?;
+        let all = s.measured();
+        let oval = all
+            .iter()
+            .find(|m| m.shape == Some(viewer_library::SpaceShape::Oval));
+        let (title, about) = s.about(oval.ok_or("no oval")?);
+        // A circle of 11 mm around a ball of the same radius.
+        match title.contains("Area 3.801 cm") && about.contains("Mean 8") {
+            true => Ok(()),
+            false => Err(format!("{title} {about}")),
+        }
+    }
 }
 
 fn bone(s: &mut Scene, center: f64, width: f64) {

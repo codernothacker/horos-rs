@@ -268,3 +268,234 @@ fn a_label_finds_the_room_above_what_is_written() {
     let there = free(text, view, &[top, text]);
     assert!(there.top() >= text.bottom() && view.contains_rect(there));
 }
+
+/// Where a point of the patient is on the screen. The planes go through it first.
+fn place_of(p: &mut Program, tab: u32, view: View, to: viewer_types::Vec3) -> Pos2 {
+    let planes = &scene(p, tab).planes;
+    let (c, r, away) = planes.output(view).plane.patient_to_pixel(to);
+    assert!(away.abs() < 1e-6, "{away}");
+    on_screen(p, tab, view, [c, r])
+}
+
+fn key(p: &mut Program, key: Key) {
+    p.key_press(key);
+    p.run_steps(3);
+}
+
+/// In the hot sphere of the test data, which is as dense everywhere, and across its edge.
+#[test]
+fn outlines_have_the_size_and_the_values_of_the_patient() {
+    use viewer_library::SpaceShape as S;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let view = View::Axial;
+    let hot = data::HOT;
+    scene(&mut p, tab).apply(Move::MoveCrosshair { to: hot });
+    p.run_steps(2);
+    let mm = scene(&mut p, tab).planes.output(view).plane.col_spacing;
+    let points = |v: f64| (v / mm) as f32;
+    let middle = place_of(&mut p, tab, view, hot);
+    let said = |p: &Program, text: &str| p.query_all_by_label_contains(text).count();
+
+    // 10 by 8 mm in a ball of 10 mm around it. It is dragged over the lines of the planes.
+    key(&mut p, Key::Q);
+    let from = middle - vec2(points(5.0), points(4.0));
+    let by = vec2(points(10.0), points(8.0));
+    drag(&mut p, PointerButton::Primary, from, by);
+    key(&mut p, Key::Escape);
+    let made = in_library(&mut p).remove(0);
+    assert_eq!((made.shape, made.points.len()), (Some(S::Rectangle), 4));
+    let text = "Rectangle Area 80.000 mm\u{b2}, Mean 250 HU   SD 0, Min 250   Max 250";
+    assert_eq!(said(&p, text), 1);
+
+    // A round one from the middle, larger than the ball.
+    key(&mut p, Key::C);
+    drag(
+        &mut p,
+        PointerButton::Primary,
+        middle,
+        vec2(points(14.0), points(14.0)),
+    );
+    key(&mut p, Key::Escape);
+    let oval = in_library(&mut p).remove(1);
+    let s = scene(&mut p, tab);
+    let about = s.about(&oval).1;
+    assert!(s.about(&oval).0.contains("Area 6.158 cm\u{b2}"), "{about}");
+    let mean = about.split("Mean ").nth(1).unwrap();
+    let mean: f64 = mean.split(' ').next().unwrap().parse().unwrap();
+    // Computed for itself from the pixels of a slice through the ball and the values between
+    // them, which are straight from one to the next.
+    let wanted = 150.92;
+    assert!((mean - wanted).abs() < 1.0, "{mean} {wanted}");
+
+    // One corner moves, and the one on the other side stays.
+    let corner = middle + vec2(points(5.0), points(4.0));
+    drag(
+        &mut p,
+        PointerButton::Primary,
+        corner,
+        vec2(points(5.0), points(2.0)),
+    );
+    let moved = in_library(&mut p).remove(0);
+    assert!(far(moved.points[0], made.points[0]) < 1e-9);
+    let said = scene(&mut p, tab).about(&moved).0;
+    assert!(said.contains("Area 1.500 cm\u{b2}"), "{said}");
+    // And all of it by a side.
+    let side = middle + vec2(points(2.0), points(-4.0));
+    assert_eq!(scene(&mut p, tab).measures.chosen.as_ref(), Some(&made.uid));
+    drag(
+        &mut p,
+        PointerButton::Primary,
+        side,
+        vec2(0.0, points(-20.0)),
+    );
+    let away = in_library(&mut p).remove(0);
+    for (a, b) in away.points.iter().zip(&moved.points) {
+        assert!((far(*a, *b) - 20.0).abs() < 1e-6);
+    }
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert_eq!(in_library(&mut p).remove(0), moved);
+}
+
+#[test]
+fn polygons_end_with_the_last_point_again_or_with_enter() {
+    use viewer_library::SpaceShape as S;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let view = View::Coronal;
+    let plane = scene(&mut p, tab).planes.output(view);
+    let mm = plane.plane.col_spacing;
+    let [c, r] = plane.crosshair;
+    let start = on_screen(&mut p, tab, view, [c + 20.0, r - 60.0]);
+    let corners = [vec2(0.0, 0.0), vec2(60.0, 0.0), vec2(0.0, 45.0)];
+    key(&mut p, Key::G);
+    for by in corners {
+        click(&mut p, start + by);
+    }
+    assert!(in_library(&mut p).is_empty(), "it can have more points");
+    // The first point ends an outline.
+    click(&mut p, start);
+    let made = in_library(&mut p).remove(0);
+    assert_eq!((made.shape, made.points.len()), (Some(S::ClosedPolygon), 3));
+    let Some(super::super::shapes::Size::Area { area, around }) =
+        super::super::shapes::size(S::ClosedPolygon, &made.points)
+    else {
+        panic!("it has an area");
+    };
+    assert!((area - 60.0 * 45.0 / 2.0 * mm * mm).abs() < 1e-3, "{area}");
+    assert!((around - 180.0 * mm).abs() < 1e-3, "{around}");
+
+    key(&mut p, Key::U);
+    for by in corners {
+        click(&mut p, start + by + vec2(0.0, 60.0));
+    }
+    key(&mut p, Key::Enter);
+    let open = in_library(&mut p).remove(1);
+    let text = scene(&mut p, tab).value_of(&open);
+    assert_eq!((open.shape, open.points.len()), (Some(S::OpenPolygon), 3));
+    let mm_long = 135.0 * mm;
+    let cm = format!("Length {:.3} cm", mm_long / 10.0);
+    assert!(text == cm || text.contains("mm"), "{text} {cm}");
+
+    // By hand, and one that is only a click is none.
+    key(&mut p, Key::D);
+    // Not on the corner of another one, which would be moved.
+    let start = start - vec2(0.0, 60.0);
+    click(&mut p, start);
+    assert_eq!(in_library(&mut p).len(), 2);
+    p.hover_at(start);
+    p.step();
+    p.drag_at(start);
+    p.step();
+    for by in [vec2(40.0, 0.0), vec2(40.0, 30.0), vec2(0.0, 30.0)] {
+        p.hover_at(start + by);
+        p.step();
+    }
+    p.drop_at(start + vec2(0.0, 30.0));
+    p.run_steps(2);
+    let drawn = in_library(&mut p).remove(2);
+    assert_eq!(drawn.shape, Some(S::Pencil));
+    let Some(super::super::shapes::Size::Area { area, .. }) =
+        super::super::shapes::size(S::Pencil, &drawn.points)
+    else {
+        panic!("it has an area");
+    };
+    assert!((area - 1200.0 * mm * mm).abs() < 10.0 * mm * mm, "{area}");
+
+    // Escape forgets what was begun, and then the tool.
+    key(&mut p, Key::G);
+    click(&mut p, start);
+    key(&mut p, Key::Escape);
+    let s = scene(&mut p, tab);
+    assert!(s.measures.begun.is_none() && s.measures.tool().is_some());
+    key(&mut p, Key::Escape);
+    assert!(scene(&mut p, tab).measures.tool().is_none());
+}
+
+#[test]
+fn a_text_is_written_where_it_was_put() {
+    use viewer_library::SpaceShape as S;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let view = View::Axial;
+    let [c, r] = scene(&mut p, tab).planes.output(view).crosshair;
+    let there = on_screen(&mut p, tab, view, [c + 30.0, r + 25.0]);
+    key(&mut p, Key::T);
+    click(&mut p, there);
+    p.run_steps(4);
+    p.event(eframe::egui::Event::Text("Not this".into()));
+    p.run_steps(2);
+    key(&mut p, Key::Escape);
+    // Nothing stays of it, and the tool does.
+    assert!(scene(&mut p, tab).measures.tool().is_some());
+    assert!(scene(&mut p, tab).measures.naming.is_none());
+    assert!(in_library(&mut p).is_empty());
+    click(&mut p, there);
+    // Letters are text now, and no tools.
+    let write = |p: &mut Program, text: &str| {
+        p.event(eframe::egui::Event::Text(text.into()));
+        p.run_steps(2);
+        key(p, Key::Enter);
+    };
+    p.run_steps(4);
+    write(&mut p, "Quite long");
+    let made = in_library(&mut p).remove(0);
+    assert_eq!((made.shape, &*made.name), (Some(S::Text), "Quite long"));
+    let seen = |p: &Program, name: &str| {
+        let all = p.output().shapes.iter();
+        let is_it = |s: &&eframe::egui::epaint::ClippedShape| matches!(&s.shape, eframe::egui::Shape::Text(t) if t.galley.text() == name);
+        all.filter(is_it).count()
+    };
+    assert!(seen(&p, "Quite long") > 0);
+    // One step.
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert!(in_library(&mut p).is_empty());
+    key(&mut p, Key::Escape);
+
+    // From the head to the tail, without a value.
+    key(&mut p, Key::W);
+    drag(&mut p, PointerButton::Primary, there, vec2(40.0, 20.0));
+    key(&mut p, Key::Escape);
+    let arrow = in_library(&mut p).remove(0);
+    assert_eq!(arrow.shape, Some(S::Arrow));
+    let s = scene(&mut p, tab);
+    assert_eq!(s.about(&arrow).0, "Arrow");
+    let (column, row, _) = s
+        .planes
+        .output(view)
+        .plane
+        .patient_to_pixel(arrow.points[0]);
+    assert!((column - c - 30.0).abs() < 1.0 && (row - r - 25.0).abs() < 1.0);
+
+    // A name of another one, from the list.
+    open_menu(&mut p, "Measure");
+    p.get_by_label("Name of measurement 1").click();
+    p.run_steps(4);
+    write(&mut p, "Leak");
+    assert_eq!(in_library(&mut p).remove(0).name, "Leak");
+}

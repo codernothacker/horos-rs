@@ -46,15 +46,16 @@ pub use display::{
 };
 pub use error::RenderError;
 pub use raycast::{
-    Camera, CropBox, DRAFT, FULL, MAX_RAY_SAMPLES, Pick, Preparation, Preset, Projection, Quality,
-    Ray, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, Shading, Top,
-    TransferFunction, TransferPoint, Tried, VISIBLE_OPACITY, ViewFrom, VolumeLook, VolumeMask,
+    Bodies, Camera, CropBox, DRAFT, FULL, Isosurface, MAX_RAY_SAMPLES, MOST_BODIES, MOST_SURFACES,
+    Paint, Pick, Preparation, Preset, Projection, Quality, Ray, RayMode, RaycastJob, RaycastPasses,
+    RaycastTarget, Raycaster, Shading, Solids, Top, TransferFunction, TransferPoint, Tried,
+    VISIBLE_OPACITY, ViewFrom, VolumeLook, VolumeMask,
 };
 pub use reslice::{
     HALF_TOLERANCE, MAX_SLAB_SAMPLES, PASS_SAMPLES, ResliceJob, ReslicePlane, ResliceTarget,
     Reslicer, SOFTWARE_PASS_SAMPLES, Slab, SlabMode,
 };
-pub use sight::{Sight, look_along};
+pub use sight::{Depth, Seeing, Sight, look_along};
 pub use support::Support;
 pub use upload::{GpuImage, ScalarFormat, UploadOptions};
 pub use view::{Affine2, ViewTransform, plane_pixel_map};

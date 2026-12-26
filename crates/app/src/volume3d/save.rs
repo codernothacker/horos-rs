@@ -259,7 +259,11 @@ impl Scene {
                 },
                 directions,
                 // Which series they are comes first, as a long text is cut.
-                marks: both.into_iter().chain(marks).collect(),
+                marks: both
+                    .into_iter()
+                    .chain(self.bodies_text())
+                    .chain(marks)
+                    .collect(),
                 top,
                 named: patient.is_some(),
             },

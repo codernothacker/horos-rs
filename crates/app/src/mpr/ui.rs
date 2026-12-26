@@ -15,6 +15,8 @@ use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, Rect, RichText,
 use viewer_mpr::{Command, View};
 use viewer_render::RenderError;
 
+/// Characters of the name of a measurement, or of a text.
+const NAME: usize = 200;
 /// Lines between the views, in screen pixels.
 const GAP: f32 = 1.0;
 
@@ -49,8 +51,12 @@ pub struct Frame<'a> {
 
 pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     w.drawn = true;
+    if let Some(scene) = w.scene() {
+        scene.measures.new_frame();
+    }
     let id = floating::id(bar::NAME, w.tab);
-    if f.keys && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
+    let writing = w.scene().is_some_and(|s| s.measures.naming.is_some());
+    if f.keys && !writing && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
     let stage = floating::Stage::of(ui, id, f.controls_hidden);
@@ -59,6 +65,46 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     ui.scope_builder(builder, |ui| self::stage(ui, w, f));
     if !w.scene().is_some_and(|s| s.bare) {
         bar::controls(ui, w, f, &stage);
+    }
+    if let Some(scene) = w.scene_mut() {
+        naming(ui, scene, stage.images());
+    }
+}
+
+/// What a text says, or the name of another measurement.
+fn naming(ui: &Ui, scene: &mut Scene, images: Rect) {
+    let Some((m, name)) = &mut scene.measures.naming else {
+        return;
+    };
+    let is_text = m.shape == Some(viewer_library::SpaceShape::Text);
+    let title = if is_text { "Text" } else { "Name" };
+    let mut open = true;
+    let window = egui::Window::new(title)
+        .id(ui.scope_id().with(("name of a measurement", &m.uid)))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(images.center());
+    let done = window.show(ui.ctx(), |ui| {
+        let field = egui::TextEdit::singleline(name).char_limit(NAME);
+        let field = ui.add(field.desired_width(240.0));
+        field.widget_info(|| {
+            let label = "Text of the measurement";
+            egui::WidgetInfo::labeled(egui::Role::TextInput, true, label)
+        });
+        let ended = field.lost_focus();
+        if ended && ui.input(|i| i.key_pressed(Key::Escape)) {
+            name.clone_from(&m.name);
+        }
+        if !ended && !field.has_focus() {
+            field.request_focus();
+        }
+        ended || ui.button("OK").clicked()
+    });
+    let done = done.and_then(|d| d.inner).unwrap_or(false);
+    if done || !open {
+        scene.end_naming();
     }
 }
 
@@ -116,15 +162,14 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     }
     if scene.measures.is_possible() {
         // The keys that these tools have in the viewer.
-        for (key, kind) in [
-            (Key::L, measure::Kind::Length),
-            (Key::A, measure::Kind::Angle),
-            (Key::X, measure::Kind::Point),
-        ] {
+        for (kind, key, _) in measure::TOOLS {
             if pressed(Modifiers::NONE, key) % 2 == 1 {
                 let on = scene.measures.tool() == Some(kind);
                 scene.measures.set_tool((!on).then_some(kind));
             }
+        }
+        if scene.measures.begun.is_some() && pressed(Modifiers::NONE, Key::Enter) > 0 {
+            scene.end_measure();
         }
         if scene.measures.chosen.is_some()
             && pressed(Modifiers::NONE, Key::Delete) + pressed(Modifiers::NONE, Key::Backspace) > 0

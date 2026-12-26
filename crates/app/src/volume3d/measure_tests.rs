@@ -364,3 +364,43 @@ fn thousands_of_points_cost_no_more_than_the_newest() {
     let rows = p.query_all_by_label_contains("Remove measurement").count();
     assert!((1..20).contains(&rows), "{rows}");
 }
+
+/// What was drawn in the planes of MPR has its size here, and no ends to be looked at.
+#[test]
+fn outlines_of_the_planes_are_seen_with_their_size() {
+    use viewer_library::SpaceShape;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    let s = scene(&mut p, tab);
+    s.measure_with(Tool::Point);
+    s.keep_ends(&[End::certain([0.0, 0.0, 70.0])], "Here".into());
+    let point = s.measured()[0].clone();
+    let shaped = |uid: &str, shape, points: &[Vec3]| SpaceMeasure {
+        uid: uid.into(),
+        name: String::new(),
+        points: points.to_vec(),
+        shape: Some(shape),
+        ..point.clone()
+    };
+    let corners = [
+        [0.0, 0.0, 70.0],
+        [30.0, 0.0, 70.0],
+        [30.0, 0.0, 90.0],
+        [0.0, 0.0, 90.0],
+    ];
+    let new = [
+        shaped("1.1", SpaceShape::Oval, &corners),
+        shaped("1.2", SpaceShape::Arrow, &corners[..2]),
+    ];
+    let change = crate::mpr::measure::Change::new(&[], &new);
+    s.measures.store.as_ref().unwrap().1.change(&change);
+    s.measures.chosen = Some("1.1".into());
+    p.run_steps(3);
+    // Half axes of 15 and 10 mm.
+    assert!(p.query_by_label("Oval   Area 4.712 cm\u{b2}").is_some());
+    assert!(p.query_by_label("Arrow").is_some());
+    let label = "Image 40 of 70, with a ring around the end";
+    assert!(p.query_by_label(label).is_some(), "its middle is at 80 mm");
+    assert!(p.query_by_label("End 1").is_none());
+}

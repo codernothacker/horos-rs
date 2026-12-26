@@ -9,16 +9,19 @@ use super::ui::{Frame, heading, small};
 use crate::feature::{Command, Kind as Feature, Planes, Request};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::reading;
-use crate::mpr::measure::{Change, Kind, Store, depth, free, range, space_of, unsure, value};
+use crate::mpr::measure::{
+    Change, Kind, Store, depth, free, range, sizes, space_of, unsure, value,
+};
+use crate::mpr::shapes;
 use crate::theme;
 use eframe::egui::{
     self, Align2, Button, Color32, ColorImage, Painter, Pos2, Rect, RichText, Role, ScrollArea,
     Sense, Shape, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
-use viewer_library::{Sight as Kept, SpaceMeasure, StudyId};
+use viewer_library::{Sight as Kept, SpaceMeasure, SpaceShape, StudyId};
 use viewer_mpr::OnImage;
-use viewer_render::{Ray, RayMode, Sight, look_along};
+use viewer_render::{Ray, RayMode, Seeing, Sight, look_along};
 use viewer_types::{Vec3, Window, dot};
 
 /// Steps that can be undone.
@@ -237,15 +240,18 @@ impl Scene {
         let ray = shown.camera.ray(shown.size, pixel);
         let ray = ray.map_err(|e| format!("{e}."))?;
         let edit = self.cuts.edit();
-        let sight = look_along(
-            self.volume.volume(),
-            &ray,
-            shown.camera.projection.eye().is_some(),
-            shown.crop.as_ref(),
-            |v| edit.is_none_or(|e| e.is_shown(v)),
-            &shown.mode,
-            self.look.window,
-        );
+        let within = shown.within.as_ref();
+        let solids = within.map(|w| w.solids());
+        let depth = |at| within.map_or([-0.5; viewer_render::MOST_BODIES], |w| w.depth(at));
+        let seeing = Seeing {
+            begins: shown.camera.projection.eye().is_some(),
+            crop: shown.crop.as_ref(),
+            mode: &shown.mode,
+            window: self.look.window,
+            solids: solids.as_ref().map(|s| (s, &depth as _)),
+        };
+        let is_shown = |v| edit.is_none_or(|e| e.is_shown(v));
+        let sight = look_along(self.volume.volume(), &ray, is_shown, &seeing);
         let sight = sight.map_err(|e| format!("{e}."))?;
         Ok(Aim {
             tool: self.tool,
@@ -299,6 +305,7 @@ impl Scene {
                 projection: ends.iter().any(|e| e.projection),
                 reach: ends.iter().map(|e| e.reach).collect(),
             }),
+            shape: None,
         };
         self.measures.chosen = Some(made.uid.clone());
         self.measures.end = ends.len() - 1;
@@ -307,8 +314,11 @@ impl Scene {
 
     // Texts
 
-    /// A length, an angle, or the value at a point.
+    /// A length, an angle, a size, or the value at a point.
     fn value_of(&self, m: &SpaceMeasure) -> String {
+        if let Some(shape) = m.shape {
+            return sizes(shape, &m.points).concat();
+        }
         match (value(&m.points), m.points.len()) {
             (Some(mm), 2) => format!("{mm:.1} mm"),
             (Some(degrees), _) => format!("{degrees:.1}°"),
@@ -321,9 +331,10 @@ impl Scene {
 
     /// `Point 1   340.0 HU`
     fn title_of(&self, m: &SpaceMeasure) -> String {
-        let kind = Kind::of(m.points.len()).name();
+        let kind = Kind::of(m).name();
         let name = if m.name.is_empty() { kind } else { &m.name };
-        format!("{name}   {}", self.value_of(m))
+        let title = format!("{name}   {}", self.value_of(m));
+        title.trim_end().to_owned()
     }
 
     fn is_of_now(&self, m: &SpaceMeasure) -> bool {
@@ -374,12 +385,17 @@ impl Scene {
             Some(place.point(pixel))
         };
         for m in self.drawn_measures() {
-            let points: Option<Vec<Pos2>> = m.points.iter().map(on_screen).collect();
+            let points = shapes::line(&m);
+            let points: Option<Vec<Pos2>> = points.iter().map(on_screen).collect();
             let Some(points) = points else {
                 continue;
             };
             let doubt = unsure(&m);
             let mut text = vec![(self.value_of(&m), None)];
+            text.retain(|t| !t.0.is_empty());
+            if text.is_empty() && !names {
+                text.push((Kind::of(&m).name().into(), None));
+            }
             if names && !m.name.is_empty() {
                 text.insert(0, (m.name.clone(), None));
             }
@@ -401,7 +417,8 @@ impl Scene {
             } else {
                 color.gamma_multiply(0.5)
             };
-            line(painter, &points, color, doubt.is_some() || !now);
+            let ends = m.shape.is_none_or(|s| s == SpaceShape::Text);
+            line(painter, &points, ends, color, doubt.is_some() || !now);
             label(painter, place.rect, &points, color, &text, taken);
         }
         if let Some(begun) = &self.measures.begun
@@ -409,7 +426,7 @@ impl Scene {
         {
             let to = pointer.filter(|p| place.rect.contains(*p));
             let points: Vec<Pos2> = [from].into_iter().chain(to).collect();
-            line(painter, &points[..1], CHOSEN, false);
+            line(painter, &points[..1], true, CHOSEN, false);
             painter.extend(Shape::dashed_line(
                 &points,
                 Stroke::new(1.2, CHOSEN),
@@ -445,7 +462,7 @@ impl Aim {
     }
 }
 
-fn line(painter: &Painter, points: &[Pos2], color: Color32, dashed: bool) {
+fn line(painter: &Painter, points: &[Pos2], ends: bool, color: Color32, dashed: bool) {
     let stroke = Stroke::new(1.6, color);
     let shadow = Color32::from_black_alpha(170);
     if dashed {
@@ -454,7 +471,7 @@ fn line(painter: &Painter, points: &[Pos2], color: Color32, dashed: bool) {
         painter.line(points.to_vec(), Stroke::new(3.4, shadow));
         painter.line(points.to_vec(), stroke);
     }
-    for p in points {
+    for p in points.iter().filter(|_| ends) {
         painter.circle_filled(*p, 4.2, shadow);
         match dashed {
             true => painter.circle_stroke(*p, 3.0, stroke),
@@ -571,8 +588,8 @@ pub fn panel(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
     ui.add_space(6.0);
     small(
         ui,
-        "In mm of the patient, straight from end to end. An end is where the picture shows \
-         something: with another curve or window a click finds another one.",
+        "The length in the patient, not on the screen, straight from end to end. An end is where \
+         the picture shows something: with another curve or window a click finds another one.",
     );
 }
 
@@ -581,9 +598,20 @@ fn warn(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(text).wrap());
 }
 
+/// The places of a measurement that have a button: its ends, or the middle of an outline.
+fn places(m: &SpaceMeasure) -> Vec<Vec3> {
+    if m.shape.is_none() {
+        return m.points.clone();
+    }
+    let n = m.points.len() as f64;
+    vec![std::array::from_fn(|i| {
+        m.points.iter().map(|p| p[i]).sum::<f64>() / n
+    })]
+}
+
 /// To the image of an end, also in the planes of MPR that are open.
 fn go(scene: &Scene, m: &SpaceMeasure, end: usize, f: &Frame) {
-    if let (Some((_, series)), Some(at)) = (scene.ids, m.points.get(end)) {
+    if let (Some((_, series)), Some(at)) = (scene.ids, places(m).get(end)) {
         let show = Command::ShowPosition(series, *at);
         f.env.services.ask(Request::To(Feature::Mpr, show));
     }
@@ -662,7 +690,8 @@ fn about(ui: &mut Ui, scene: &mut Scene, m: &SpaceMeasure, f: &Frame) {
     if m.slab > 0.0 {
         warn(ui, &format!("Made in a {:.1} mm slab of MPR.", m.slab));
     }
-    let last = m.points.len() - 1;
+    let places = places(m);
+    let last = places.len() - 1;
     let end = scene.measures.end.min(last);
     if last > 0 {
         ui.horizontal(|ui| {
@@ -676,11 +705,11 @@ fn about(ui: &mut Ui, scene: &mut Scene, m: &SpaceMeasure, f: &Frame) {
         });
     }
     let end = scene.measures.end.min(last);
-    let at = m.points[end];
+    let at = places[end];
     let on = scene.volume.image_at(at);
     let value = scene.volume.sample(at).map(|s| reading(&s));
     ui.label(scene.image_name(on));
-    if let Some(value) = value.filter(|_| last > 0) {
+    if let Some(value) = value.filter(|_| last > 0 && m.shape.is_none()) {
         small(ui, &value);
     }
     small(ui, &crate::mpr::position(at));

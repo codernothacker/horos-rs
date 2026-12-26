@@ -633,6 +633,15 @@ fn rois_of_all_kinds_make_a_table_with_units() {
 
 /// One region on the first frame of every file with images, saved at once. Returns how many.
 pub fn save_one_on_every_image(library: &Library, study: viewer_library::StudyId) -> usize {
+    save_on_images(library, study, |_| vec![all_kinds().swap_remove(4)])
+}
+
+/// Regions on the first frame of files with images, saved at once. Returns how many.
+pub fn save_on_images(
+    library: &Library,
+    study: viewer_library::StudyId,
+    on: impl Fn(&viewer_library::StoredFile) -> Vec<Roi>,
+) -> usize {
     let store = Store {
         library: library.clone(),
         study,
@@ -643,14 +652,15 @@ pub fn save_one_on_every_image(library: &Library, study: viewer_library::StudyId
     let images: Vec<_> = images
         .map(|(i, f)| {
             let key = ImageKey(i as _);
-            let roi = all_kinds().swap_remove(4);
-            let id = document.load(key, [roi.clone()])[0];
-            let rois = vec![RoiSnapshot {
+            let its = on(f);
+            let ids = document.load(key, its.iter().cloned());
+            let rois = ids.into_iter().zip(its);
+            let rois = rois.map(|(id, roi)| RoiSnapshot {
                 id,
                 roi: Arc::new(roi),
                 uid: None,
                 stats: None,
-            }];
+            });
             ImageSnapshot {
                 key,
                 place: super::Place {
@@ -661,7 +671,7 @@ pub fn save_one_on_every_image(library: &Library, study: viewer_library::StudyId
                     },
                 },
                 facts: None,
-                rois,
+                rois: rois.collect(),
             }
         })
         .collect();
@@ -671,7 +681,7 @@ pub fn save_one_on_every_image(library: &Library, study: viewer_library::StudyId
         before: Vec::new(),
         known: None,
     };
-    let n = snapshot.images.len();
+    let n = snapshot.images.iter().map(|i| i.rois.len()).sum();
     assert_eq!(store.save(&snapshot).unwrap().uids.len(), n);
     n
 }

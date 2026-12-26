@@ -1783,6 +1783,311 @@ fn bad_input_gives_typed_errors() {
     ));
 }
 
+// Bodies and surfaces
+
+const BALL: f64 = 10.0;
+
+/// A ball around `center` in voxels of its own, which lie askew in the volume.
+fn ball(center: Vec3) -> Bodies {
+    let (device, queue) = gpu().unwrap();
+    let (s, c) = 0.4f64.sin_cos();
+    let steps = [
+        times(0.8, [c, s, 0.0]),
+        times(0.7, [-s, c, 0.0]),
+        [0.0, 0.0, 0.9],
+    ];
+    let dims = [34, 38, 30];
+    let half = dims.map(|n| f64::from(n - 1) / 2.0);
+    let place = |v: Vec3| (0..3).fold(center, |p, i| add(p, v[i] - half[i], steps[i]));
+    let [nx, ny, _] = dims;
+    let depth: Vec<[u8; 4]> = (0..dims.iter().product::<u32>())
+        .map(|i| [i % nx, i / nx % ny, i / (nx * ny)].map(f64::from))
+        .map(|v| {
+            let d = add(place(v), -1.0, center);
+            let inside = BALL - inner(d, d).sqrt();
+            // In the second place, so that the colours cannot be mixed up.
+            [0, (127.5 + 50.0 * inside).round() as u8, 0, 0]
+        })
+        .collect();
+    Bodies::upload(device, queue, dims, place([0.0; 3]), steps, &depth).unwrap()
+}
+
+/// Where a ray meets that ball, and how much it faces the viewer there.
+fn meets(ray: Ray, center: Vec3) -> Option<([f64; 2], f64)> {
+    let d = add(ray.origin, -1.0, center);
+    let nearest = -inner(d, ray.direction);
+    let beside = inner(d, d) - nearest * nearest;
+    let half = (BALL * BALL - beside).max(0.0).sqrt();
+    // Where it touches the edge, a pixel has a bit of both.
+    (half > 3.0).then_some(([nearest - half, nearest + half], half / BALL))
+}
+
+const LIGHT: Shading = Shading {
+    ambient: 0.2,
+    diffuse: 0.6,
+    specular: 0.1,
+    power: 8.0,
+};
+const RED: [f32; 3] = [0.9, 0.3, 0.2];
+const BEHIND: [f64; 3] = [0.1, 0.2, 0.3];
+
+fn shone(facing: f64) -> [f64; 3] {
+    RED.map(|c| (f64::from(c) * (0.2 + 0.6 * facing) + 0.1 * facing.powi(8)).min(1.0))
+}
+
+fn solids<'a>(bodies: Option<&'a Bodies>, opacity: f32) -> Solids<'a> {
+    let paint = Paint {
+        color: RED,
+        opacity,
+    };
+    let mut paints = [Paint::default(); MOST_BODIES];
+    paints[1] = paint;
+    let surface = Isosurface { value: 40.0, paint };
+    Solids {
+        bodies,
+        paints,
+        surfaces: [None, bodies.is_none().then_some(surface)],
+        light: LIGHT,
+        alone: false,
+    }
+}
+
+/// Clear below 1000 and opaque white from there on.
+fn only_high() -> RayMode {
+    let clear = [0.0f32, 1000.0].map(|v| point(v, [1.0; 3], 0.0));
+    let white = [1000.0f32, 2000.0].map(|v| point(v, [1.0; 3], 1.0));
+    look(&[clear, white].concat(), None)
+}
+
+#[test]
+fn a_translucent_ball_has_two_surfaces_as_the_formula_says() {
+    gpu_or_skip!();
+    let size = [120, 100];
+    let data = tilted([60, 50, 30], |_| 0.0);
+    let center = patient(&data, [30.0, 24.0, 14.0]);
+    let bodies = ball(center);
+    let distance = |i: u32| {
+        let v = [i % 60, i / 60 % 50, i / 3000].map(f64::from);
+        let d = add(patient(&data, v), -1.0, center);
+        inner(d, d).sqrt()
+    };
+    // The same ball as values, which are 40 at its surface.
+    let values = tilted([60, 50, 30], |i| (40.0 + 5.0 * (BALL - distance(i))) as f32);
+    for (volume, bodies, tolerance) in [
+        (upload(&data), Some(&bodies), 0.012),
+        (in_bricks(&data, 32), Some(&bodies), 0.012),
+        // Voxels of 2.4 mm make corners.
+        (upload(&values), None, 0.05),
+        (in_bricks(&values, 32), None, 0.05),
+    ] {
+        for projection in [
+            Projection::Orthographic,
+            Projection::Perspective { distance: 90.0 },
+        ] {
+            let camera = Camera::fit(volume.shape(), ViewFrom::Anterior, projection, size)
+                .orbited(0.4, 0.3)
+                .unwrap();
+            for opacity in [0.0f32, 0.3, 1.0] {
+                let job = RaycastJob {
+                    solids: Some(solids(bodies, opacity)),
+                    ..RaycastJob::new(&volume, camera, only_high(), FULL)
+                };
+                let shown = drawn(raycaster(), &job, size);
+                let (mut met, a) = (0, f64::from(opacity));
+                for (i, got) in (0..).zip(&shown) {
+                    let pixel = [i % size[0], i / size[0]].map(f64::from);
+                    let ray = camera.ray(size, pixel).unwrap();
+                    let d = add(ray.origin, -1.0, center);
+                    let along = inner(d, ray.direction);
+                    let beside = (inner(d, d) - along * along).sqrt();
+                    let expected = match meets(ray, center) {
+                        Some((_, facing)) => {
+                            met += 1;
+                            let light = shone(facing);
+                            let both = a + (1.0 - a) * a;
+                            [0, 1, 2].map(|k| both * light[k] + (1.0 - both) * BEHIND[k])
+                        }
+                        None if beside > BALL + 1.0 => BEHIND,
+                        None => continue,
+                    };
+                    let error = difference(got, &expected);
+                    assert!(
+                        error < tolerance,
+                        "{projection:?} {opacity} {pixel:?}: {got:?} for {expected:?}"
+                    );
+                }
+                assert!(met > 100, "{met}");
+            }
+        }
+    }
+}
+
+#[test]
+fn material_in_front_of_a_body_hides_it_and_a_cut_shows_its_inside() {
+    let (device, queue) = gpu_or_skip!();
+    let center = [20.0; 3];
+    let bodies = ball(center);
+    // From the front one looks along y.
+    let wall = |from: f64, to: f64| {
+        let data = plain([41; 3], move |p| {
+            if (from..=to).contains(&p[1]) {
+                1500.0
+            } else {
+                0.0
+            }
+        });
+        upload(&data)
+    };
+    let (front, through) = (wall(2.0, 5.0), wall(20.0, 38.0));
+    let camera = Camera {
+        focus: center,
+        direction: ViewFrom::Anterior.axes()[0],
+        up: ViewFrom::Anterior.axes()[1],
+        field: [0.1; 2],
+        projection: Projection::Orthographic,
+    };
+    let of = |volume, opacity| RaycastJob {
+        solids: Some(solids(Some(&bodies), opacity)),
+        ..RaycastJob::new(volume, camera, only_high(), FULL)
+    };
+    let one = |job: &RaycastJob| drawn(raycaster(), job, [1, 1]).remove(0);
+    let close = |got: &[f64], wanted: [f64; 3], what: &str| {
+        assert!(
+            difference(got, &wanted) < 0.012,
+            "{what}: {got:?} {wanted:?}"
+        );
+    };
+    let light = shone(1.0);
+    let mix = |a: f64, over: [f64; 3], under: [f64; 3]| {
+        [0, 1, 2].map(|k| a * over[k] + (1.0 - a) * under[k])
+    };
+    close(&one(&of(&front, 1.0)), [1.0; 3], "behind the wall");
+    let half = mix(0.4, light, [1.0; 3]);
+    close(&one(&of(&through, 0.4)), half, "in front of it");
+    let mut alone = of(&front, 0.4);
+    alone.solids.as_mut().unwrap().alone = true;
+    let twice = mix(0.4, light, mix(0.4, light, BEHIND));
+    close(&one(&alone), twice, "without the volume");
+
+    // Cut through its middle: a flat inside, with the light of a surface that faces the viewer.
+    let mut cut = of(&front, 1.0);
+    cut.crop = Some(CropBox {
+        center: [20.0, 30.0, 20.0],
+        half_axes: [[20.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 20.0]],
+    });
+    close(&one(&cut), light, "cut");
+    cut.solids = Some(solids(Some(&bodies), 0.4));
+    close(&one(&cut), twice, "cut and translucent");
+
+    // A mask hides the volume, not the body.
+    let mask = VolumeMask::from_volume(device, queue, &plain([41; 3], |_| 0.0), |_, _| false);
+    let mask = mask.unwrap();
+    let mut masked = of(&front, 1.0);
+    masked.mask = Some(&mask);
+    close(&one(&masked), light, "masked");
+}
+
+#[test]
+fn a_pick_meets_what_is_seen_of_bodies_and_surfaces() {
+    let (device, queue) = gpu_or_skip!();
+    let center = [20.0; 3];
+    let bodies = ball(center);
+    let data = plain([41; 3], move |p| {
+        let d = add(p, -1.0, center);
+        (40.0 + 5.0 * (BALL - inner(d, d).sqrt())) as f32
+    });
+    let size = [80, 80];
+    let mut camera = Camera::fit(
+        &VolumeShape::from(&data),
+        ViewFrom::Anterior,
+        Projection::Orthographic,
+        size,
+    );
+    camera.focus = center;
+    for volume in [upload(&data), in_bricks(&data, 24)] {
+        for bodies in [Some(&bodies), None] {
+            let pick = |opacity, pixel| {
+                let job = RaycastJob {
+                    solids: Some(solids(bodies, opacity)),
+                    ..RaycastJob::new(&volume, camera, only_high(), FULL)
+                };
+                let found = raycaster().pick(device, queue, &job, size, pixel);
+                found.unwrap().map(|p| p.position)
+            };
+            for pixel in [[39.5, 39.5], [47.0, 33.0], [30.0, 40.0]] {
+                let ray = camera.ray(size, pixel).unwrap();
+                let ([near, far], _) = meets(ray, center).unwrap();
+                // The front of an opaque one, and the back of one through which one sees: with
+                // 0.3 each, only both together hide more than half of what is behind.
+                for (opacity, at) in [(1.0, near), (0.3, far)] {
+                    let found = pick(opacity, pixel).unwrap();
+                    let wrong = add(found, -1.0, add(ray.origin, at, ray.direction));
+                    let wrong = inner(wrong, wrong).sqrt();
+                    assert!(wrong < 0.15, "{opacity} {pixel:?}: {wrong} mm");
+                }
+                assert_eq!(pick(0.1, pixel), None);
+            }
+            assert_eq!(pick(1.0, [2.0, 2.0]), None);
+        }
+    }
+}
+
+#[test]
+fn solids_that_cannot_be_are_refused() {
+    let (device, queue) = gpu_or_skip!();
+    let volume = upload(&plain([8; 3], |_| 1.0));
+    let size = [8, 8];
+    let camera = Camera::fit(
+        volume.shape(),
+        ViewFrom::Anterior,
+        Projection::Orthographic,
+        size,
+    );
+    let refused = |job: &RaycastJob| {
+        let target = raycaster().target(device, &job.mode, size).unwrap();
+        let result = raycaster().submit_job(device, queue, job, &target);
+        assert!(
+            matches!(result, Err(RenderError::InvalidRaycast(_))),
+            "{result:?}"
+        );
+    };
+    let with = |mode, solids| RaycastJob {
+        solids: Some(solids),
+        ..RaycastJob::new(&volume, camera, mode, FULL)
+    };
+    refused(&with(project(SlabMode::Max), solids(None, 0.5)));
+    refused(&with(only_high(), solids(None, 1.5)));
+    refused(&with(only_high(), solids(None, f32::NAN)));
+    let mut nowhere = solids(None, 0.5);
+    nowhere.surfaces[0] = Some(Isosurface {
+        value: f32::NAN,
+        paint: Paint::default(),
+    });
+    refused(&with(only_high(), nowhere));
+    let mut both = with(only_high(), solids(None, 0.5));
+    both.top = Some(Top {
+        volume: &volume,
+        transfer: glow(),
+    });
+    refused(&both);
+    let steps = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let body = |dims, steps, n| {
+        Bodies::upload(device, queue, dims, [0.0; 3], steps, &vec![[0; 4]; n]).map(|_| ())
+    };
+    assert_eq!(body([2; 3], steps, 8), Ok(()));
+    assert!(matches!(
+        body([2; 3], steps, 7),
+        Err(RenderError::BufferSize { .. })
+    ));
+    let flat = [steps[0], steps[1], steps[0]];
+    assert_eq!(body([2; 3], flat, 8), Err(RenderError::DegenerateGeometry));
+    let max = device.limits().max_texture_dimension_3d + 1;
+    assert!(matches!(
+        body([max, 1, 1], steps, max as usize),
+        Err(RenderError::TooLarge { .. })
+    ));
+}
+
 /// Simple shapes in Hounsfield units: skin, lungs, a spine at the back, ribs, and a heart with
 /// contrast medium on the patient's left.
 fn chest(n: u32) -> Volume {

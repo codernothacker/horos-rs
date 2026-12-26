@@ -24,6 +24,7 @@ pub mod look;
 pub mod measure;
 pub mod save;
 pub mod scene;
+pub mod shapes;
 #[cfg(test)]
 pub mod tests;
 mod turns;

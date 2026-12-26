@@ -381,6 +381,7 @@ fn a_measurement_stays_with_the_images_it_was_made_in() {
         phase: None,
         name: String::new(),
         sight: None,
+        shape: None,
     };
     let all = [
         measure("m1", "9.1"),

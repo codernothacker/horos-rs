@@ -2,7 +2,8 @@
 //! processor and from all voxels, also when the picture has only some of them.
 
 use crate::raycast::scene::{inverse, minus};
-use crate::{CropBox, Ray, RayMode, RenderError, SlabMode, VISIBLE_OPACITY, reference};
+use crate::raycast::{MOST_BODIES, MOST_SURFACES};
+use crate::{CropBox, Ray, RayMode, RenderError, SlabMode, Solids, VISIBLE_OPACITY, reference};
 use viewer_types::{Vec3, Volume, Window, cross, dot};
 
 /// The reader sees something from here on ...
@@ -54,18 +55,70 @@ fn within(ray: &Ray, center: Vec3, half: [Vec3; 3], mut part: [f64; 2]) -> Optio
     (part[1] > part[0]).then_some(part)
 }
 
-/// Looks along the ray of a pixel. `begins` is false for parallel rays, which show what lies
-/// before their origin too. `shown` says whether a voxel is not hidden, and `window` how the
-/// values of a projection are seen. `None` where nothing is.
+/// The picture that somebody looks at.
+#[derive(Clone, Copy)]
+pub struct Seeing<'a> {
+    /// False for parallel rays, which show what lies before their origin too.
+    pub begins: bool,
+    pub crop: Option<&'a CropBox>,
+    pub mode: &'a RayMode,
+    /// How the values of a projection are seen.
+    pub window: Window,
+    /// Bodies and surfaces, with how deep a place is inside of each body: above 0.
+    pub solids: Option<(&'a Solids<'a>, Depth<'a>)>,
+}
+
+pub type Depth<'a> = &'a dyn Fn(Vec3) -> [f64; MOST_BODIES];
+
+/// The opacity of the surfaces that a ray goes through from one sample to the next, as in
+/// raycast_solid.wgsl.
+struct Through<'a> {
+    solids: &'a Solids<'a>,
+    depth: Depth<'a>,
+    body: [f64; MOST_BODIES],
+    surface: [f64; MOST_SURFACES],
+}
+
+impl Through<'_> {
+    /// How much light is left, from the place and the value there, which is `None` where the
+    /// volume is hidden.
+    fn left(&mut self, at: Vec3, value: Option<f64>) -> f64 {
+        let body = (self.depth)(at);
+        let surface = self.solids.surfaces.map(|s| match (s, value) {
+            (Some(s), Some(value)) => value - f64::from(s.value),
+            _ => -1.0,
+        });
+        let mut left = 1.0;
+        for (i, paint) in self.solids.paints.iter().enumerate() {
+            if (body[i] < 0.0) != (self.body[i] < 0.0) {
+                left *= 1.0 - f64::from(paint.opacity);
+            }
+        }
+        for (i, s) in self.solids.surfaces.iter().enumerate() {
+            if let Some(s) = s.filter(|_| (surface[i] < 0.0) != (self.surface[i] < 0.0)) {
+                left *= 1.0 - f64::from(s.paint.opacity);
+            }
+        }
+        (self.body, self.surface) = (body, surface);
+        left
+    }
+}
+
+/// Looks along the ray of a pixel. `shown` says whether a voxel is not hidden. `None` where
+/// nothing is.
 pub fn look_along(
     volume: &Volume,
     ray: &Ray,
-    begins: bool,
-    crop: Option<&CropBox>,
     shown: impl Fn([u32; 3]) -> bool,
-    mode: &RayMode,
-    window: Window,
+    seeing: &Seeing,
 ) -> Result<Option<Sight>, RenderError> {
+    let Seeing {
+        begins,
+        crop,
+        mode,
+        window,
+        solids,
+    } = *seeing;
     let g = &volume.first_slice;
     let axes = [
         g.row_dir.map(|v| v * g.col_spacing),
@@ -94,23 +147,33 @@ pub fn look_along(
     let count = count.clamp(1, MOST);
     let gap = (leave - enter) / count as f64;
     let last = volume.dims.map(|n| f64::from(n) - 1.0);
-    let samples = (0..count).filter_map(|j| {
+    let samples = (0..count).map(|j| {
         let t = enter + (j as f64 + 0.5) * gap;
-        let from_first =
-            std::array::from_fn(|k| ray.origin[k] + t * ray.direction[k] - g.origin[k]);
+        let at: Vec3 = std::array::from_fn(|k| ray.origin[k] + t * ray.direction[k]);
+        let from_first = minus(at, g.origin);
         let v = to_voxel.map(|row| dot(row, from_first));
         let near = |i: usize| (v[i] + 0.5).floor().clamp(0.0, last[i]) as u32;
-        shown([near(0), near(1), near(2)]).then(|| (t, reference::trilinear(volume, v)))
+        let value = shown([near(0), near(1), near(2)]).then(|| reference::trilinear(volume, v));
+        (t, at, value)
     });
     Ok(match mode {
         RayMode::Volume(look) => {
             let (mut clear, mut from, mut at, mut to) = (1.0, None, None, None);
-            for (t, value) in samples {
-                let opacity = look.transfer.at(value)[3];
-                if opacity <= 0.0 {
+            let mut through = solids.map(|(solids, depth)| Through {
+                solids,
+                depth,
+                body: [-1.0; MOST_BODIES],
+                surface: [-1.0; MOST_SURFACES],
+            });
+            let alone = solids.is_some_and(|s| s.0.alone);
+            for (t, at_mm, value) in samples {
+                let surfaces = through.as_mut().map_or(1.0, |s| s.left(at_mm, value));
+                let value = value.filter(|_| !alone);
+                let opacity = value.map_or(0.0, |v| look.transfer.at(v)[3]);
+                if opacity <= 0.0 && surfaces >= 1.0 {
                     continue;
                 }
-                clear *= (1.0 - opacity).powf(gap);
+                clear *= surfaces * (1.0 - opacity).powf(gap);
                 let taken = 1.0 - clear;
                 to = Some(t);
                 if taken >= FAINT {
@@ -138,7 +201,7 @@ pub fn look_along(
             });
         }
         RayMode::Projection { mode, .. } => {
-            let samples: Vec<_> = samples.collect();
+            let samples: Vec<_> = samples.filter_map(|s| Some((s.0, s.2?))).collect();
             let better = |a: f64, b: f64| match mode {
                 SlabMode::Min => a < b,
                 _ => a > b,
@@ -162,7 +225,7 @@ pub fn look_along(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TransferFunction, TransferPoint, VolumeLook};
+    use crate::{Isosurface, Paint, Shading, TransferFunction, TransferPoint, VolumeLook};
     use viewer_types::PlaneGeometry;
 
     /// 40 x 3 x 3 voxels of 1 mm, with values along x.
@@ -206,8 +269,18 @@ mod tests {
         })
     }
 
+    fn seeing<'a>(begins: bool, crop: Option<&'a CropBox>, mode: &'a RayMode) -> Seeing<'a> {
+        Seeing {
+            begins,
+            crop,
+            mode,
+            window: WINDOW,
+            solids: None,
+        }
+    }
+
     fn see(volume: &Volume, mode: &RayMode, crop: Option<&CropBox>) -> Option<Sight> {
-        look_along(volume, &RAY, true, crop, |_| true, mode, WINDOW).unwrap()
+        look_along(volume, &RAY, |_| true, &seeing(true, crop, mode)).unwrap()
     }
 
     /// By hand: after d mm of the opacity p the light that is left is (1 - p) ^ d. With p = 0.2
@@ -296,11 +369,8 @@ mod tests {
             look_along(
                 &volume,
                 &RAY,
-                true,
-                None,
                 |_| true,
-                &mode(SlabMode::Mean),
-                WINDOW
+                &seeing(true, None, &mode(SlabMode::Mean))
             )
             .is_err()
         );
@@ -321,20 +391,69 @@ mod tests {
         let sight = see(&volume, &mode, Some(&crop)).unwrap();
         assert!((sight.at - 35.0).abs() < 0.2 && (sight.from - 35.0).abs() < 0.2);
         let hidden = |v: [u32; 3]| v[0] > 10;
-        let sight = look_along(&volume, &RAY, true, None, hidden, &mode, WINDOW);
+        let sight = look_along(&volume, &RAY, hidden, &seeing(true, None, &mode));
         assert!((sight.unwrap().unwrap().at - 35.0).abs() < 0.2);
         let inside = Ray {
             origin: [10.0, 1.0, 1.0],
             ..RAY
         };
-        let at = |begins| look_along(&volume, &inside, begins, None, |_| true, &mode, WINDOW);
+        let at = |begins| look_along(&volume, &inside, |_| true, &seeing(begins, None, &mode));
         assert!((at(true).unwrap().unwrap().at - 15.0).abs() < 0.2);
         assert!((at(false).unwrap().unwrap().at + 5.0).abs() < 0.2);
         let beside = Ray {
             origin: [-10.0, 9.0, 1.0],
             ..RAY
         };
-        let nothing = look_along(&volume, &beside, true, None, |_| true, &mode, WINDOW);
+        let nothing = look_along(&volume, &beside, |_| true, &seeing(true, None, &mode));
         assert_eq!(nothing, Ok(None));
+    }
+
+    /// A body from x = 5 to 15 before bone at 20, and a surface around that. With 0.4 each, the
+    /// first side takes 0.4 of the light, the second one 0.64 in all, and the bone the rest.
+    #[test]
+    fn bodies_and_surfaces_are_seen_too() {
+        let volume = row(|x| if (20..30).contains(&x) { 100.0 } else { 0.0 });
+        let depth = |p: Vec3| [-1.0, (p[0] - 5.0).min(15.0 - p[0]), -1.0, -1.0];
+        let paint = |opacity| Paint {
+            color: [1.0; 3],
+            opacity,
+        };
+        let look = |body, surface: f32, alone, hidden: bool| {
+            let mut paints = [Paint::default(); MOST_BODIES];
+            paints[1] = paint(body);
+            let solids = Solids {
+                bodies: None,
+                paints,
+                surfaces: [
+                    None,
+                    Some(Isosurface {
+                        value: 50.0,
+                        paint: paint(surface),
+                    }),
+                ],
+                light: Shading::default(),
+                alone,
+            };
+            let mode = rendering(0.999);
+            let seeing = Seeing {
+                solids: Some((&solids, &depth)),
+                ..seeing(true, None, &mode)
+            };
+            look_along(&volume, &RAY, |_| !hidden, &seeing).unwrap()
+        };
+        let near = |found: Sight, wanted: [f64; 3]| {
+            let found = [found.from, found.at, found.to];
+            let close = (0..3).all(|i| (found[i] - wanted[i]).abs() < 0.3);
+            assert!(close, "{found:?} for {wanted:?}");
+        };
+        near(look(1.0, 0.0, false, false).unwrap(), [15.0; 3]);
+        near(look(0.4, 0.0, false, false).unwrap(), [15.0, 25.0, 30.0]);
+        near(look(0.4, 0.0, true, false).unwrap(), [15.0, 25.0, 25.0]);
+        // The surface of the bone is where its values pass 50, and ends there again.
+        near(look(0.0, 0.4, true, false).unwrap(), [29.5, 39.5, 39.5]);
+        // Hiding parts of the volume leaves the bodies, but no surface of it.
+        near(look(1.0, 1.0, false, true).unwrap(), [15.0; 3]);
+        assert_eq!(look(0.0, 1.0, false, true), None);
+        assert_eq!(look(0.1, 0.0, true, false), None);
     }
 }

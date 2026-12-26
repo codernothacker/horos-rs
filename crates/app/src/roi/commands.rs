@@ -6,6 +6,7 @@ use super::images::{Known, Place};
 use super::store::count;
 use super::worker::Job;
 use super::{Answer, Canvas, Growing, Rois, Settings, graphs, horos_file, values};
+use crate::feature::{Command, Request};
 use crate::look::search;
 use crate::tasks::{Bus, Message};
 use crate::theme;
@@ -54,8 +55,8 @@ pub struct Volume {
     /// The state of the document that was asked about last.
     asked: Option<u64>,
     /// Said beside the value: how it depends on what was made or set by hand.
-    notes: Vec<String>,
-    scale: &'static str,
+    generated: usize,
+    by_hand: bool,
     /// And the one that the answer is of.
     result: Option<(u64, Result<SeriesVolume, String>)>,
 }
@@ -752,8 +753,8 @@ impl Rois {
                     series,
                     name,
                     asked: None,
-                    notes: Vec::new(),
-                    scale: "",
+                    generated: 0,
+                    by_hand: false,
                     result: None,
                 });
             }
@@ -806,18 +807,10 @@ impl Rois {
         };
         let planes: Option<Vec<_>> = keys.iter().map(plane).collect();
         let generated = rois.iter().filter(|r| r.1.is_generated()).count();
-        let mut notes = Vec::new();
-        if generated > 0 {
-            notes.push(format!(
-                "{} generated between drawn ones.",
-                count(generated, "of these ROIs was", "of these ROIs were")
-            ));
-        }
         let job = planes.map(|planes| Job::Volume(revision, planes, rois));
         if let Some(volume) = &mut self.volume {
             volume.asked = Some(revision);
-            volume.notes = notes;
-            volume.scale = if by_hand { " calibrated by hand" } else { "" };
+            (volume.generated, volume.by_hand) = (generated, by_hand);
             if job.is_none() {
                 let why = "not all images of the series have a position in the patient";
                 volume.result = Some((revision, Err(why.into())));
@@ -847,44 +840,7 @@ impl Rois {
             Ok(found) => found,
             Err(why) => return Some(vec![format!("No volume: {why}.")]),
         };
-        let mut out = vec![
-            format!("Volume {}{}", values::volume(found.mm3), volume.scale),
-            format!(
-                "{} on {}",
-                count(found.rois, "ROI", "ROIs"),
-                count(found.slices, "image", "images")
-            ),
-            format!(
-                "Largest distance between images with an ROI: {:.2} mm",
-                found.max_gap_mm
-            ),
-        ];
-        if !volume.scale.is_empty() {
-            out.push(
-                "By hand: the areas, from the size of the pixels that was calibrated by hand. \
-                 From the files: the distances between the images."
-                    .into(),
-            );
-        }
-        out.extend(volume.notes.iter().cloned());
-        if !found.missing.is_empty() {
-            let numbers = found.missing.iter().take(12).map(|i| (i + 1).to_string());
-            let mut numbers = numbers.collect::<Vec<_>>().join(", ");
-            if found.missing.len() > 12 {
-                numbers += " and others";
-            }
-            let images = count(found.missing.len(), "image has", "images have");
-            out.push(format!(
-                "{images} no ROI in between: {numbers}. The area there is taken from the \
-                 neighbours."
-            ));
-        }
-        out.push(
-            "From the first to the last image with an ROI. Half a slice beyond each end is not \
-             added."
-                .into(),
-        );
-        Some(out)
+        Some(super::solid::about(found, volume.by_hand, volume.generated))
     }
 
     pub(super) fn volume_window(&mut self, ui: &Ui) {
@@ -901,7 +857,7 @@ impl Rois {
         let text = self.volume_text();
         let result = volume.result.as_ref().and_then(|r| r.1.as_ref().ok());
         let missing = result.is_some_and(|r| !r.missing.is_empty()) && self.can_edit();
-        let mut fill = None;
+        let (mut fill, mut show) = (None, None);
         let open = self.floating(ui, "volume", "Volume over the series", |ui| {
             ui.label(title);
             ui.weak(format!("Series {series}"));
@@ -914,10 +870,19 @@ impl Rois {
                     ui.weak("Volume: \u{2026}");
                 }
             }
+            let hint = "The ROIs as a body in volume rendering";
+            let body = ui.add_enabled(result.is_some(), egui::Button::new("Show in 3D"));
+            if body.on_hover_text(hint).clicked() {
+                show = Some(Command::ShowBody(volume.series, volume.name.clone()));
+            }
             if missing && ui.button("Generate Missing ROIs").clicked() {
                 fill = Some(volume.name.clone());
             }
         });
+        if let Some(command) = show {
+            let request = Request::To(crate::feature::Kind::Volume3d, command);
+            self.bus.send(Message::Request(request));
+        }
         if !open {
             self.volume = None;
         } else if let (Some(name), Some((series, places, here))) = (

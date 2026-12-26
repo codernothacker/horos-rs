@@ -51,6 +51,7 @@ enum What {
     Cuts,
     Surface,
     Measure,
+    Bodies,
     Text,
     Fit,
     /// Of the endoscope.
@@ -138,6 +139,7 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         }
         let measure = is(Panel::Measure);
         entries.push(item(W::Measure, "Measure", Usual, 13, measure));
+        entries.push(item(W::Bodies, "ROI Volumes", Usual, 9, is(Panel::Bodies)));
         entries.push(item(W::Fusion, "Fusion", Usual, 12, scene.over.is_some()));
         let stereo = scene.stereo.is_on();
         entries.push(item(W::Stereo, "Stereo", Usual, 3, stereo));
@@ -306,6 +308,16 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
                 match on {
                     true => (scene.panel, scene.tool) = (None, Tool::Turn),
                     false => scene.measure_with(Tool::Length),
+                }
+            }
+        }
+        What::Bodies => {
+            let on = scene.panel == Some(Panel::Bodies);
+            let hint = "ROI Volumes: ROIs over several images as bodies, with their volumes (V)";
+            if toolbar::button(ui, "ROI Volumes", Panel::Bodies, on, hint).clicked() {
+                match on {
+                    true => scene.panel = None,
+                    false => scene.show_bodies(None),
                 }
             }
         }
