@@ -918,6 +918,10 @@ impl Rois {
         let at = said.at + vec2(14.0, -size.y - 6.0);
         let x = at.x.min(room.right() - size.x).max(room.left());
         let at = Rect::from_min_size(pos2(x, at.y.max(room.top())), size);
+        let mut taken: Vec<Rect> = self.labels.iter().map(|l| l.rect).collect();
+        taken.extend(crate::viewer::places_taken(ui.ctx()));
+        let at = super::places::beside(at, room, &taken);
+        self.said_at = Some(at);
         painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(250));
         painter.galley(at.min + vec2(6.0, 4.0), galley, theme::WARN);
     }

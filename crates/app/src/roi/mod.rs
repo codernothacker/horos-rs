@@ -198,6 +198,8 @@ pub struct Label {
 pub struct Rois {
     view: ViewId,
     bus: Bus,
+    /// Where the last short note was.
+    said_at: Option<Rect>,
     /// The tile that commands without a pointer are for.
     pub active: usize,
     document: Document,
@@ -406,6 +408,7 @@ impl Rois {
             table: None,
             graphs: [None, None],
             marked: None,
+            said_at: None,
             for_horos: None,
             jobs: 0,
             rows: list::Rows::default(),

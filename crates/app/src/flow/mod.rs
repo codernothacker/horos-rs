@@ -14,6 +14,7 @@ mod cpr;
 mod data;
 mod fly;
 mod fused3d;
+mod grow;
 mod handover;
 mod home;
 mod images;
@@ -26,7 +27,6 @@ mod mpr;
 mod network;
 mod output;
 mod pacs;
-mod phases;
 mod plugins;
 mod print;
 mod regions;
@@ -514,7 +514,7 @@ impl Flow {
             FlowPart::Measure => measure::steps(restarts),
             FlowPart::Regions => regions::steps(),
             FlowPart::Contours => contours::steps(),
-            FlowPart::Phases => phases::steps(),
+            FlowPart::Grow => grow::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),

@@ -92,7 +92,8 @@ pub enum FlowPart {
     /// What is made of ROIs: histogram, plot, layers, and files for Horos.
     Regions,
     Contours,
-    Phases,
+    /// Growing and changing pixels in all phases of a series.
+    Grow,
     /// The steps of a file.
     Script,
     /// Several images in one: thick slabs and fusion.
@@ -271,7 +272,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "measure" => FlowPart::Measure,
                         "regions" => FlowPart::Regions,
                         "contours" => FlowPart::Contours,
-                        "phases" => FlowPart::Phases,
+                        "grow" => FlowPart::Grow,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "tools" => FlowPart::Tools,

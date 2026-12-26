@@ -4,7 +4,7 @@
 use super::growing::{Fill, Kind, Limits};
 use super::pixels::{self, Scope};
 use super::tests::{at, button, pull, rois, settle, study, take};
-use crate::testing::make_test_data::phases::{
+use crate::testing::make_test_data::grow::{
     self as data, HEIGHT, MIDDLE, PHASES, SLICES, WIDTH, is_inside,
 };
 use crate::testing::{Program, open, until, view, with_data};
@@ -15,7 +15,7 @@ use viewer_types::{FrameRef, Pixels};
 
 fn program(folder: &std::path::Path) -> Program {
     let mut p = with_data(folder, 1, data::make);
-    open(&mut p, "Phases");
+    open(&mut p, "Growing");
     settle(&mut p);
     take(&mut p, Key::M);
     p
@@ -192,7 +192,10 @@ fn a_region_becomes_a_new_series_with_the_same_phases() {
         inside: None,
         outside: Some(-50.0),
     };
-    rois(&mut p).growing.as_mut().unwrap().fill = Some(fill);
+    let growing = rois(&mut p).growing.as_mut().unwrap();
+    growing.fill = Some(fill);
+    // What the panel has now is not what the region was found with.
+    growing.limits.below = 77.0;
     p.run_steps(2);
     p.get_by_label("Save 12 Images as a New Series").click();
     p.run_steps(2);
@@ -409,4 +412,21 @@ fn what_is_pressed_is_seen_in_a_low_window() {
     settle(&mut p);
     set(&mut p, Scope::AllPhases, false);
     is_seen(&mut p, ["Set", "Undo"]);
+}
+
+#[test]
+fn nothing_is_saved_while_a_new_search_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let mut limits = Limits {
+        through_series: true,
+        ..Limits::default()
+    };
+    grow(&mut p, limits);
+    limits.below = 7.0;
+    let r = rois(&mut p);
+    r.growing.as_mut().unwrap().limits = limits;
+    r.search();
+    assert_eq!(r.save_grown(), Err("There is no region yet.".into()));
+    assert!(r.saving_series().said.is_none());
 }

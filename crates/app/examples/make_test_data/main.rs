@@ -15,6 +15,7 @@ pub mod contours;
 pub mod cpr;
 pub mod dicom;
 pub mod fly;
+pub mod grow;
 pub mod media;
 pub mod metadata;
 pub mod migrate;
@@ -22,7 +23,6 @@ pub mod mpr;
 pub mod network;
 pub mod output;
 pub mod pacs;
-pub mod phases;
 pub mod plugins;
 pub mod print;
 pub mod report;
@@ -67,8 +67,8 @@ fn main() {
         Some("report") => Some(report::make(&folder)),
         Some("tools" | "images") => Some(tools::make(&folder)),
         Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
-        Some("phases") => Some(phases::make(&folder)),
         Some("contours") => Some(contours::make(&folder)),
+        Some("grow") => Some(grow::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

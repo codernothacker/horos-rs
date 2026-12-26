@@ -253,6 +253,31 @@ impl Scene {
     }
 }
 
+/// The nearest place to `wanted` in `room` where nothing else is, above or below it or at the
+/// sides of the room. `wanted` when there is none.
+pub fn beside(wanted: Rect, room: Rect, taken: &[Rect]) -> Rect {
+    let is_free = |at: &Rect| !taken.iter().any(|t| t.expand(4.0).intersects(*at));
+    let columns = [
+        wanted.left(),
+        room.center().x - wanted.width() / 2.0,
+        room.left(),
+        room.right() - wanted.width(),
+    ];
+    // The edges of what is there are where a free place begins.
+    let rows = taken
+        .iter()
+        .flat_map(|t| [t.top() - 5.0 - wanted.height(), t.bottom() + 5.0]);
+    let rows: Vec<f32> = rows.chain([wanted.top()]).collect();
+    let all = columns
+        .iter()
+        .flat_map(|x| rows.iter().map(move |y| pos2(*x, *y)));
+    let all = all.map(|min| Rect::from_min_size(min, wanted.size()));
+    let away = |at: &Rect| (at.min - wanted.min).length();
+    all.filter(|at| room.contains_rect(*at) && is_free(at))
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .unwrap_or(wanted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,5 +412,24 @@ mod tests {
         let along = a.translate(vec2(0.0, -5.0));
         assert!(!at(845.0).covers_text(*b));
         assert!(*b == along || along.top() < 700.0, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_note_is_where_nothing_else_is() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let room = rect(0.0, 0.0, 400.0, 300.0);
+        let wanted = rect(100.0, 100.0, 200.0, 20.0);
+        assert_eq!(beside(wanted, room, &[]), wanted);
+        // It goes above the card, whose lower end is further away.
+        let card = rect(150.0, 90.0, 100.0, 80.0);
+        assert_eq!(
+            beside(wanted, room, &[card]),
+            rect(100.0, 65.0, 200.0, 20.0)
+        );
+        // Another card is there, so below.
+        let above = rect(0.0, 0.0, 400.0, 80.0);
+        let below = beside(wanted, room, &[card, above]);
+        assert_eq!(below, rect(100.0, 175.0, 200.0, 20.0));
+        assert_eq!(beside(wanted, room, &[room]), wanted);
     }
 }

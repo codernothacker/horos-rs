@@ -194,6 +194,15 @@ fn originals_are_hidden_below_their_copies() {
     copy(&mut p, false, false);
     let below = |p: &mut Program| rois(p).below_copies();
     assert_eq!(below(&mut p), 5);
+    // A note covers no value, also with the pointer there.
+    let on = rois(&mut p).labels[2].rect.center();
+    let now = p.ctx.input(|i| i.time);
+    rois(&mut p).say("Six ROIs copied. The originals are hidden there.", on, now);
+    p.step();
+    let note = rois(&mut p).said_at.unwrap();
+    for label in &rois(&mut p).labels {
+        assert!(!label.rect.intersects(note), "{:?} {note:?}", label.rect);
+    }
     // A second time there is nothing to copy here.
     copy(&mut p, false, false);
     assert_eq!(by_image(&mut p), [0, 0, 6, 0, 0]);

@@ -143,6 +143,8 @@ impl Volume {
 
 /// What was found, by image.
 pub struct Found {
+    /// What it was found with. Those of the panel can be others by now.
+    limits: Limits,
     masks: Vec<(ImageKey, Mask)>,
     /// How many images have one.
     images: usize,
@@ -330,7 +332,7 @@ impl Rois {
     }
 
     /// Starts again with the limits as they are.
-    fn search(&mut self) {
+    pub(super) fn search(&mut self) {
         let Some(growing) = &mut self.growing else {
             return;
         };
@@ -446,7 +448,7 @@ impl Rois {
             seed.at[0] + 1,
             seed.at[1] + 1,
             number.map_or(0, |n| n + 1),
-            growing.limits.words(unit)
+            found.limits.words(unit)
         );
         if found.phases > 1 {
             words += &format!(", in each of {} phases for itself", found.phases);
@@ -589,12 +591,12 @@ impl Rois {
         if fill != growing.fill() {
             growing.fill = Some(fill);
         }
-        if save {
-            if let Err(why) = self.save_grown() {
-                self.saving_series.said = Some(Err(why));
-            }
-            return;
+        if save && let Err(why) = self.save_grown() {
+            self.saving_series.said = Some(Err(why));
         }
+        let Some(growing) = &mut self.growing else {
+            return;
+        };
         if stop {
             growing.forget();
             growing.seed = None;
@@ -691,8 +693,9 @@ fn search_in(
 }
 
 impl Found {
-    fn new(searched: Vec<ImageKey>, phases: usize) -> Self {
+    fn new(limits: &Limits, searched: Vec<ImageKey>, phases: usize) -> Self {
         Self {
+            limits: *limits,
             masks: Vec::new(),
             images: 0,
             searched,
@@ -707,7 +710,7 @@ impl Found {
 fn one_image(seed: &Seed, limits: &Limits, state: &Progress) -> Result<Found, String> {
     let field = Field::of_frame(&seed.frame.frame).map_err(|e| e.to_string())?;
     let at = [seed.at[0], seed.at[1], 0];
-    let mut found = Found::new(vec![seed.key], 1);
+    let mut found = Found::new(limits, vec![seed.key], 1);
     search_in(field, at, limits, &[seed.key], state, &mut found).map_err(|e| e.to_string())?;
     Ok(found)
 }
@@ -761,7 +764,7 @@ fn through_series(
     searched.sort_unstable();
     state.images.store(searched.len() as u64, Ordering::Relaxed);
     let searched = searched.into_iter().map(|i| places[i].0).collect();
-    let mut found = Found::new(searched, stacks.len());
+    let mut found = Found::new(limits, searched, stacks.len());
     let mut kept = lock(kept);
     // Of another series.
     kept.retain(|v| v.keys.iter().all(|key| places.iter().any(|p| p.0 == *key)));

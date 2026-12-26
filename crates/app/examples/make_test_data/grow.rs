@@ -38,10 +38,10 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
             let number = phase * SLICES + slice + 1;
             for (series, name) in [(1, "Dynamic"), (2, "Twice")] {
                 let origin = [-102.0, -76.0, f64::from(slice) * 4.0];
-                let image = Dicom::new(9001, series, number, CT_CLASS, "CT", name)
+                let image = Dicom::new(9500, series, number, CT_CLASS, "CT", name)
                     .plane(origin, "1\\0\\0\\0\\1\\0", [0.8, 0.8], 4.0)
-                    .patient("Example^Dynamic", "EX-9001", "19700101", "O")
-                    .study("20260704", "Phases")
+                    .patient("Example^Dynamic", "EX-9500", "19700101", "O")
+                    .study("20260704", "Growing")
                     .signed(&c, 0.0, 1.0);
                 let image = match series {
                     1 => image
