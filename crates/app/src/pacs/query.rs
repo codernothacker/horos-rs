@@ -5,8 +5,8 @@ use super::form::{BOXES, Days, SearchForm, is_everything};
 use super::retrieve::{Here, Retrieve, Retrieves, open_here};
 use super::service::in_lots;
 use super::widgets::{
-    Answered, Column, Sort, button, count, date_field, field, header, hint, main_button, named,
-    page, places, question, row, row_width, title,
+    Answered, Column, Sort, address, button, count, date_field, field, header, hint, main_button,
+    named, page, places, question, row, row_width, title,
 };
 use super::{Answer, Common, Destination, SETTINGS, show};
 use crate::browser::{clear_date, date, date_example};
@@ -27,6 +27,10 @@ use viewer_pacs::{
 };
 
 const LIMITS: [Option<u32>; 4] = [Some(100), Some(500), Some(5000), None];
+/// A tab of this height has room for the part below the results before there are any.
+const ROOMY: f32 = 520.0;
+/// From this width on several groups of conditions stand in one row.
+const WIDE: f32 = 1200.0;
 /// Of the part below the results: the name of the study and how its retrieve goes.
 const STUDY_HEIGHT: f32 = 2.0 * theme::CONTROL + 26.0;
 /// And its series.
@@ -783,7 +787,8 @@ impl Query {
             .show(ui, |ui| self.conditions(ui, common, cx));
         // As high as it is needed, but never higher because a study was clicked: the second
         // click has to meet the same row.
-        if !self.rows.is_empty() {
+        // The buttons are there from the start where that leaves room for results.
+        if !self.rows.is_empty() || ui.available_height() > ROOMY {
             let height = match self.series_of {
                 Some(_) => SERIES_HEIGHT,
                 None => STUDY_HEIGHT,
@@ -859,20 +864,29 @@ impl Query {
             });
         });
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
+        let boxes = |ui: &mut Ui, form: &mut SearchForm| {
             for name in BOXES {
-                let mut on = self.form.has_modality(name);
+                let mut on = form.has_modality(name);
                 if ui.checkbox(&mut on, name).changed() {
-                    self.form.set_modality(name, on);
+                    form.set_modality(name, on);
                 }
             }
-        });
-        ui.add_space(4.0);
-        go |= more(ui, &mut self.form, &mut self.more);
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            self.node_choice(ui, common, cx);
-        });
+        };
+        if ui.available_width() >= WIDE {
+            ui.horizontal_wrapped(|ui| {
+                boxes(ui, &mut self.form);
+                ui.separator();
+                self.node_choice(ui, common, cx);
+            });
+            ui.add_space(4.0);
+            go |= more(ui, &mut self.form, &mut self.more);
+        } else {
+            ui.horizontal_wrapped(|ui| boxes(ui, &mut self.form));
+            ui.add_space(4.0);
+            go |= more(ui, &mut self.form, &mut self.more);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| self.node_choice(ui, common, cx));
+        }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             let ready = !common.nodes.is_empty();
@@ -954,6 +968,7 @@ impl Query {
                 }
                 cx.services.ask(Request::SaveSettings);
             }
+            address(ui, &node.config);
             if super::form::is_plain(&node.config) {
                 theme::chip(ui, "not encrypted", theme::WARN)
                     .on_hover_text("Names and images can be read on the way to this node.");
@@ -1139,8 +1154,16 @@ impl Query {
         cx: &mut FeatureContext,
     ) {
         let Some(r) = self.selected_row().cloned() else {
-            let text = "Select a study to retrieve it or to see its series";
-            theme::notice(ui, ui.max_rect(), text, "", theme::DIM);
+            ui.horizontal(|ui| {
+                ui.set_min_height(theme::CONTROL);
+                let text = "Select a study to retrieve it or to see its series";
+                ui.colored_label(theme::DIM, text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    main_button(ui, "Retrieve and open", false);
+                    button(ui, "Retrieve", false);
+                    button(ui, "Show series", false);
+                });
+            });
             return;
         };
         if self.marked.len() != 1 {
@@ -1153,6 +1176,9 @@ impl Query {
         ui.horizontal(|ui| {
             title(ui, &display_name(&r.study.patient_name));
             ui.colored_label(theme::DIM, format!("on {}", r.node_name));
+            if let Some(node) = common.nodes.iter().find(|n| n.id == r.node) {
+                address(ui, &node.config);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let running = retrieves.running(r.node, &uid, None).is_some();
                 let here = r.study.local.is_some_and(|l| l.complete == Some(true));

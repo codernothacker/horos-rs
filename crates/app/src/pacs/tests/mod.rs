@@ -2199,3 +2199,28 @@ fn a_list_of_nodes_goes_to_another_computer() {
     read(&mut p, &path);
     p.get_by_label_contains("this is not a list of nodes");
 }
+
+#[test]
+fn nodes_with_similar_names_are_told_apart_by_their_titles() {
+    let folder = tempfile::tempdir().unwrap();
+    let named = |name: &str, title: &str| {
+        let mut node = node(name, 4242);
+        node.ae_title = title.into();
+        node
+    };
+    let nodes = [named("Archive", "STORE_A"), named("Archive 2", "STORE_B")];
+    let mut p = program(folder.path(), &nodes);
+    p.set_size(egui::vec2(1600.0, 960.0));
+    tab(&mut p, QUERY);
+    p.run_steps(3);
+    let name = p.get_by_label("Archive 2").rect();
+    let title = p.get_by_label("STORE_B").rect();
+    assert!(title.left() >= name.right() && title.left() < name.right() + 20.0);
+    assert!((title.center().y - name.center().y).abs() < 3.0);
+    p.get_by_label("STORE_A");
+    // What can be done with a result is seen before there is one.
+    for button in ["Retrieve", "Retrieve and open", "Show series"] {
+        let node = p.get_by_label(button);
+        assert!(node.accesskit_node().is_disabled(), "{button}");
+    }
+}

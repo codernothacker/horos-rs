@@ -7,7 +7,7 @@
 
 use super::form::window;
 use super::rules::by_hand_text;
-use super::widgets::{button, count, field, hint, main_button, title, warn};
+use super::widgets::{address, button, count, field, hint, main_button, title, warn};
 use super::{Answer, Common, Destination, SETTINGS, show};
 use crate::feature::FeatureContext;
 use crate::theme;
@@ -77,7 +77,11 @@ pub fn node_box(ui: &mut Ui, id: &str, node: &mut Option<NodeId>, common: &Commo
         .width(200.0)
         .show_ui(ui, |ui| {
             for n in common.nodes.iter().filter(|n| n.config.for_send) {
-                ui.selectable_value(node, Some(n.id), n.config.name.as_str());
+                // The name is what is chosen, and the rest tells apart those with similar ones.
+                ui.horizontal(|ui| {
+                    ui.selectable_value(node, Some(n.id), n.config.name.as_str());
+                    address(ui, &n.config);
+                });
             }
         });
     list.response
