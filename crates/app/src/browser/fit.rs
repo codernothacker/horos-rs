@@ -50,6 +50,8 @@ const MOST: f32 = 200.0;
 pub struct Fit {
     /// In the order of [`Column::ALL`]. Empty until there are studies.
     needs: Vec<f32>,
+    /// What the whole title takes, with the mark of the order, in the same order.
+    titles: Vec<f32>,
     /// Studies that were looked at.
     rows: usize,
     of: Option<(u64, RowSize)>,
@@ -74,7 +76,8 @@ impl Fit {
     }
 
     /// What is shown until the user chooses something else: as many columns as there is room
-    /// for. What is left goes to the names, the IDs and the descriptions.
+    /// for. What is left goes to the names, the IDs and the descriptions, then to titles that
+    /// would be cut.
     pub(super) fn columns(&self, room: f32) -> Vec<Shown> {
         let mut spare = room;
         let fits = |c: &Column| {
@@ -96,6 +99,17 @@ impl Fit {
                 spare -= more;
             }
         }
+        for column in Column::RANKS {
+            let title = Column::ALL.iter().position(|c| *c == column);
+            let title = title.and_then(|i| self.titles.get(i)).copied();
+            if let Some(s) = shown.iter_mut().find(|s| s.column == column) {
+                let more = (title.unwrap_or(0.0) - s.width).max(0.0);
+                if more <= spare {
+                    s.width += more;
+                    spare -= more;
+                }
+            }
+        }
         shown
     }
 
@@ -105,6 +119,10 @@ impl Fit {
         let size = of.1.text();
         let resized = self.of.is_none_or(|o| o.1 != of.1);
         self.of = Some(of);
+        if self.titles.is_empty() {
+            let title = |c: &Column| super::table::title_width(ui, c.info().title);
+            self.titles = Column::ALL.iter().map(title).collect();
+        }
         if rows.is_empty() {
             return;
         }
@@ -123,7 +141,7 @@ impl Fit {
 }
 
 /// As wide as this text will be, without drawing it.
-fn width(ui: &Ui, text: &str, font: &FontId) -> f32 {
+pub(super) fn width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.fonts_mut(|f| text.chars().map(|c| f.glyph_width(font, c)).sum())
 }
 

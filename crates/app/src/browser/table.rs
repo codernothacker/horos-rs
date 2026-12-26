@@ -350,6 +350,16 @@ pub fn more_columns() -> Vec<Shown> {
 pub(super) const INDENT: f32 = 26.0;
 /// All but the name, which is what one looks for.
 const VALUE: Color32 = Color32::from_rgb(0xdc, 0xe1, 0xe8);
+/// Size of the titles, and the room for the mark of the order beside one.
+const TITLE: f32 = 12.0;
+const ARROW: f32 = 12.0;
+
+/// The width of a column that shows the whole title, also when the list is in its order.
+pub(super) fn title_width(ui: &Ui, title: &str) -> f32 {
+    let text = super::fit::width(ui, title, &crate::look::text(TITLE, Weight::Medium));
+    // The glyphs are placed on whole pixels.
+    (text + 2.0 * PADDING + ARROW + 3.0).ceil()
+}
 
 impl Browser {
     pub(super) fn table(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
@@ -523,9 +533,9 @@ impl Browser {
             } else {
                 DIM
             };
-            let arrow = if sorted { 12.0 } else { 0.0 };
+            let arrow = if sorted { ARROW } else { 0.0 };
             let room = width - 2.0 * PADDING - arrow;
-            let galley = widgets::line(ui, info.title, 12.0, Weight::Medium, color, room);
+            let galley = widgets::line(ui, info.title, TITLE, Weight::Medium, color, room);
             let text = galley.size();
             if galley.elided {
                 response.clone().on_hover_text(info.title);

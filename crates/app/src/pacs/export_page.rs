@@ -11,7 +11,7 @@ use super::{Answer, Common};
 use crate::feature::{FeatureContext, Request};
 use crate::roi::copies;
 use crate::theme;
-use eframe::egui::{self, Frame, RichText, ScrollArea, Sense, Ui};
+use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Sense, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -587,7 +587,9 @@ pub fn effects_ui(ui: &mut Ui, profile: &Profile, rois: &copies::Choice) {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(name).strong().color(color));
                 for line in lines {
-                    ui.label(RichText::new(format!("•  {line}")).size(12.0));
+                    // Columns stretch the lines of a text to the whole width.
+                    let text = RichText::new(format!("•  {line}")).size(12.0);
+                    ui.with_layout(Layout::top_down(Align::LEFT), |ui| ui.label(text));
                 }
             });
     };

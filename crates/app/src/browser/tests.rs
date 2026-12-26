@@ -2014,3 +2014,24 @@ fn a_comment_with_lines_opens_in_the_dialog() {
     assert_eq!(row.more_comments[1], "One\ntwo three");
     assert_eq!(row.comment, "The first");
 }
+
+#[test]
+fn a_wide_list_shows_the_whole_titles() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    // Room for all of them and more.
+    p.set_size(egui::vec2(3400.0, 1000.0));
+    idle(&mut p);
+    p.run_steps(3);
+    let shown = app(&mut p).browser.columns.clone();
+    assert_eq!(shown.len(), super::table::Column::RANKS.len());
+    let ctx = p.ctx.clone();
+    let font = crate::look::text(12.0, crate::look::Weight::Medium);
+    for s in shown {
+        let title = s.column.info().title.to_owned();
+        let color = egui::Color32::WHITE;
+        let text = ctx.fonts_mut(|f| f.layout_no_wrap(title.clone(), font.clone(), color));
+        let room = s.width - 2.0 * super::split::PADDING;
+        assert!(room >= text.size().x, "{title}: {room}");
+    }
+}
