@@ -7,7 +7,7 @@ use egui_kittest::kittest::Queryable;
 use std::sync::Arc;
 use viewer_engine::{Command, Zoom};
 use viewer_roi::{Point, Roi, Shape, Spacing, angle_degrees};
-use viewer_roi_tools::Tool;
+use viewer_roi_tools::{Change, Tool};
 use viewer_types::{Frame, Pixels};
 
 pub fn program(folder: &std::path::Path) -> Program {
@@ -64,7 +64,7 @@ pub fn button(p: &mut Program, pos: Pos2, pressed: bool, modifiers: Modifiers) {
     p.step();
 }
 
-fn pull_with(p: &mut Program, points: &[(f64, f64)], modifiers: Modifiers) {
+pub fn pull_with(p: &mut Program, points: &[(f64, f64)], modifiers: Modifiers) {
     let points: Vec<Pos2> = points.iter().map(|(x, y)| at(p, *x, *y)).collect();
     p.hover_at(points[0]);
     p.step();
@@ -131,6 +131,16 @@ struct Lie {
     turn: f64,
 }
 
+/// Nothing is left that a tool could take hold of.
+fn clear(p: &mut Program) {
+    let rois = rois(p);
+    let key = rois.active_canvas().unwrap().key;
+    let all = rois.document.rois(key).map(|(id, _)| Change::Remove { id });
+    let all: Vec<Change> = all.collect();
+    rois.document.apply(all).unwrap();
+    p.step();
+}
+
 /// Draws one of every kind, and checks points and values against the library.
 fn draw_all(p: &mut Program, lie: Lie) {
     study(p).apply(Command::Reset);
@@ -145,6 +155,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     let (a, b) = ((90.0, 70.0), (130.0, 100.0));
     let points = |p: &mut Program| last(p).shape.handles();
 
+    clear(p);
     take(p, Key::L);
     pull(p, &[a, (100.0, 90.0), b]);
     let h = points(p);
@@ -158,11 +169,13 @@ fn draw_all(p: &mut Program, lie: Lie) {
         "{length} {lie:?}"
     );
 
+    clear(p);
     take(p, Key::W);
     pull(p, &[a, b]);
     assert!(matches!(last(p).shape, Shape::Arrow { .. }));
     near(points(p)[0], a);
 
+    clear(p);
     take(p, Key::Q);
     pull(p, &[a, b]);
     let Shape::Rect { a: from, b: to } = last(p).shape else {
@@ -171,6 +184,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     near(from, a);
     near(to, b);
 
+    clear(p);
     take(p, Key::C);
     pull(p, &[(100.0, 80.0), (120.0, 95.0)]);
     let Shape::Oval { center, rx, ry } = last(p).shape else {
@@ -179,6 +193,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     near(center, (100.0, 80.0));
     near(Point::new(rx, ry), (20.0, 15.0));
 
+    clear(p);
     take(p, Key::A);
     for (x, y) in [(90.0, 70.0), (100.0, 100.0), (130.0, 100.0)] {
         click(p, x, y);
@@ -189,6 +204,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     let by_hand = 180.0 - (24.0_f64 / 5.0).atan().to_degrees();
     assert!((angle - by_hand).abs() < 0.1, "{angle} {by_hand} {lie:?}");
 
+    clear(p);
     take(p, Key::Y);
     for (x, y) in [(80.0, 70.0), (120.0, 70.0), (80.0, 100.0), (120.0, 90.0)] {
         click(p, x, y);
@@ -200,6 +216,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     near(second[0], (80.0, 100.0));
 
     for (key, closed) in [(Key::G, true), (Key::U, false)] {
+        clear(p);
         take(p, key);
         let corners = [(80.0, 70.0), (120.0, 75.0), (110.0, 100.0), (85.0, 95.0)];
         for (x, y) in corners {
@@ -216,6 +233,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
         assert_eq!(shape.handles().len(), 4);
     }
 
+    clear(p);
     take(p, Key::D);
     pull(
         p,
@@ -224,6 +242,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     assert!(matches!(last(p).shape, Shape::Pencil(_)), "{lie:?}");
     near(points(p)[1], (110.0, 72.0));
 
+    clear(p);
     take(p, Key::X);
     click(p, 101.0, 83.0);
     let Shape::Point(point) = last(p).shape else {
@@ -231,6 +250,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     };
     near(point, (101.0, 83.0));
 
+    clear(p);
     take(p, Key::B);
     pull(p, &[(90.0, 80.0), (110.0, 80.0)]);
     let Shape::Brush(mask) = last(p).shape.clone() else {
@@ -247,6 +267,7 @@ fn draw_all(p: &mut Program, lie: Lie) {
     };
     assert!(mask.count() < before && !mask.contains(100, 80), "{lie:?}");
 
+    clear(p);
     take(p, Key::T);
     click(p, 95.0, 90.0);
     let Shape::Text { at, .. } = last(p).shape else {
@@ -261,7 +282,6 @@ fn draw_all(p: &mut Program, lie: Lie) {
 fn every_tool_draws_where_the_pointer_is() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
-    let mut drawn = 0;
     for lie in [
         Lie {
             zoom: 0.5,
@@ -290,9 +310,7 @@ fn every_tool_draws_where_the_pointer_is() {
         },
     ] {
         draw_all(&mut p, lie);
-        // Every kind once; the eraser changes the brush.
-        drawn += 12;
-        assert_eq!(rois(&mut p).on_image(0).len(), drawn, "{lie:?}");
+        assert_eq!(rois(&mut p).on_image(0).len(), 1, "{lie:?}");
         p.key_press(Key::Escape);
         p.step();
         p.key_press(Key::Escape);
@@ -667,7 +685,9 @@ fn values_cover_no_text_of_the_image() {
     let draw = |p: &mut Program, at: &[f64]| {
         rois(p).set_tool(Some(Tool::Oval));
         p.step();
-        pull(p, &[(at[0], at[1]), (at[0] + 16.0, at[1] + 12.0)]);
+        // Also where the values of another one are.
+        let to = (at[0] + 16.0, at[1] + 12.0);
+        pull_with(p, &[(at[0], at[1]), to], Modifiers::SHIFT);
     };
     for at in &places {
         draw(&mut p, at);
@@ -679,4 +699,57 @@ fn values_cover_no_text_of_the_image() {
         draw(&mut p, at);
         free(&mut p, 2 * (i + 1), &format!("{} at once", i + 1));
     }
+}
+
+/// With the events of a real mouse, and a tool that draws.
+#[test]
+fn ctrl_moves_and_alt_windows_while_a_tool_is_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    take(&mut p, Key::L);
+    until_described(&mut p);
+    let mut held = |keys: Modifiers| {
+        let from = at(&mut p, 20.0, 20.0);
+        let to = from + vec2(30.0, 12.0);
+        let looks = |p: &mut Program| {
+            let content = study(p).active().unwrap();
+            let window = content.viewport.windowing().unwrap().window;
+            let place = content.viewport.view().unwrap().center;
+            (
+                place,
+                [window.center, window.width],
+                rois(p).on_image(0).len(),
+            )
+        };
+        let before = looks(&mut p);
+        p.event(Event::ModifiersChanged(keys));
+        for (pos, pressed) in [(from, Some(true)), (to, None), (to, Some(false))] {
+            p.event(Event::PointerMoved(pos));
+            if let Some(pressed) = pressed {
+                p.event(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: keys,
+                });
+            }
+            p.step();
+        }
+        p.event(Event::ModifiersChanged(Modifiers::NONE));
+        p.step();
+        let after = looks(&mut p);
+        [
+            before.0 != after.0,
+            before.1 != after.1,
+            before.2 != after.2,
+        ]
+    };
+    let [moved, windowed, drawn] = [
+        [true, false, false],
+        [false, true, false],
+        [false, false, true],
+    ];
+    assert_eq!(held(Modifiers::COMMAND), moved);
+    assert_eq!(held(Modifiers::ALT), windowed);
+    assert_eq!(held(Modifiers::NONE), drawn);
 }

@@ -762,6 +762,7 @@ impl Rois {
                 id: card.wanted.id,
                 rect: at,
                 base: card.wanted.base(),
+                card: card.card,
                 lines: card.lines,
             });
         }

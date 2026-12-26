@@ -198,6 +198,8 @@ pub struct Label {
     pub rect: Rect,
     /// Where it would be if it was in nobody's way. The user moves it from there.
     base: egui::Pos2,
+    /// Nothing of the image can be seen below it.
+    card: bool,
     pub lines: Vec<String>,
 }
 

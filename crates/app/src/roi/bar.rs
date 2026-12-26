@@ -64,16 +64,16 @@ fn help(tool: Tool) -> &'static str {
             "Drag the line A. B and C stand on it, and their ends can be moved. A click makes one of \
              a usual size."
         }
-        Tool::Rect => "Drag from corner to corner. Shift: square. Alt: from the centre.",
-        Tool::Oval => "Drag from the centre. Shift: circle. Alt: from corner to corner.",
+        Tool::Rect => "Drag from corner to corner. Then Shift: square, Alt: from the centre.",
+        Tool::Oval => "Drag from the centre. Then Shift: circle, Alt: from corner to corner.",
         Tool::ClosedPolygon | Tool::OpenPolygon => {
             "Click for every point. Double-click or Enter ends it."
         }
         Tool::Pencil => "Drag along the outline.",
         Tool::Point => "Click.",
         Tool::Text => "Click, then write in the field above.",
-        Tool::Brush => "Paint. Ctrl or Cmd erases.",
-        Tool::Eraser => "Erase from brushes. Ctrl or Cmd paints.",
+        Tool::Brush => "Paint. Ctrl or Cmd on something painted erases. Shift paints another ROI.",
+        Tool::Eraser => "Erase from brushes. Ctrl or Cmd on something painted paints.",
         Tool::Repulsor => {
             "Drag near a line, a polygon or a pencil outline to push it away. The further from it \
              you begin, the larger the circle."

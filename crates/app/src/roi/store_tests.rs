@@ -1,7 +1,7 @@
 //! Saving and reopening, with a real library.
 
 use super::store::{ImageSnapshot, RoiSnapshot, SaveFailure, Snapshot, Stop, Store};
-use super::tests::{at, button, lines, program, pull, rois, settle, study, take};
+use super::tests::{at, button, lines, program, pull, pull_with, rois, settle, study, take};
 use super::value_of;
 use crate::app::App;
 use crate::films;
@@ -168,7 +168,8 @@ fn add(p: &mut Program, new: Vec<Roi>) {
 
 fn line(p: &mut Program, y: f64) {
     take(p, Key::L);
-    pull(p, &[(30.0, y), (70.0, y)]);
+    // Shift, as the values of others may be there.
+    pull_with(p, &[(30.0, y), (70.0, y)], Modifiers::SHIFT);
 }
 
 fn drawn(p: &mut Program) -> Vec<Arc<Roi>> {

@@ -71,7 +71,11 @@ impl Rois {
                     pressed,
                     modifiers: m,
                 } => {
-                    if pressed {
+                    if pressed && egui::Popup::is_any_open(ui.ctx()) {
+                        // It only closes a menu.
+                        self.grab = Some(Grab::Nothing);
+                        taken = true;
+                    } else if pressed {
                         self.press(tool, tiles, pos, modifiers(m), now);
                         taken |= self.grab.is_some();
                     } else {
@@ -93,9 +97,12 @@ impl Rois {
             if under.response.double_clicked()
                 && let Some(pos) = under.response.interact_pointer_pos()
                 && let Some(canvas) = under.canvases.iter().find(|c| c.rect.contains(pos))
-                && !self.on_label(under.tile, pos)
                 && self.can_edit()
             {
+                if let Some(id) = self.label_at(under.tile, pos) {
+                    self.took(Outcome::Open(id), Some(pos), now);
+                    continue;
+                }
                 let m = ui.input(|i| modifiers(i.modifiers));
                 let at = canvas.to_image(pos);
                 self.send(
@@ -229,11 +236,17 @@ impl Rois {
         self.label_at(tile, pos).is_some()
     }
 
-    /// Only the select tool moves them. The others draw below.
+    /// They can be moved, as nobody draws on what they cover. Brush, eraser and repulsor go on
+    /// below.
     fn label_at(&self, tile: usize, pos: Pos2) -> Option<RoiId> {
+        let paints = [Tool::Brush, Tool::Eraser, Tool::Repulsor].map(Some);
+        if paints.contains(&self.tool) || self.editor.is_active() {
+            return None;
+        }
         let mut labels = self.labels.iter().rev();
-        let at = labels.find(|l| l.tile == tile && l.rect.contains(pos))?;
-        at.id.filter(|_| self.tool == Some(Tool::Select))
+        let label = labels.find(|l| l.tile == tile && l.rect.contains(pos))?;
+        let moves = label.card || self.tool == Some(Tool::Select);
+        label.id.filter(|_| moves)
     }
 
     fn press(&mut self, tool: Tool, tiles: &[Under], pos: Pos2, m: Modifiers, now: f64) {
@@ -247,7 +260,9 @@ impl Rois {
             return;
         };
         self.grab = Some(Grab::Nothing);
-        if let Some(id) = self.label_at(under.tile, pos) {
+        let beside = m.shift && tool != Tool::Select;
+        let label = self.label_at(under.tile, pos).filter(|_| !beside);
+        if let Some(id) = label {
             self.finish_form();
             self.editor.select([id]);
             let mut labels = self.labels.iter();
@@ -275,7 +290,10 @@ impl Rois {
                 image: &facts.info,
                 scale: canvas.scale(),
             };
-            if tool == Tool::Select {
+            if m.alt || m.command {
+                // The image can still be moved.
+                self.grab = None;
+            } else if tool == Tool::Select {
                 // Looking is allowed.
                 let hit = self.editor.hit(&self.document, view, at);
                 self.editor.select(hit.map(|h| h.0));
@@ -336,14 +354,47 @@ impl Rois {
         }
     }
 
+    /// What a press there would do: something with an ROI, or with the image while Ctrl or Alt
+    /// is held.
+    fn tells(&self, ui: &Ui, canvas: &Canvas, pos: Pos2) -> Option<CursorIcon> {
+        if self.grab.is_some() || self.editor.is_active() {
+            return None;
+        }
+        let facts = self.images.facts(canvas.key)?;
+        let view = View {
+            image: &facts.info,
+            scale: canvas.scale(),
+        };
+        let m = ui.input(|i| modifiers(i.modifiers));
+        let p = Pointer {
+            at: canvas.to_image(pos),
+            modifiers: m,
+        };
+        if self.editor.is_for_viewer(&self.document, view, p) {
+            let moves = m.command && !m.alt;
+            return Some(if moves {
+                CursorIcon::Grab
+            } else {
+                CursorIcon::Default
+            });
+        }
+        let (_, hit) = self.editor.grip_of_tool(&self.document, view, p)?;
+        Some(match hit {
+            Hit::Handle(_) => CursorIcon::PointingHand,
+            _ => CursorIcon::Move,
+        })
+    }
+
     fn cursor(&mut self, ui: &Ui, tool: Tool, tiles: &[Under]) {
         let hovered = tiles.iter().find(|u| u.response.contains_pointer());
         let (Some(under), Some(pos)) = (hovered, ui.input(|i| i.pointer.latest_pos())) else {
             return;
         };
         let canvas = under.canvases.iter().find(|c| c.rect.contains(pos));
+        let told = canvas.and_then(|c| self.tells(ui, c, pos));
         let icon = match tool {
-            Tool::Select if self.on_label(under.tile, pos) => CursorIcon::Grab,
+            _ if self.on_label(under.tile, pos) => CursorIcon::Grab,
+            _ if told.is_some() => told.unwrap_or_default(),
             Tool::Select => {
                 let facts = canvas.and_then(|c| Some((c, self.images.facts(c.key)?)));
                 let hit = facts.and_then(|(c, facts)| {
@@ -392,6 +443,7 @@ impl Rois {
         for (i, point) in points.iter().enumerate() {
             let (p, pos) = steps(point);
             if i == 0 || clicks {
+                self.editor.draw_anew();
                 done &= self.send(&canvas, Event::Down(p), pos, 0.0);
             } else {
                 done &= self.send(&canvas, Event::Move(p), pos, 0.0);

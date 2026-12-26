@@ -173,7 +173,7 @@ fn act_of(id: &str) -> Option<Act> {
 /// The groups of the list that are about a view.
 const SHOWN: [&str; 6] = ["Everywhere", "Images", "View", "Window", "Mouse", "ROIs"];
 
-const MOUSE: [(&str, &str); 16] = [
+const MOUSE: [(&str, &str); 20] = [
     ("Wheel", "Change the image"),
     (
         "Drag",
@@ -181,7 +181,11 @@ const MOUSE: [(&str, &str); 16] = [
     ),
     (
         "Right-drag",
-        "The tool chosen for the right button, at first zoom (it moved the image before)",
+        "The tool chosen for the right button, at first zoom",
+    ),
+    (
+        "Right-click",
+        "The menu of the image, or of the ROI under the pointer",
     ),
     ("Alt + drag", "Window: right widens, up raises the level"),
     ("Ctrl or Cmd + drag", "Move the image"),
@@ -201,8 +205,17 @@ const MOUSE: [(&str, &str); 16] = [
     ("Drag a series", "Into the tile where it is dropped"),
     (
         "Drag with an ROI tool",
-        "Draw, or move an ROI and its values",
+        "Draw. On a line, a point or the values of an ROI: change or move that one",
     ),
+    (
+        "Shift + drag with an ROI tool",
+        "Always a new one, also on another ROI",
+    ),
+    (
+        "Ctrl or Alt + drag with an ROI tool",
+        "Beside all ROIs: move the image, or its window",
+    ),
+    ("Ctrl or Cmd + brush", "On something painted: erase"),
     ("Enter, Del", "End a polygon, delete a point or an ROI"),
     (
         "Copy, paste",
