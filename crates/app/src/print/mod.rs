@@ -83,7 +83,7 @@ pub type Dialog = fn(&Tasks, u32, Post<Answer>) -> Result<(), String>;
 pub struct Print {
     pub pages: BTreeMap<u32, PrintPage>,
     /// Number of the newest tab.
-    last: u32,
+    pub last: u32,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
     /// None where only files can be written.
     pub printing: Option<Arc<dyn Printing>>,

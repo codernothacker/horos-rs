@@ -203,6 +203,7 @@ pub struct Label {
     /// Nothing of the image can be seen below it.
     card: bool,
     /// The line from the outline of its ROI, where there is one.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests look where it goes"))]
     tie: places::Tie,
     pub lines: Vec<String>,
 }
