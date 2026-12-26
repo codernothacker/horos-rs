@@ -8,6 +8,7 @@
 //! Positions in an image are in pixels, with an integer in the middle of a pixel. Positions in
 //! the patient are in mm, as in DICOM.
 
+use super::hand::{Moment, Way};
 use super::{Picture, Stage, Step};
 use crate::app::App;
 use crate::feature::{Command as Ask, FeatureTab, Kind, Request};
@@ -121,7 +122,66 @@ enum Do {
         /// has at least this value.
         remove: Option<([f64; 3], f64)>,
     },
+    /// The mouse, the wheel and keys, as a person uses them, on the first image of a tile.
+    Hand {
+        tile: usize,
+        /// `ctrl`, `alt` and `shift`, held all the time.
+        #[serde(default)]
+        hold: Vec<String>,
+        moves: Vec<Gesture>,
+    },
     Close,
+}
+
+/// Places are in pixels of the image.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Gesture {
+    Drag([[f64; 2]; 2]),
+    RightDrag([[f64; 2]; 2]),
+    Click([f64; 2]),
+    RightClick([f64; 2]),
+    DoubleClick([f64; 2]),
+    /// Notches; above 0 is away from the user.
+    Wheel([f64; 2], i32),
+    /// A letter or `Escape`, without the keys that are held.
+    #[serde(deserialize_with = "key")]
+    Key(egui::Key),
+}
+
+fn key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<egui::Key, D::Error> {
+    let name = String::deserialize(d)?;
+    egui::Key::from_name(&name).ok_or_else(|| serde::de::Error::custom("no such key"))
+}
+
+fn way(view: &StudyView, tile: usize, hold: &[String], moves: &[Gesture]) -> Result<Way, String> {
+    use egui::PointerButton::{Primary, Secondary};
+    let mut keys = egui::Modifiers::NONE;
+    for name in hold {
+        keys = keys.plus(match name.as_str() {
+            "ctrl" => egui::Modifiers::COMMAND,
+            "alt" => egui::Modifiers::ALT,
+            "shift" => egui::Modifiers::SHIFT,
+            other => return Err(format!("no key {other} can be held")),
+        });
+    }
+    let at = |[x, y]: [f64; 2]| {
+        let place = view.rois().to_screen(tile, viewer_roi::Point::new(x, y));
+        place.ok_or("no image in the tile")
+    };
+    let mut way = Way::default();
+    for gesture in moves {
+        match *gesture {
+            Gesture::Drag([from, to]) => way.drag(at(from)?, at(to)?, Primary, keys),
+            Gesture::RightDrag([from, to]) => way.drag(at(from)?, at(to)?, Secondary, keys),
+            Gesture::Click(p) => way.click(at(p)?, Primary, 1),
+            Gesture::RightClick(p) => way.click(at(p)?, Secondary, 1),
+            Gesture::DoubleClick(p) => way.click(at(p)?, Primary, 2),
+            Gesture::Wheel(p, notches) => way.wheel(at(p)?, notches, keys),
+            Gesture::Key(key) => way.key(key, egui::Modifiers::NONE),
+        }
+    }
+    Ok(way)
 }
 
 /// The middle of the first pixel, and the directions along a row and down a column.
@@ -157,6 +217,7 @@ pub fn steps(file: Option<&Path>) -> Result<Vec<Box<dyn Step>>, String> {
             tab,
             stage: 0,
             walked: Vec::new(),
+            way: None,
         }));
     }
     Ok(steps)
@@ -175,6 +236,8 @@ struct Work {
     stage: u32,
     /// Images that were on the screen, one after the other.
     walked: Vec<usize>,
+    /// The rest of a [`Do::Hand`].
+    way: Option<std::vec::IntoIter<Moment>>,
 }
 
 impl Step for Work {
@@ -235,6 +298,10 @@ impl Step for Work {
                 self.open_tab(stage, app, Kind::Volume3d, Ask::OpenSeries(series));
             }
             Do::Close => leave(stage, app),
+            Do::Hand { tile, hold, moves } => {
+                let view = stage.view(app).ok_or("no open study")?;
+                self.way = Some(way(view, *tile, hold, moves)?.moments());
+            }
             Do::Order { .. } | Do::Image { .. } => {}
         }
         Ok(())
@@ -244,8 +311,23 @@ impl Step for Work {
         &mut self,
         stage: &mut Stage,
         app: &mut App,
-        _: &egui::Context,
+        ctx: &egui::Context,
     ) -> Result<bool, String> {
+        if let Some(way) = &mut self.way {
+            ctx.request_repaint();
+            match way.next() {
+                Some(now) => {
+                    stage.input();
+                    now.send(ctx);
+                    return Ok(false);
+                }
+                None if self.stage < 4 => {
+                    self.stage += 1;
+                    return Ok(false);
+                }
+                None => {}
+            }
+        }
         let settled = stage.settled(app) && app.views_settled() && app.pictures_ready();
         // Links and lines wait for the positions of all images.
         let is_placed = |view: ViewId| {
@@ -337,7 +419,9 @@ impl Step for Work {
                 stage.input();
                 Ok(false)
             }
-            Do::Order { .. } | Do::Image { .. } | Do::Match | Do::Close => Ok(true),
+            Do::Order { .. } | Do::Image { .. } | Do::Match | Do::Close | Do::Hand { .. } => {
+                Ok(true)
+            }
         }
     }
 
@@ -385,6 +469,17 @@ impl Step for Work {
                     "said": scene.marked_text(),
                     "notices": scene.notices(),
                     "drafts_ms": scene.picture.steps,
+                })
+            }
+            Do::Hand { tile, .. } => {
+                let view = stage.view(app).ok_or("no open study")?;
+                let shapes = view.rois().on_image(*tile);
+                let labels = view.rois().labels().iter();
+                json!({
+                    "shown": shown(stage, app),
+                    "alone": view.is_enlarged(),
+                    "rois": shapes.iter().map(|r| format!("{:?}", r.shape)).collect::<Vec<_>>(),
+                    "texts": labels.map(|l| l.lines.clone()).collect::<Vec<_>>(),
                 })
             }
             Do::Close => json!({}),
@@ -772,8 +867,11 @@ mod tests {
              "points": [[1, 1, 1]], "window": null, "slab": [5, "max"]},
             {"name": "i", "do": "volume", "series": "1.1", "mode": "volume", "from": "front",
              "window": [250, 500], "remove": [[1, 2, 3], 250]},
+            {"name": "k", "do": "hand", "tile": 0, "hold": ["ctrl"], "moves": [
+             {"drag": [[1, 2], [3, 4.5]]}, {"wheel": [[1, 2], -3]}, {"key": "L"},
+             {"double_click": [5, 5]}, {"right_click": [5, 5]}]},
             {"name": "j-2", "do": "close"}]}"#;
-        assert_eq!(read(text), Ok(10));
+        assert_eq!(read(text), Ok(11));
     }
 
     #[test]

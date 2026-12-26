@@ -102,6 +102,8 @@ pub enum FlowPart {
     Contours,
     /// What is covered around the images.
     Shutter,
+    /// The viewer with the mouse, the wheel and keys that are held.
+    Hand,
     /// The settings for PET, and two series in one image.
     Pet,
     Documents,
@@ -316,6 +318,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "output" => FlowPart::Output,
                         "arrange" => FlowPart::Arrange,
                         "phases" => FlowPart::Phases,
+                        "hand" => FlowPart::Hand,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

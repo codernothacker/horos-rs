@@ -917,7 +917,7 @@ impl StudyView {
         self.active
     }
 
-    #[cfg(test)]
+    /// For `--flow` and tests: one tile has all the place.
     pub fn is_enlarged(&self) -> bool {
         self.enlarged.is_some()
     }
