@@ -126,12 +126,19 @@ impl Cover {
         to_pixel: &Affine2,
         edge: f64,
     ) -> Vec<[u32; 4]> {
+        let blocks = Blocks::of(self);
+        let [[a, _], [c, _]] = to_pixel.m;
         let part = |rows: Range<u32>| {
             let mut out = Vec::new();
             for y in rows {
                 let mut from = None;
-                for x in 0..=size[0] {
-                    let on = x < size[0] && self.covers(to_pixel.apply(middle([x, y])), edge);
+                let mut x = 0;
+                while x < size[0] {
+                    let at = to_pixel.apply(middle([x, y]));
+                    // Many dots at once where all pixels around are alike.
+                    let (on, count) = blocks
+                        .run(at, [a, c], edge)
+                        .unwrap_or_else(|| (self.covers(at, edge), 1));
                     match (on, from) {
                         (true, None) => from = Some(x),
                         (false, Some(first)) => {
@@ -140,7 +147,9 @@ impl Cover {
                         }
                         _ => {}
                     }
+                    x = x.saturating_add(count);
                 }
+                out.extend(from.map(|first| [first, y, size[0], y + 1]));
             }
             out
         };
@@ -163,6 +172,71 @@ impl Cover {
     }
 }
 
+/// Squares of pixels, each of them all covered, all free, or neither.
+struct Blocks {
+    columns: usize,
+    all: Vec<Option<bool>>,
+}
+
+impl Blocks {
+    const SIDE: u32 = 32;
+
+    fn of(cover: &Cover) -> Self {
+        let [columns, rows] = cover.size().map(|v| v.div_ceil(Self::SIDE) as usize);
+        let mut covered = vec![0; columns * rows];
+        for [left, top, right, low] in cover.pieces() {
+            // How many pixels of a piece are in each block.
+            let parts = |from: u32, to: u32| {
+                (from / Self::SIDE..to.div_ceil(Self::SIDE)).map(move |i| {
+                    let first = i * Self::SIDE;
+                    (i as usize, to.min(first + Self::SIDE) - from.max(first))
+                })
+            };
+            for (row, height) in parts(*top, *low) {
+                for (column, width) in parts(*left, *right) {
+                    covered[row * columns + column] += width * height;
+                }
+            }
+        }
+        let state = |n| match n {
+            0 => Some(false),
+            n if n == Self::SIDE * Self::SIDE => Some(true),
+            _ => None,
+        };
+        Self {
+            columns,
+            all: covered.into_iter().map(state).collect(),
+        }
+    }
+
+    /// Whether the dot at this place of the image is covered, and as many after it that are
+    /// `step` apart. `None` where that has to be asked for this dot alone.
+    fn run(&self, at: [f64; 2], step: [f64; 2], edge: f64) -> Option<(bool, u32)> {
+        let side = f64::from(Self::SIDE);
+        let block = at.map(|v| ((v + 0.5) / side).floor());
+        let mut count = f64::from(u32::MAX);
+        for i in 0..2 {
+            // Not up to the ends, where the next block counts too.
+            let low = block[i] * side - 0.5 + 2.0 * edge;
+            let high = low + side - 4.0 * edge;
+            if !(low..=high).contains(&at[i]) {
+                return None;
+            }
+            if step[i] != 0.0 {
+                let end = if step[i] > 0.0 { high } else { low };
+                count = count.min(((end - at[i]) / step[i]).floor() + 1.0);
+            }
+        }
+        // Beside the image nothing is covered.
+        let mut on = Some(false);
+        if block.iter().all(|v| *v >= 0.0) && block[0] < self.columns as f64 {
+            let place = block[1] as usize * self.columns + block[0] as usize;
+            on = self.all.get(place).copied().unwrap_or(on);
+        }
+        Some((on?, count.max(1.0) as u32))
+    }
+}
+
 fn middle(dot: [u32; 2]) -> [f64; 2] {
     dot.map(|v| f64::from(v) + 0.5)
 }
@@ -170,6 +244,7 @@ fn middle(dot: [u32; 2]) -> [f64; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use viewer_dicom_core::{Shutter, ShutterShape};
 
     /// Columns 4 and 5 of 8 are free. The middles of the dots lie between two columns.
     #[test]
@@ -195,12 +270,65 @@ mod tests {
         assert_eq!(free(-0.5), [3, 4]);
     }
 
+    /// In an image with many blocks of pixels, some of them all covered and some all free.
+    #[test]
+    fn dots_of_a_turned_image_are_the_same_in_whole_blocks() {
+        use crate::ViewTransform;
+        let header = FrameHeader {
+            width: 300,
+            height: 250,
+            ..FrameHeader::default()
+        };
+        let mut shapes = vec![
+            ShutterShape::Circle {
+                column: 140.0,
+                row: 120.0,
+                radius: 95.0,
+            },
+            ShutterShape::Polygon([[150.0, 2.0], [290.0, 100.0], [90.0, 240.0]].into()),
+        ];
+        // Free is only what is free in both.
+        shapes.push(ShutterShape::Rectangle {
+            columns: [64.0, 255.0],
+            rows: [40.0, 223.0],
+        });
+        let shutter = Arc::new(Shutter { shapes, gray: 0 });
+        let by_hand = false;
+        let cover = Covering { shutter, by_hand }.cover(&header).unwrap();
+        let blocks = Blocks::of(&cover).all;
+        assert!(blocks.contains(&Some(true)) && blocks.contains(&Some(false)));
+        let size = [401, 300];
+        for zoom in [0.03, 0.7, 1.0, 5.3] {
+            for degrees in [0.01, 33.0, 45.0, 135.0, 200.0, 301.0] {
+                for flip_v in [false, true] {
+                    let view = ViewTransform {
+                        center: [150.0, 130.5],
+                        zoom,
+                        rotation: f64::to_radians(degrees),
+                        flip_h: false,
+                        flip_v,
+                        pixel_aspect: 1.2,
+                    };
+                    let to_pixel = view.screen_to_pixel(size.map(f64::from));
+                    let mut dots = vec![[1.0; 3]; (size[0] * size[1]) as usize];
+                    cover.draw(&mut dots, size, &to_pixel);
+                    let mut filled = vec![[1.0; 3]; dots.len()];
+                    for [left, top, right, low] in cover.areas(size, &to_pixel) {
+                        assert_eq!(low, top + 1);
+                        let row = (top * size[0]) as usize;
+                        filled[row + left as usize..row + right as usize].fill([0.0; 3]);
+                    }
+                    assert!(filled == dots, "{zoom} {degrees} {flip_v}");
+                }
+            }
+        }
+    }
+
     /// Fitted, enlarged, turned and mirrored, also with middles of dots exactly on edges of
     /// pixels, as in a tile with an odd width.
     #[test]
     fn whole_dots_are_those_of_the_reference() {
         use crate::ViewTransform;
-        use viewer_dicom_core::{Shutter, ShutterShape};
         let header = FrameHeader {
             width: 60,
             height: 45,
