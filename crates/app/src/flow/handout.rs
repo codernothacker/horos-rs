@@ -4,13 +4,17 @@
 use super::data::Size;
 use super::{Picture, Stage, Step};
 use crate::app::App;
-use crate::feature::{FeatureContext, FeatureTab, Kind, Request};
+use crate::feature::{Command, FeatureContext, FeatureTab, Kind, Request};
 use crate::handout::Copied;
+use crate::made::To;
 use crate::movie::{MoviePage, ask_marked};
+use crate::print::page::Report;
 use eframe::egui;
 use viewer_engine::Command as Change;
 use viewer_library::StudyId;
+use viewer_mpr::{Command as Move, View};
 use viewer_roi_tools::Tool;
+use viewer_types::Vec3;
 
 type Begin = fn(&mut App, &mut Stage) -> Result<(), String>;
 /// What the report says, as soon as it is done.
@@ -339,6 +343,164 @@ fn now(_: &mut App) -> Result<Option<String>, String> {
     Ok(Some(String::new()))
 }
 
+/// The tilted slices as a volume, in the first window of this kind.
+struct Volume(Kind);
+
+impl Step for Volume {
+    fn name(&self) -> String {
+        match self.0 {
+            Kind::Mpr => "mpr".into(),
+            Kind::Cpr => "curved-mpr".into(),
+            _ => "3d".into(),
+        }
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let study = study(app)?;
+        let library = app.library().ok_or("no library")?;
+        let all = library.series(study).map_err(|e| e.to_string())?;
+        let series = all.iter().find(|s| s.description == "Tilted slices");
+        let series = series.ok_or("the series is missing")?.id;
+        stage.view = None;
+        stage.tab = Some(FeatureTab(self.0, 1));
+        app.request(Request::To(self.0, Command::OpenSeries(series)));
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let there = app.feature_window(FeatureTab(self.0, 1)) == Some(false);
+        Ok(there && stage.settled(app))
+    }
+}
+
+/// In the middle of a slice, from 0.
+fn middle_of(slice: f64, column: f64) -> Vec3 {
+    const FIRST: Vec3 = [-30.0, -40.0, 12.0];
+    const ROW: Vec3 = [0.8, 0.6, 0.0];
+    const COLUMN: Vec3 = [-0.36, 0.48, 0.8];
+    const NORMAL: Vec3 = [0.48, -0.64, 0.6];
+    std::array::from_fn(|i| {
+        FIRST[i] + ROW[i] * column + COLUMN[i] * 1.5 * 45.0 + NORMAL[i] * 4.0 * slice
+    })
+}
+
+/// A length along the slices, and the plane through it.
+fn measure_volume(app: &mut App, _: &mut Stage) -> Result<(), String> {
+    let window = app.features.mpr.window_mut(1);
+    let scene = window.and_then(|w| w.scene_mut()).ok_or("no volume")?;
+    let [from, to] = [middle_of(1.0, 21.0), middle_of(5.0, 21.0)];
+    scene.apply(Move::MoveCrosshair {
+        to: std::array::from_fn(|i| (from[i] + to[i]) / 2.0),
+    });
+    // Along the rows of the slices, which are those of the plane.
+    let [a, b] = [-9.0, 9.0].map(|by| middle_of(3.0, 21.0 + by));
+    scene.keep_measure(View::Axial, vec![a, b]);
+    scene.active = View::Axial;
+    Ok(())
+}
+
+fn path(app: &mut App, _: &mut Stage) -> Result<(), String> {
+    let window = app.features.cpr.window_mut(1).ok_or("no window")?;
+    let bend = [0.0, 3.0, 5.0, 3.0, 0.0];
+    let points = bend.iter().enumerate();
+    let points: Vec<Vec3> = points
+        .map(|(i, by)| middle_of(i as f64 * 1.75, 21.0 + by))
+        .collect();
+    match window.curve.replace(&points) {
+        true => Ok(()),
+        false => Err("the path was refused".into()),
+    }
+}
+
+/// From the menu of the program, which prints what is in front.
+struct HandOn(Kind, To);
+
+impl Step for HandOn {
+    fn name(&self) -> String {
+        let what = match self.0 {
+            Kind::Mpr => "plane",
+            Kind::Cpr => "curved",
+            _ => "3d",
+        };
+        match self.1 {
+            To::Paper => format!("{what}-on-paper"),
+            _ => format!("{what}-for-mail"),
+        }
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let pages = match self.1 {
+            To::Paper => app.features.print.pages.len(),
+            _ => app.features.movie.pages.len(),
+        };
+        let kind = match self.1 {
+            To::Paper => Kind::Print,
+            _ => Kind::Movie,
+        };
+        stage.tab = Some(FeatureTab(kind, pages as u32 + 1));
+        app.request(Request::To(self.0, Command::HandOn(1, self.1)));
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let there = stage.tab.is_some_and(|t| app.feature_window(t).is_some());
+        if !there || !stage.settled(app) {
+            return Ok(false);
+        }
+        if self.1 == To::Paper {
+            let page = app.features.print.pages.values().last().ok_or("no page")?;
+            if let Some(why) = page.trouble() {
+                return Err(why.into());
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// The pages as a file, as nothing is ever sent to a printer here.
+fn as_pdf(app: &mut App, stage: &mut Stage) -> Result<(), String> {
+    let file = stage.dir.join("curved.pdf");
+    let done = app.with_features(|f, cx| {
+        let page = f.print.pages.values_mut().last()?;
+        page.save_to(file, cx);
+        Some(())
+    });
+    done.flatten().ok_or("no page".into())
+}
+
+fn is_written(app: &mut App) -> Result<Option<String>, String> {
+    let page = app.features.print.pages.values().last().ok_or("no page")?;
+    match &page.report {
+        Some(report @ Report::Printed { missing: 0, .. }) => Ok(Some(format!("{report:?}"))),
+        Some(report) => Err(format!("{report:?}")),
+        None => Ok(None),
+    }
+}
+
+fn true_size(app: &mut App, _: &mut Stage) -> Result<(), String> {
+    let page = app.features.print.pages.values_mut().last();
+    page.ok_or("no page")?.form.true_size = true;
+    Ok(())
+}
+
 pub fn steps() -> Vec<Box<dyn Step>> {
     let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
     let wide = |points| -> Box<dyn Step> { Box::new(Wide(Size(points))) };
@@ -368,6 +530,25 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         step("rois-and-key-images", marked, ready),
         wide(1000.0),
         Box::new(New),
+        wide(1600.0),
+        Box::new(Volume(Kind::Mpr)),
+        step("measured-in-the-volume", measure_volume, now),
+        Box::new(HandOn(Kind::Mpr, To::Paper)),
+        wide(2752.0),
+        wide(1000.0),
+        step("plane-in-true-size", true_size, now),
+        wide(1600.0),
+        Box::new(HandOn(Kind::Mpr, To::Mail)),
+        wide(1000.0),
+        Box::new(Volume(Kind::Cpr)),
+        step("path", path, now),
+        Box::new(HandOn(Kind::Cpr, To::Paper)),
+        wide(1600.0),
+        step("pages-as-pdf", as_pdf, is_written),
+        Box::new(Volume(Kind::Volume3d)),
+        Box::new(HandOn(Kind::Volume3d, To::Paper)),
+        wide(1000.0),
+        wide(2752.0),
         wide(1600.0),
     ]
 }

@@ -2,6 +2,11 @@
 
 use crate::common::{Dots, Image, Source, draw};
 use crate::{Film, Layout, Paper, Rect, Scaling, Typesetter};
+use std::sync::Arc;
+use viewer_engine::{
+    CancelToken, FrameHeader, FrameMaker, FrameSource, Joined, JoinedHow, LoadError, LoadedFrame,
+};
+use viewer_types::FrameRef;
 
 const DPI: f64 = 300.0;
 const SIZE_BY_HAND: &str = "Size of the pixels calibrated by hand";
@@ -48,6 +53,22 @@ fn find(dots: &Dots, area: Rect, text: &str, size: f64, on: On) -> Option<[f64; 
     Some(at.map(|n| f64::from(n) * 25.4 / DPI))
 }
 
+/// The pixels of this image with another header.
+#[derive(Debug)]
+struct Made(FrameRef, Arc<FrameHeader>);
+
+impl FrameMaker for Made {
+    fn make(
+        &self,
+        source: &dyn FrameSource,
+        cancel: &CancelToken,
+    ) -> Result<LoadedFrame, LoadError> {
+        let mut loaded = source.decode(&self.0, cancel)?;
+        loaded.header = Arc::clone(&self.1);
+        Ok(loaded)
+    }
+}
+
 struct Page {
     film: Film,
     dots: Dots,
@@ -55,8 +76,15 @@ struct Page {
 
 impl Page {
     fn of(image: &Image, scaling: Scaling) -> Self {
+        Self::of_changed(image, scaling, |_| {})
+    }
+
+    fn of_changed(image: &Image, scaling: Scaling, change: fn(&mut FrameHeader)) -> Self {
         let mut source = Source::default();
-        let picture = source.add(image);
+        let mut picture = source.add(image);
+        change(Arc::make_mut(&mut picture.header));
+        let made = Made(picture.source.clone(), Arc::clone(&picture.header));
+        picture.maker = Some(Arc::new(made));
         let layout = Layout {
             scaling,
             ..Layout::default()
@@ -189,4 +217,24 @@ fn changed_values_are_said_also_without_the_other_texts() {
         assert!(plain.on_image(text).is_none(), "{text}");
     }
     assert!(plain.below(IN_THE_PATIENT));
+}
+
+#[test]
+fn a_computed_picture_says_what_it_is_and_that_it_has_no_scale() {
+    let image = Image {
+        spacing: None,
+        ..Image::default()
+    };
+    let page = Page::of_changed(&image, Scaling::TrueSize, |header| {
+        header.joined = Some(Joined {
+            how: JoinedHow::Computed,
+            words: "Computed: 3D picture".into(),
+        });
+    });
+    assert!(page.on_image("Computed: 3D picture").is_some());
+    assert!(
+        page.on_image("Not to scale: no single scale in it")
+            .is_some()
+    );
+    assert!(page.below(NOT_TO_SCALE) && !page.below(IN_THE_PATIENT));
 }

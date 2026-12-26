@@ -299,6 +299,12 @@ impl Feature for Mpr {
                     window.begin_with(planes);
                 }
             }
+            Command::HandOn(tab, to) => {
+                if let Some(scene) = self.windows.get_mut(&tab).and_then(|w| w.scene_mut()) {
+                    let made = scene.picture_of(&[scene.active]);
+                    bar::hand_on(scene, made, to, cx.services);
+                }
+            }
             Command::ShowPosition(series, at) => {
                 for window in self.windows.values_mut() {
                     window.show_position(series, at);

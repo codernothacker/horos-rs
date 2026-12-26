@@ -369,6 +369,13 @@ fn pet_as_suv_and_as_stored() {
     assert_eq!(suv.frame.voi_function, VoiFunction::LinearExact);
     assert!((suv.header.presets[0].width - 10.0).abs() < 1e-9);
 
+    // The same from memory, for an image that is not on the disk.
+    let source = DicomSource::new(true);
+    let unsaved = source.decode_bytes(std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(gray(&unsaved), gray(&suv));
+    assert_eq!(unsaved.header, suv.header);
+    assert!(source.decode_bytes(vec![0; 200]).is_err());
+
     let stored = decode(false);
     assert_eq!(stored.header.unit, PixelUnit::Other("Bq/ml".into()));
     assert_eq!(gray(&stored)[1], 5000.0);

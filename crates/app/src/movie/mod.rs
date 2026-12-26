@@ -258,7 +258,12 @@ impl Feature for Movie {
             Command::ForMail(command) => (*command, true),
             command => (command, false),
         };
+        let made = match &command {
+            Command::Made(made) => Some(Arc::clone(made)),
+            _ => None,
+        };
         let (purpose, study, series, shown) = match command {
+            Command::Made(made) => (Purpose::Images(Format::Jpeg), made.study, None, None),
             Command::Movie {
                 study,
                 series,
@@ -299,7 +304,7 @@ impl Feature for Movie {
         let rois = self.rois.take();
         let shown = shown.map(|s| *s);
         let mut page = MoviePage::new(
-            self.last, purpose, study, series, shown, rois, post, writing, cx,
+            self.last, purpose, study, series, shown, rois, made, post, writing, cx,
         );
         (page.for_mail, page.mark) = (for_mail, mark);
         if let Some(named) = copy {

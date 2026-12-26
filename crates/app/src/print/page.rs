@@ -9,6 +9,7 @@ use super::{Answer, Settings};
 use crate::browser::series_title;
 use crate::feature::{FeatureContext, Request};
 use crate::films;
+use crate::made::Made;
 use crate::pacs::widgets::{
     Answered, button, count, hint, main_button, named, page, page_look, part, question, title, warn,
 };
@@ -123,6 +124,8 @@ pub struct PrintPage {
     /// The images are read as long as the tab is open.
     _held: FilesHeld,
     pub shown: Option<SavedView>,
+    /// Pictures of a window for volumes, and nothing else is printed.
+    pub made: Option<Arc<Made>>,
     series: Option<Result<Vec<SeriesRow>, String>>,
 
     // The choices.
@@ -216,6 +219,7 @@ impl PrintPage {
                 None => What::AllSeries,
             },
             shown,
+            made: None,
             every: 1,
             same_part: true,
             patient: !viewer.hide_identity,
@@ -273,6 +277,16 @@ impl PrintPage {
             page.ask_printer(cx, |printing, _| Step::Usual(printing.usual()));
         }
         page
+    }
+
+    /// Prints these pictures instead of images of the study.
+    pub fn take_made(&mut self, made: Arc<Made>) {
+        [self.form.rows, self.form.columns] = made.grid();
+        self.form.landscape = self.form.columns > self.form.rows;
+        // Those of the window are measurements, and they are drawn like ROIs.
+        self.rois = true;
+        self.what = What::Shown;
+        self.made = Some(made);
     }
 
     /// Runs on another thread and answers this tab.
@@ -853,6 +867,7 @@ impl PrintPage {
             },
             same_part: self.same_part,
             smooth: self.smooth,
+            made: self.made.clone(),
         }
     }
 
@@ -947,7 +962,10 @@ impl PrintPage {
         let settings = cx.settings.viewer.rois.clone();
         self.work(cx, "print-images", move || {
             let read = || Sheet::read(&library, order.study, &settings).map(Arc::new);
-            let sheet = sheet.map_or_else(read, Ok);
+            let sheet = match order.made {
+                Some(_) => Ok(Arc::default()),
+                None => sheet.map_or_else(read, Ok),
+            };
             let rois = sheet.as_deref().ok();
             let mut last = Instant::now();
             let mut progress = |done, total| {
@@ -987,7 +1005,8 @@ impl PrintPage {
             }
             Step::Collected(number, collected, sheet) => {
                 if self.collecting.take_if(|c| c.number == number).is_some() {
-                    self.sheet = Some(sheet);
+                    // The ROIs of the study are on its images and not on those of a window.
+                    self.sheet = self.made.is_none().then_some(sheet);
                     if collected.is_err() {
                         self.film = None;
                     }
@@ -1170,6 +1189,15 @@ impl PrintPage {
 
     fn what_ui(&mut self, ui: &mut Ui, cx: &FeatureContext) {
         title(ui, "What to print");
+        if let Some(made) = &self.made {
+            ui.label(&made.title);
+            hint(
+                ui,
+                "Computed images, as they were in the window. They say so on the paper.",
+            );
+            self.notes_ui(ui);
+            return;
+        }
         let mut what = self.what;
         let rows = match &self.series {
             Some(Ok(rows)) => rows.as_slice(),
@@ -1235,13 +1263,17 @@ impl PrintPage {
                 &format!("{files} not printed, because the file cannot be read."),
             );
         }
+        self.notes_ui(ui);
+        if let Some(Err(e)) = &self.series {
+            ui.colored_label(theme::ERROR, e);
+        }
+    }
+
+    fn notes_ui(&self, ui: &mut Ui) {
         if let Some(Ok(c)) = &self.collected {
             for note in &c.notes {
                 warn(ui, note);
             }
-        }
-        if let Some(Err(e)) = &self.series {
-            ui.colored_label(theme::ERROR, e);
         }
     }
 
@@ -1304,10 +1336,11 @@ impl PrintPage {
         });
         if unknown > 0 {
             let images = count(unknown, "image is", "images are");
-            warn(
-                ui,
-                &format!("{images} not in true size, because the size of the pixels is unknown."),
-            );
+            let why = match &self.made {
+                Some(_) => "there is no single scale in it",
+                None => "the size of the pixels is unknown",
+            };
+            warn(ui, &format!("{images} not in true size, because {why}."));
         }
         ui.add_space(4.0);
         ui.checkbox(&mut self.form.text, "Text in the corners of the images");
@@ -1315,7 +1348,11 @@ impl PrintPage {
             &mut self.form.overlays,
             "Drawings that come with the images",
         );
-        ui.checkbox(&mut self.rois, "ROIs and measurements");
+        let measured = match &self.made {
+            Some(_) => "Measurements",
+            None => "ROIs and measurements",
+        };
+        ui.checkbox(&mut self.rois, measured);
         ui.checkbox(&mut self.patient, "Name, ID and date of birth");
         if !self.patient {
             hint(

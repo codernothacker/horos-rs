@@ -347,6 +347,7 @@ fn only_the_phase_on_the_screen_is_printed_as_shown() {
             every: 1,
             same_part: true,
             smooth: true,
+            made: None,
         };
         let (source, cancel) = (crate::films::source(), Default::default());
         let printed = collect(&library, &source, &order, None, &cancel, &mut |_, _| {});

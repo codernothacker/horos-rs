@@ -8,7 +8,7 @@ use crate::keys::{self, Scope};
 use crate::look::search::{self, Answer, Search};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{arrange, mail, metadata, movie, pacs, plugins, theme, toolbar, web};
+use crate::{arrange, made, mail, metadata, movie, pacs, plugins, theme, toolbar, web};
 use eframe::egui::{self, Button, Margin, MenuBar, Ui, ViewportCommand, ViewportId};
 use viewer_library::{ImageId, SeriesId, StudyId};
 
@@ -104,6 +104,16 @@ struct Front {
 impl Front {
     fn is_list(self) -> bool {
         self.tab == Some(Tab::Studies)
+    }
+
+    /// A window for volumes, which prints its own pictures and not the images of the study.
+    fn pictures(self) -> Option<FeatureTab> {
+        match self.tab {
+            Some(Tab::Feature(tab @ FeatureTab(Kind::Mpr | Kind::Cpr | Kind::Volume3d, _))) => {
+                Some(tab)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -383,6 +393,7 @@ impl App {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
             Act::Settings => open && self.closing.is_none(),
+            Act::Print | Act::Mail if front.pictures().is_some() => open,
             Act::Send
             | Act::Route
             | Act::ShareWeb
@@ -434,6 +445,15 @@ impl App {
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
             Act::Route => self.ask(to(Kind::Pacs, Command::ApplyRule(studies))),
             Act::ShareWeb => self.ask(to(Kind::Web, Command::ShareStudies(studies))),
+            Act::Mail | Act::Print if front.pictures().is_some() => {
+                let to = match act {
+                    Act::Mail => made::To::Mail,
+                    _ => made::To::Paper,
+                };
+                if let Some(FeatureTab(kind, tab)) = front.pictures() {
+                    self.ask(feature::Request::To(kind, Command::HandOn(tab, to)));
+                }
+            }
             Act::Mail => {
                 let view = front.view.and_then(|id| self.view_mut(id));
                 let shown = view.and_then(|v| v.images(movie::Format::Jpeg));

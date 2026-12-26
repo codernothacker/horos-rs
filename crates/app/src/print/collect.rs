@@ -1,6 +1,7 @@
 //! Which images are printed, and how each is shown.
 
 use crate::films;
+use crate::made::Made;
 use crate::roi::{Drawing, Sheet, is_roi_series};
 use crate::viewer::remade::{OneOf, Remade};
 use crate::viewer::{SavedPicture, SavedView, marked};
@@ -40,6 +41,8 @@ pub struct Order {
     pub same_part: bool,
     /// For series that no tile shows.
     pub smooth: bool,
+    /// Pictures of a window for volumes, instead of all of these.
+    pub made: Option<Arc<Made>>,
 }
 
 /// An image of a series, from 0.
@@ -96,6 +99,9 @@ pub fn collect(
     cancel: &CancelToken,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Collected, String> {
+    if let Some(made) = &order.made {
+        return made.collect(library, cancel);
+    }
     let tiles = order.shown.as_ref().map(SavedView::pictures);
     let tiles = tiles.unwrap_or_default();
     let active = order.shown.as_ref().map_or(0, SavedView::active);

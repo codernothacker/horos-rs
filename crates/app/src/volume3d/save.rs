@@ -6,6 +6,7 @@ use super::draw;
 use super::gpu::{Gfx, Paint, Picture};
 use super::scene::{Mode, Scene};
 use super::stereo::How;
+use crate::made::{self, Made};
 use crate::tasks::{Bus, Message, Services};
 use crate::{feature::Request, theme};
 use dicom_core::value::DataSetSequence;
@@ -266,6 +267,26 @@ impl Scene {
         })
     }
 
+    /// The picture for the pages for paper and e-mail, which write the names and all else
+    /// beside it themselves.
+    pub fn hand_on(
+        &mut self,
+        to: made::To,
+        scale: f32,
+        gfx: Option<&Arc<Gfx>>,
+        services: Services,
+    ) {
+        let drawing = gfx.and_then(|gfx| self.drawing(gfx, scale, None));
+        self.saving.said = match (drawing, self.ids) {
+            (Some(drawing), Some((study, series))) => {
+                made::hand_on(Made::of_volume(drawing, study, series), to, services);
+                None
+            }
+            (None, _) => Some(Err("The picture is not finished yet.".into())),
+            _ => Some(Err("The study of this volume is not known.".into())),
+        };
+    }
+
     /// Asks for a file and writes the picture of now into it.
     pub fn save_png(
         &mut self,
@@ -371,6 +392,16 @@ impl Drawing {
                 rows.flat_map(|(l, r)| [l, r]).flatten().copied().collect()
             }
             _ => red_cyan(&left, &right),
+        })
+    }
+
+    /// Only the picture, for those who write the text themselves. Waits for the adapter.
+    pub fn bare(&self) -> Result<Pixels, RenderError> {
+        let picture = self.picture(wgpu::TextureFormat::Rgba8Unorm)?;
+        let pixels = picture.as_chunks::<4>().0.iter();
+        Ok(Pixels {
+            rgb: pixels.flat_map(|p| [p[0], p[1], p[2]]).collect(),
+            size: self.size,
         })
     }
 

@@ -25,6 +25,7 @@ mod icon;
 mod keys;
 mod look;
 mod lost;
+mod made;
 mod mail;
 mod media;
 mod metadata;

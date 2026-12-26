@@ -3,6 +3,7 @@
 use super::curve::{Curve, sentence};
 use super::draw::marks;
 use super::work::{Kind, Trouble, make};
+use crate::made::Made;
 use crate::mpr::save::{Content, Flat, Order};
 use crate::mpr::scene::Scene;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,9 +70,29 @@ pub fn curved(scene: &Scene, curve: &Curve) -> Result<Order, String> {
 /// What the window says about the path and the volume.
 fn about(scene: &Scene, curve: &Curve) -> Vec<String> {
     let marks = marks(scene, curve).into_iter();
-    // Of colours and drafts that are only on the screen.
-    let all = marks.filter(|m| !m.starts_with("Blue") && m != "Draft");
-    all.map(|m| sentence(&m)).collect()
+    // Of colours, stripes, scales and drafts that are only on the screen. What repeats tissue is
+    // black here.
+    let screen = |m: &String| m.starts_with("Blue") || m.contains("striped") || m == "Draft";
+    let all = marks.filter(|m| !screen(m));
+    all.map(|m| sentence(&m.replace(" and along the green scale", "")))
+        .collect()
+}
+
+/// The curved view as it is on the screen, for paper and e-mail.
+pub fn curved_picture(scene: &Scene, curve: &Curve) -> Result<Made, String> {
+    let order = curved(scene, curve)?;
+    Ok(picture(scene, order, "Curved MPR"))
+}
+
+/// The cross sections in sight, for paper and e-mail.
+pub fn sections_picture(scene: &Scene, curve: &Curve) -> Result<Made, String> {
+    let order = sections(scene, curve, &curve.sections())?;
+    Ok(picture(scene, order, "Cross sections of a path"))
+}
+
+fn picture(scene: &Scene, mut order: Order, title: &str) -> Made {
+    order.marks.extend(scene.about_colours());
+    Made::of_planes(title.into(), vec![(order, Vec::new())])
 }
 
 /// Positions along the whole path, as far apart as the cross sections on the screen.

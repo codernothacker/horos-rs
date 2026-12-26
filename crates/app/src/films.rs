@@ -262,6 +262,7 @@ pub mod tests {
             every: 1,
             same_part: false,
             smooth: true,
+            made: None,
         };
         let printed = collect(
             &library,

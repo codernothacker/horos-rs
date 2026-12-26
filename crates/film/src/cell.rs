@@ -9,9 +9,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Clut, Corner, FitLine,
-    Fitted, FrameHeader, FrameMaker, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area,
-    ViewTransform, Viewport, Zoom, annotation_lines, color_table, fit_text, header_edge_labels,
-    scale_bar,
+    Fitted, FrameHeader, FrameMaker, Identity, ImageInfo, Interpolation, JoinedHow, LoadedFrame,
+    Rect as Area, ViewTransform, Viewport, Zoom, annotation_lines, color_table, fit_text,
+    header_edge_labels, scale_bar,
 };
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
@@ -336,7 +336,9 @@ fn notes(
         out(*x, rect.width) || out(*y, rect.height)
     });
     let mut notes: Vec<Cow<'static, str>> = Vec::new();
+    let computed = header.joined.as_ref().map(|j| j.how) == Some(JoinedHow::Computed);
     match scale {
+        Scale::Unknown if computed => notes.push("Not to scale: no single scale in it".into()),
         Scale::Unknown => notes.push("Not to scale: size of the pixels unknown".into()),
         Scale::TrueAtDetector => {
             notes.push("True size at the detector, not in the patient".into());
@@ -351,7 +353,7 @@ fn notes(
     }
     notes.extend(header.done_to_it().into_iter().map(Cow::Owned));
     let edits = header.edits.as_ref().is_some_and(|e| e.changes_pixels());
-    if marks && (edits || header.joined.is_some()) {
+    if marks && (edits || header.joined.is_some() && !computed) {
         notes.push("ROIs measure the values before these changes".into());
     }
     if cut {

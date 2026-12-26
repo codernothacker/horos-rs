@@ -6,6 +6,7 @@ use super::{Answer, Captures, Height, Settings, files};
 use crate::feature::{FeatureContext, Request};
 use crate::films;
 use crate::handout::Copied;
+use crate::made::Made;
 use crate::mail;
 use crate::pacs::widgets::{self, count, hint, main_button, title, warn};
 use crate::print::{Collected, Images, Order, Place, What, collect, typesetter, with_rois};
@@ -151,6 +152,8 @@ pub struct MoviePage {
     /// What the images were collected for.
     asked: (Extent, bool),
     shown: Option<Shown>,
+    /// Pictures of a window for volumes, instead of images of the study.
+    made: Option<Arc<Made>>,
     post: Post<Answer>,
     writing: Arc<()>,
     /// None until Windows was asked.
@@ -215,6 +218,7 @@ impl MoviePage {
         series: Option<SeriesId>,
         shown: Option<Shown>,
         sheet: Option<Sheet>,
+        made: Option<Arc<Made>>,
         post: Post<Answer>,
         writing: Arc<()>,
         cx: &FeatureContext,
@@ -289,7 +293,7 @@ impl MoviePage {
                 height,
                 text,
                 overlays,
-                rois: sheet.as_ref().map_or(rois.shown, |s| s.shown),
+                rois: made.is_some() || sheet.as_ref().map_or(rois.shown, |s| s.shown),
                 patient: false,
                 roi_names: matches!(purpose, Purpose::Study(..)),
                 named_files: false,
@@ -298,6 +302,7 @@ impl MoviePage {
             },
             sheet: sheet.map(|s| Ok(Arc::new(s))),
             shown,
+            made,
             film: None,
             films: 0,
             at: 0,
@@ -616,6 +621,7 @@ impl MoviePage {
             every: 1,
             same_part: self.asked.1,
             smooth: cx.settings.viewer.smooth,
+            made: self.made.clone(),
         };
         let number = self.orders;
         let (library, images) = (cx.services.library.clone(), Arc::clone(&self.images));
@@ -624,7 +630,10 @@ impl MoviePage {
         let settings = cx.settings.viewer.rois.clone();
         self.work(cx, "movie-images", move || {
             let read = || Sheet::read(&library, order.study, &settings).map(Arc::new);
-            let sheet = sheet.map_or_else(read, Ok);
+            let sheet = match order.made {
+                Some(_) => Ok(Arc::default()),
+                None => sheet.map_or_else(read, Ok),
+            };
             let mut last = Instant::now();
             let mut progress = |done, total| {
                 if last.elapsed() > Duration::from_millis(100) {
@@ -746,7 +755,8 @@ impl MoviePage {
                         self.form.rate = rate_of(collected);
                     }
                     self.collected = Some(collected);
-                    self.sheet = Some(sheet);
+                    // The ROIs of the study are on its images and not on those of a window.
+                    self.sheet = self.made.is_none().then_some(sheet);
                     self.film = None;
                 }
             }
@@ -1191,7 +1201,13 @@ impl MoviePage {
             .is_some_and(|c| self.of_slice(c).len() == phases);
         let form = &mut self.form;
         title(ui, "Images");
-        if !is_movie {
+        if let Some(made) = &self.made {
+            ui.label(&made.title);
+            hint(
+                ui,
+                "Computed images, as they were in the window. They say so in the picture.",
+            );
+        } else if !is_movie {
             ui.horizontal(|ui| {
                 for (extent, text, can) in [
                     (Extent::Image, "This image", viewed),
@@ -1206,7 +1222,8 @@ impl MoviePage {
             Extent::Study => format!("All images ({images})"),
             _ => format!("Images of the series ({images})"),
         };
-        if form.extent != Extent::Image {
+        let of_study = self.made.is_none();
+        if form.extent != Extent::Image && of_study {
             ui.radio_value(&mut form.pictures, Pictures::Range, text);
         }
         if phases > 1 && slice && form.extent == Extent::Series {
@@ -1227,13 +1244,13 @@ impl MoviePage {
                 ui.add(DragValue::new(&mut form.every).range(1..=images));
             });
         });
-        if form.extent != Extent::Image {
+        if form.extent != Extent::Image && of_study {
             ui.add_enabled_ui(keys > 0, |ui| {
                 let text = format!("Key images ({keys})");
                 ui.radio_value(&mut form.pictures, Pictures::KeyImages, text);
             });
         }
-        if form.extent != Extent::Image && !is_movie {
+        if form.extent != Extent::Image && !is_movie && of_study {
             for ((which, images), text) in marked
                 .into_iter()
                 .zip(["Images with ROIs", "ROIs and key images"])
@@ -1337,6 +1354,10 @@ impl MoviePage {
                 (Height::View, "As large as on the screen"),
                 (Height::File, "With the pixels of the file"),
             ] {
+                // Those of a window for volumes have only their own.
+                if !of_study {
+                    continue;
+                }
                 let can = viewed || value == Height::File;
                 ui.add_enabled_ui(can, |ui| ui.radio_value(&mut form.height, value, name));
             }
