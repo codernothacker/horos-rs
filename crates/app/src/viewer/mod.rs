@@ -109,7 +109,7 @@ use key_images::{KeyChange, KeyImages};
 pub use link::SyncBy;
 use std::sync::Arc;
 use text::Title;
-use tile::TileInput;
+use tile::{ActiveMark, TileInput};
 use toolbar::settings_menu;
 use viewer_engine::person_name;
 use viewer_engine::{Command, CursorHit, Grid, Rect as Area, Refusal, Zoom};
@@ -283,6 +283,8 @@ pub struct ViewContext<'a> {
     pub pair: Option<Partner<'a>>,
     /// The other open studies and their titles.
     pub others: Vec<(ViewId, String)>,
+    /// Other tabs are in sight beside this one.
+    pub beside: bool,
     /// Where the controls are, when that is not above this view alone.
     pub stage: Option<egui::Rect>,
     /// This one has the tools of the stage.
@@ -1170,7 +1172,7 @@ impl StudyView {
             height: px(images.bottom()) - px(images.top()),
         };
         let mut dropped = None;
-        let mark_active = self.tiles.len() > 1 && self.enlarged.is_none();
+        let several = self.tiles.len() > 1 && self.enlarged.is_none();
         let places: Vec<(usize, Area)> = match self.enlarged {
             Some(tile) => vec![(tile, area)],
             None => {
@@ -1178,7 +1180,7 @@ impl StudyView {
                 cells.into_iter().enumerate().collect()
             }
         };
-        if mark_active {
+        if several {
             self.gaps(ui, images);
         }
         for i in (0..self.tiles.len()).filter(|i| !places.iter().any(|p| p.0 == *i)) {
@@ -1321,7 +1323,15 @@ impl StudyView {
                 gfx: cx.gfx,
                 settings: cx.settings,
                 active: i == self.active,
-                mark_active,
+                mark: match i == self.active && (several || cx.beside) {
+                    false => ActiveMark::None,
+                    // Keys and the controls are for one image in the whole window.
+                    true if cx.beside && !cx.keys => match several {
+                        true => ActiveMark::OfOther,
+                        false => ActiveMark::None,
+                    },
+                    true => ActiveMark::Here,
+                },
                 title: Some(&title),
             };
             let tile = &mut self.tiles[i];

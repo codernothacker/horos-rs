@@ -180,9 +180,19 @@ pub struct TileInput<'a> {
     pub settings: &'a Settings,
     pub active: bool,
     /// Only with several tiles does the active one need a mark.
-    pub mark_active: bool,
+    pub mark: ActiveMark,
     /// Without it the corners have all, also at the simple level.
     pub title: Option<&'a Title>,
+}
+
+/// Which image the keys and the controls are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveMark {
+    /// Another one, or there is no other one.
+    None,
+    Here,
+    /// The one of a study that has not the keys now.
+    OfOther,
 }
 
 impl TileInput<'_> {
@@ -266,13 +276,24 @@ impl Tile {
             }
             Self::Open(content) => content.draw(ui, rect, response, input),
         }
-        if input.active && input.mark_active {
-            // Around all of it that would be the strongest thing on the screen.
-            let line = Stroke::new(1.0, input.color().gamma_multiply(0.6));
-            ui.painter()
-                .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
-            let top = Rect::from_min_size(rect.min, vec2(rect.width(), 3.0));
-            ui.painter().rect_filled(top, 0.0, input.color());
+        match input.mark {
+            ActiveMark::None => {}
+            ActiveMark::Here => {
+                // The dark line keeps it apart from a light image.
+                for (rect, width, color) in [
+                    (rect.shrink(ACTIVE), 1.0, Color32::from_black_alpha(150)),
+                    (rect, ACTIVE, input.color()),
+                ] {
+                    let line = Stroke::new(width, color);
+                    ui.painter()
+                        .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+                }
+            }
+            ActiveMark::OfOther => {
+                let line = Stroke::new(1.0, input.color().gamma_multiply(0.6));
+                ui.painter()
+                    .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+            }
         }
     }
 }
@@ -1497,7 +1518,9 @@ impl Content {
     }
 }
 
-/// Width of the frames of the view that is used and of key images.
+/// Width of the frame of the view that is used.
+pub(super) const ACTIVE: f32 = 2.5;
+/// Width of the frame of key images, and their distance from the edge.
 const FRAME: f32 = 3.0;
 
 /// Where the image of another tile cuts this one.
