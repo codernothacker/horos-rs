@@ -451,7 +451,10 @@ impl Rois {
             && !self.contours.runs()
             && self.to_reload.is_empty()
             && !self.calibrate.as_ref().is_some_and(|p| p.press)
-            && !self.set_pixels.as_ref().is_some_and(|p| p.press)
+            && !self
+                .set_pixels
+                .as_ref()
+                .is_some_and(|p| p.press || p.waits())
             && self.ordered > 0
             && !self.places.is_open()
             && self.crowded == self.crowded_before

@@ -3,7 +3,7 @@
 //! agrees. The search runs on its own thread.
 
 use super::derived::{self, Grown};
-use super::floating::told;
+use super::floating::{told, told_in};
 use super::images::{Facts, Place};
 use super::{Answer, Canvas, Rois, time, values};
 use crate::tasks::{Message, lock};
@@ -538,10 +538,7 @@ impl Rois {
                 Growing { found: Some(f), .. } => (f.text(&unit), theme::TEXT),
                 _ => ("Click where the region is".into(), theme::TEXT),
             };
-            told(ui, text, color);
-            if let Some(why) = &editable {
-                told(ui, why, theme::WARN);
-            }
+            told_in(ui, 2, text, color);
             ui.horizontal(|ui| {
                 let ready = growing.found.is_some() && editable.is_none();
                 let button = egui::Button::new("Make ROIs");
@@ -565,6 +562,9 @@ impl Rois {
                     .add_enabled(some, button)
                     .on_hover_text("Derived images in this study. The original ones stay.")
                     .clicked();
+            }
+            if let Some(why) = &editable {
+                told(ui, why, theme::WARN);
             }
             match &saving.said {
                 Some(Ok(text)) => told(ui, text.as_str(), theme::TEXT),

@@ -2,6 +2,7 @@
 //! new series. The expected pixels are those of the discs, by formula.
 
 use super::growing::{Fill, Kind, Limits};
+use super::images::Known;
 use super::pixels::{self, Scope};
 use super::tests::{at, button, pull, rois, settle, study, take};
 use crate::testing::make_test_data::grow::{
@@ -11,6 +12,7 @@ use crate::testing::{Program, open, until, view, with_data};
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use viewer_engine::{CancelToken, Command, FrameSource, Phases};
+use viewer_roi_tools::ImageKey;
 use viewer_types::{FrameRef, Pixels};
 
 fn program(folder: &std::path::Path) -> Program {
@@ -286,8 +288,14 @@ fn set(p: &mut Program, scope: Scope, own_rois: bool) {
     let panel = rois(p).set_pixels.as_mut().unwrap();
     (panel.value, panel.scope, panel.own_rois) = (Some(7.0), scope, own_rois);
     p.run_steps(3);
+    // The count is there when all images are described.
+    let (_, all) = rois(p).active_series().unwrap();
+    until(p, "descriptions", |a| {
+        let images = &view(a).unwrap().rois().images;
+        all.iter().all(|key| images.facts(*key).is_some())
+    });
     settle(p);
-    p.run_steps(2);
+    p.run_steps(3);
 }
 
 fn press(p: &mut Program, name: &str) {
@@ -429,4 +437,136 @@ fn nothing_is_saved_while_a_new_search_runs() {
     r.search();
     assert_eq!(r.save_grown(), Err("There is no region yet.".into()));
     assert!(r.saving_series().said.is_none());
+}
+
+/// The panel for all phases, with a ROI, when its images are only being read. Gives what was
+/// known of them.
+fn unread(p: &mut Program) -> Vec<(ImageKey, Known)> {
+    take(p, Key::Q);
+    pull(p, &[(9.5, 19.5), (29.5, 39.5)]);
+    settle(p);
+    set(p, Scope::AllPhases, false);
+    let r = rois(p);
+    let (_, all) = r.active_series().unwrap();
+    let known = |key: &ImageKey| (*key, r.images.known(*key).unwrap().clone());
+    let known: Vec<_> = all.iter().map(known).collect();
+    for key in &all[1..] {
+        r.images.learn(*key, Known::Asked);
+    }
+    p.run_steps(5);
+    p.get_by_label("Reading the images\u{2026}");
+    known
+}
+
+fn found(p: &mut Program, known: Vec<(ImageKey, Known)>) {
+    for (key, known) in known {
+        rois(p).images.learn(key, known);
+    }
+}
+
+#[test]
+fn a_press_counts_also_when_the_images_are_read_during_it() {
+    for size in [[1200.0, 800.0], [1000.0, 640.0]] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut p = program(folder.path());
+        p.set_size(size.into());
+        p.run_steps(4);
+        let files = frames(&mut p);
+        let known = unread(&mut p);
+        let place = p.get_by_label("Set").rect();
+        p.hover_at(place.center());
+        p.step();
+        // Between the pointer coming there and its button going down.
+        found(&mut p, known);
+        p.run_steps(4);
+        p.get_by_label("3 images would be changed.");
+        assert_eq!(p.get_by_label("Set").rect(), place, "{size:?}");
+        button(&mut p, place.center(), true, Modifiers::NONE);
+        button(&mut p, place.center(), false, Modifiers::NONE);
+        settle(&mut p);
+        assert_eq!(changed(&mut p, &files), [[0, 0], [1, 0], [2, 0]]);
+    }
+}
+
+#[test]
+fn a_press_waits_for_the_phases() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let files = frames(&mut p);
+    let known = unread(&mut p);
+    found(&mut p, known);
+    p.run_steps(3);
+    let press = |p: &mut Program, down| {
+        let place = p.get_by_label("Set").rect();
+        button(p, place.center(), down, Modifiers::NONE);
+    };
+    let unknown = |p: &mut Program| {
+        let id = study(p).series_named("Dynamic").unwrap();
+        (id, rois(p).phases.insert(id, None).unwrap())
+    };
+    // The study is read again between the two halves of a click.
+    press(&mut p, true);
+    let (id, phases) = unknown(&mut p);
+    press(&mut p, false);
+    p.run_steps(3);
+    assert_eq!(changed(&mut p, &files), [[0; 2]; 0]);
+    assert!(!rois(&mut p).settled());
+    p.get_by_label("Reading the images\u{2026}");
+    rois(&mut p).phases.insert(id, phases);
+    p.run_steps(3);
+    settle(&mut p);
+    assert_eq!(changed(&mut p, &files), [[0, 0], [1, 0], [2, 0]]);
+
+    // It is for the image that was there then.
+    rois(&mut p).undo_values();
+    settle(&mut p);
+    let (id, phases) = unknown(&mut p);
+    p.run_steps(3);
+    press(&mut p, true);
+    press(&mut p, false);
+    study(&mut p).apply(Command::GoTo(5));
+    p.run_steps(3);
+    rois(&mut p).phases.insert(id, phases);
+    p.run_steps(3);
+    settle(&mut p);
+    assert_eq!(changed(&mut p, &files), [[0; 2]; 0]);
+    p.get_by_label_contains("Nothing was changed: another image");
+}
+
+#[test]
+fn a_panel_stays_when_the_bar_of_the_tools_goes() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let limits = Limits {
+        through_series: true,
+        all_phases: true,
+        ..Limits::default()
+    };
+    grow(&mut p, limits);
+    // The bar comes with another tool, and stays only for a while.
+    let bars = |p: &Program| {
+        let taken = crate::viewer::places_taken(&p.ctx).into_iter();
+        taken
+            .filter(|r| r.width() > 400.0 && r.top() > 400.0)
+            .count()
+    };
+    p.key_press(Key::Escape);
+    p.step();
+    p.key_press(Key::M);
+    p.run_steps(4);
+    let name = "Save 12 Images as a New Series";
+    let place = p.get_by_label(name).rect();
+    assert_eq!(bars(&p), 2);
+    let steps = (0..200).take_while(|_| {
+        p.step();
+        bars(&p) == 2
+    });
+    assert!(steps.count() < 200);
+    p.run_steps(3);
+    assert_eq!(p.get_by_label(name).rect(), place);
+    // In a higher window there is room for more, and all of it is used.
+    p.set_size(eframe::egui::vec2(1600.0, 1000.0));
+    p.run_steps(12);
+    let text = p.get_by_label("Values in a new series").rect();
+    assert!(text.bottom() + 60.0 < p.get_by_label_contains("37716 pixels").rect().top());
 }

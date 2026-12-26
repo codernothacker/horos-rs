@@ -19,6 +19,8 @@ struct Put {
     moved: bool,
     /// The height of what is always seen.
     foot: f32,
+    /// The lowest place that it had, above the bar of the tools.
+    low: f32,
 }
 
 impl Rois {
@@ -76,6 +78,13 @@ impl Rois {
                 rows.max = rows.max.min(wide.top() - 6.0);
             }
         }
+        // The bar goes when the pointer leaves it, perhaps on its way to a button here. So its
+        // place stays free, and nothing moves.
+        let before: Option<Put> = ctx.data(|d| d.get_temp(id));
+        if let Some(before) = before.filter(|b| b.images == images && b.frames > 3) {
+            rows.max = rows.max.min(before.low);
+        }
+        let low_now = rows.max;
         // In a narrow window the texts of the image are on the left, so it is on the right
         // there, below the name of the patient.
         let (at, pivot) = if narrow {
@@ -93,7 +102,6 @@ impl Rois {
         // The small pictures of the series are left of the images.
         let may = egui::Rect::from_x_y_ranges(images.left()..=window.right(), rows);
         let mut open = true;
-        let before: Option<Put> = ctx.data(|d| d.get_temp(id));
         let rect = ctx.memory(|m| m.area_rect(id));
         let covers = |rect: Rect| {
             let seen = self.selected_extent();
@@ -136,7 +144,7 @@ impl Rois {
             let best = best.copied().unwrap_or((at, pivot));
             to = Some(best);
         }
-        let (at, pivot) = match to {
+        let (at, mut pivot) = match to {
             Some(to) => to,
             None => (at, before.map_or(pivot, |b| b.pivot)),
         };
@@ -149,6 +157,12 @@ impl Rois {
             .fade_in(false);
         if to.is_some() {
             area = area.current_pos(at);
+        } else if pivot != Align2::LEFT_TOP
+            && let Some(rect) = rect
+        {
+            // From now on what is added at the end moves nothing that is above it.
+            pivot = Align2::LEFT_TOP;
+            area = area.pivot(pivot).current_pos(rect.left_top());
         }
         let mut foot_height = 0.0;
         let shown = area.show(ctx, |ui| {
@@ -190,12 +204,22 @@ impl Rois {
                     frames,
                     moved,
                     foot: foot_height,
+                    low: low_now,
                 },
             )
         });
         viewer::take_place(ctx, shown.response.rect);
         open
     }
+}
+
+/// As [`told`], with room for this many lines, so that what is below keeps its place.
+pub fn told_in(ui: &mut Ui, lines: u8, text: impl Into<String>, color: egui::Color32) {
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    ui.scope(|ui| {
+        ui.set_min_height(line * f32::from(lines));
+        told(ui, text, color);
+    });
 }
 
 /// A sentence that may need several lines.

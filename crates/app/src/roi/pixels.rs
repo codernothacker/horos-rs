@@ -103,6 +103,8 @@ pub struct Panel {
     counted: Option<(Counted, usize)>,
     /// As if somebody had pressed the button.
     pub press: bool,
+    /// The button was pressed before the phases of the series were known.
+    pressed: Option<Pressed>,
     pub said: Option<Result<String, String>>,
 }
 
@@ -112,6 +114,20 @@ pub enum Scope {
     /// In a series in time, the phase on the screen.
     Series,
     AllPhases,
+}
+
+/// What an order is made of, with the image on the screen and the name of the ROI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pressed {
+    here: Option<ImageKey>,
+    name: Option<String>,
+    which: Kind,
+    outside: bool,
+    limits: [Option<f64>; 2],
+    restore: bool,
+    value: Option<f64>,
+    scope: Scope,
+    own_rois: bool,
 }
 
 /// Revision of the ROIs and of the values, the choices, and the images.
@@ -137,6 +153,7 @@ impl Default for Panel {
             own_rois: false,
             counted: None,
             press: false,
+            pressed: None,
             said: None,
         }
     }
@@ -176,6 +193,26 @@ impl Which {
 }
 
 impl Panel {
+    /// For the phases of the series.
+    pub fn waits(&self) -> bool {
+        self.pressed.is_some()
+    }
+
+    fn pressed_with(&self, here: Option<ImageKey>, name: Option<String>) -> Pressed {
+        let limit = |i: usize| self.limited[i].then_some(self.limits[i]);
+        Pressed {
+            here,
+            name,
+            which: self.which,
+            outside: self.outside,
+            limits: [limit(0), limit(1)],
+            restore: self.restore,
+            value: self.value,
+            scope: self.scope,
+            own_rois: self.own_rois,
+        }
+    }
+
     /// What it asks for now. `all` are the images of the series, and `time` its phases with the
     /// place of the image on the screen.
     fn order(
@@ -646,7 +683,7 @@ impl Rois {
         let changed = changed.filter(|f| f.header.changed).count();
         let refusal = self.refusal();
         let steps = self.value_steps.len();
-        let waits = matches!(self.pending, Some(Waiting::Set(_)));
+        let waits = matches!(self.pending, Some(Waiting::Set(_))) || panel.pressed.is_some();
         let saving = &self.saving_series;
         let (mut go, mut undo, mut restore, mut save, mut cancel) =
             (false, false, false, false, false);
@@ -744,20 +781,19 @@ impl Rois {
             }
         };
         let foot = |ui: &mut Ui, panel: &mut Panel| {
-            if known && !waits {
-                let what = if panel.restore { "restored" } else { "changed" };
-                let text = match count_now {
-                    0 => format!("No image would be {what}."),
-                    n => format!("{} would be {what}.", count(n, "image", "images")),
-                };
-                told(ui, text, theme::TEXT);
-            }
-            if let Some(why) = &refusal {
-                told(ui, why.as_str(), theme::WARN);
+            // One line, whatever becomes known: the buttons below stay where they are.
+            let what = if panel.restore { "restored" } else { "changed" };
+            match count_now {
+                _ if waits || !known => told(ui, "Reading the images\u{2026}", theme::DIM),
+                0 => told(ui, format!("No image would be {what}."), theme::TEXT),
+                n => {
+                    let images = count(n, "image", "images");
+                    told(ui, format!("{images} would be {what}."), theme::TEXT);
+                }
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let can = refusal.is_none() && !waits && !looks;
+                let can = refusal.is_none() && !waits;
                 let ready = panel.restore || panel.value.is_some() || least.is_some();
                 let button = Button::new(if panel.restore { "Restore" } else { "Set" });
                 go = ui.add_enabled(can && ready, button).clicked();
@@ -769,8 +805,11 @@ impl Rois {
                     .on_hover_text("The values of the file, on the whole series")
                     .clicked();
             });
+            if let Some(why) = &refusal {
+                told(ui, why.as_str(), theme::WARN);
+            }
             match &panel.said {
-                _ if waits || !known => told(ui, "Reading the images\u{2026}", theme::DIM),
+                _ if waits => {}
                 Some(Ok(text)) => told(ui, text.as_str(), theme::TEXT),
                 Some(Err(text)) => told(ui, text.as_str(), theme::ERROR),
                 None => {}
@@ -806,10 +845,23 @@ impl Rois {
         if !self.floating_with_foot(ui, side, titles, &mut panel, content, foot) {
             return;
         }
-        let order = panel.order(&all, here, timed.as_deref().zip(place), name, least);
         if panel.press && !waits && known {
             panel.press = false;
             go = true;
+        }
+        let now = panel.pressed_with(here, name.clone());
+        let order = panel.order(&all, here, timed.as_deref().zip(place), name, least);
+        if go && looks {
+            // It is not known yet which images that are.
+            panel.pressed = Some(now);
+            go = false;
+        } else if !looks && let Some(pressed) = panel.pressed.take() {
+            go = pressed == now;
+            if !go {
+                let why = "Nothing was changed: another image or something else was chosen \
+                           before the images were read.";
+                panel.said = Some(Err(why.into()));
+            }
         }
         self.set_pixels = Some(panel);
         if go {

@@ -370,7 +370,6 @@ impl Rois {
             let ready = targets.as_ref().filter(|_| series == panel.series);
             let mut allowed = refusal.is_none();
             match ready {
-                None => told(ui, "Reading the images\u{2026}", theme::DIM),
                 Some(targets) if targets.with_true_size => {
                     ui.add_space(4.0);
                     told(
@@ -385,10 +384,7 @@ impl Rois {
                     panel.agreed = here.filter(|_| agreed);
                     allowed &= agreed;
                 }
-                Some(_) => {}
-            }
-            if let Some(why) = &refusal {
-                told(ui, why.as_str(), theme::WARN);
+                _ => {}
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -408,6 +404,13 @@ impl Rois {
                     .on_hover_text("Forget the calibration")
                     .clicked();
             });
+            // Below the buttons, which stay where they are.
+            if ready.is_none() {
+                told(ui, "Reading the images\u{2026}", theme::DIM);
+            }
+            if let Some(why) = &refusal {
+                told(ui, why.as_str(), theme::WARN);
+            }
             match &panel.said {
                 Some(Ok(text)) => told(ui, text.as_str(), theme::TEXT),
                 Some(Err(text)) => told(ui, text.as_str(), theme::ERROR),
