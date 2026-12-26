@@ -6,7 +6,7 @@ use super::settings::Settings;
 use super::tile::Content;
 use eframe::egui::{Color32, Mesh, Rect, Ui, vec2};
 use serde::{Deserialize, Serialize};
-use viewer_engine::{Cover, Covering, FrameHeader, Viewport};
+use viewer_engine::{Affine2, Cover, Covering, FrameHeader, Viewport};
 use viewer_roi::{Roi, Shape};
 
 /// As in Horos.
@@ -113,36 +113,48 @@ impl Shutters {
     }
 }
 
-/// Covers the part of an image that is drawn in `rect`.
-pub(super) fn paint(ui: &Ui, rect: Rect, viewport: &Viewport, cover: &Cover) {
+/// The dots of an image that are covered, for a viewport.
+pub(super) struct Drawn {
+    size: [u32; 2],
+    to_pixel: Affine2,
+    areas: Vec<[u32; 4]>,
+}
+
+/// Covers the part of an image that is drawn in `rect`. `before` has what was worked out for the
+/// tile and for the magnifying glass.
+pub(super) fn paint(
+    ui: &Ui,
+    rect: Rect,
+    viewport: &Viewport,
+    cover: &Cover,
+    before: &mut Vec<Drawn>,
+) {
     let Some(view) = viewport.view() else {
         return;
     };
-    let to_screen = view.pixel_to_screen(viewport.size());
-    let scale = [rect.width(), rect.height()].map(f64::from);
-    let scale: [f64; 2] = std::array::from_fn(|i| scale[i] / viewport.size()[i]);
+    let to_pixel = view.screen_to_pixel(viewport.size());
+    let size = viewport.size().map(|v| v.round() as u32);
+    let same = |d: &Drawn| d.size == size && d.to_pixel == to_pixel;
+    let drawn = match before.iter().position(same) {
+        Some(i) => before.remove(i),
+        None => Drawn {
+            size,
+            to_pixel,
+            areas: cover.areas(size, &to_pixel),
+        },
+    };
     let color = Color32::from_gray(cover.gray);
-    // So that no line shines through between two pieces.
-    let more = Cover::EDGE / view.zoom.max(1e-3);
+    // Between points and dots of the screen.
+    let dot = rect.size() / vec2(size[0].max(1) as f32, size[1].max(1) as f32);
     let mut mesh = Mesh::default();
-    for piece in cover.pieces() {
-        let [left, top] = [piece[0], piece[1]].map(|v| f64::from(v) - 0.5 - more);
-        let [right, low] = [piece[2], piece[3]].map(|v| f64::from(v) - 0.5 + more);
-        let corners = [[left, top], [right, top], [right, low], [left, low]].map(|p| {
-            let [x, y] = to_screen.apply(p);
-            rect.min + vec2((x * scale[0]) as f32, (y * scale[1]) as f32)
-        });
-        if !Rect::from_points(&corners).intersects(rect) {
-            continue;
-        }
-        let first = mesh.vertices.len() as u32;
-        for at in corners {
-            mesh.colored_vertex(at, color);
-        }
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first, first + 2, first + 3);
+    for area in &drawn.areas {
+        let [left, top, right, low] = area.map(|v| v as f32);
+        let at = |x: f32, y: f32| rect.min + vec2(x, y) * dot;
+        mesh.add_colored_rect(Rect::from_min_max(at(left, top), at(right, low)), color);
     }
     ui.painter().with_clip_rect(rect).add(mesh);
+    before.insert(0, drawn);
+    before.truncate(2);
 }
 
 impl Content {
@@ -287,5 +299,48 @@ mod tests {
         assert!(now.of(&header, false).is_some());
         assert!(now.toggle(None, &header, true));
         assert_eq!(now.of(&header, true), None);
+    }
+
+    /// Every graphics card fills the same dots only when no edge goes through the middle of
+    /// one. Here all middles are on edges of pixels.
+    #[test]
+    fn covers_end_between_two_dots() {
+        use eframe::egui::{Shape, pos2};
+        for rotation in [0.0, 0.4] {
+            let header = image(20, 10, true);
+            let covering = Shutters::of_file(&header, true).unwrap();
+            let cover = covering.cover(&header).unwrap();
+            let mut viewport = Viewport::new(1, [57.0, 33.0]);
+            viewport.set_image(viewer_engine::ImageInfo {
+                size: [20, 10],
+                pixel_aspect: 1.0,
+                window: None,
+                function: viewer_types::VoiFunction::Linear,
+                lut_range: None,
+                range: None,
+                usual: None,
+                fractional: false,
+            });
+            viewport.apply(viewer_engine::Command::SetZoom(viewer_engine::Zoom::Scale(
+                1.0,
+            )));
+            viewport.apply(viewer_engine::Command::SetRotation(rotation));
+            let rect = Rect::from_min_size(pos2(8.0, 3.0), vec2(57.0, 33.0) / 1.5);
+            let mut p = egui_kittest::Harness::builder()
+                .with_pixels_per_point(1.5)
+                .build_ui(move |ui| paint(ui, rect, &viewport, &cover, &mut Vec::new()));
+            p.run();
+            let corners = p.output().shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Mesh(mesh) => Some(mesh.vertices.iter().map(|v| v.pos)),
+                _ => None,
+            });
+            let corners: Vec<_> = corners.flatten().collect();
+            assert!(corners.len() >= 8 * 4, "{}", corners.len());
+            for at in corners {
+                let off = [at.x - 8.0, at.y - 3.0].map(|v| v * 1.5);
+                let off = off.map(|v| (v - v.round()).abs());
+                assert!(off.iter().all(|v| *v < 1e-3), "{at:?}");
+            }
+        }
     }
 }

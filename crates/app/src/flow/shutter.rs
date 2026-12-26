@@ -90,11 +90,14 @@ pub fn steps() -> Steps {
             },
             |_, _| Ok(()),
         ),
+        Box::new(Pixels),
         Box::new(ATool),
         act(
             "by-hand",
             |stage, app, ctx| {
+                app.settings_mut().viewer.annotations = true;
                 let view = stage.view_mut(app)?;
+                view.apply_to_all(&Do::SetZoom(Zoom::Fit));
                 let rois = view.rois_mut();
                 rois.draw(5, Tool::Rect, &[[60.0, 40.0], [180.0, 140.0]], false)?;
                 rois.select_on(5, 0);

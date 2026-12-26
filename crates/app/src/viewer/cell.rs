@@ -7,6 +7,7 @@ use super::tile::State;
 use crate::tasks::lock;
 use eframe::egui::{Rect, Ui};
 use eframe::egui_wgpu;
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use viewer_engine::{
     Cover, Covering, FrameHeader, FrameStatus, ImageInfo, LoadedFrame, Series, Viewport,
@@ -40,6 +41,7 @@ struct Covered {
     of: Arc<FrameHeader>,
     covering: Covering,
     cover: Option<Cover>,
+    drawn: RefCell<Vec<super::shutter::Drawn>>,
 }
 
 /// Another series in the plane of the image on screen.
@@ -374,6 +376,7 @@ impl Cell {
                 of: Arc::clone(header),
                 cover: covering.cover(header),
                 covering,
+                drawn: RefCell::default(),
             });
         }
     }
@@ -474,8 +477,11 @@ impl Cell {
                     above: self.above(over),
                 },
             ));
-        if let Some(cover) = self.cover() {
-            super::shutter::paint(ui, rect, viewport, cover);
+        if let Some(covered) = &self.covered
+            && let Some(cover) = &covered.cover
+        {
+            let mut drawn = covered.drawn.borrow_mut();
+            super::shutter::paint(ui, rect, viewport, cover, &mut drawn);
         }
         lock(gpu).error().is_none()
     }
