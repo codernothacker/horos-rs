@@ -238,7 +238,7 @@ impl Shell {
         look::more_letters(&cc.egui_ctx);
         if let Some(flow) = &flow {
             let name = format!("{} [{}]", info.name, info.backend);
-            flow.set_adapter(name, adapter.software());
+            flow.set_adapter(name, adapter.software(), crate::bench::plain_area(state)?);
         }
         Ok(Self {
             main: None,

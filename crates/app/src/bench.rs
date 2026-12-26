@@ -48,6 +48,35 @@ pub fn run(args: &Args, frames: u32) -> Result<(), String> {
     b.program(ctx, app, !args.import.is_empty())
 }
 
+/// How fast the adapter is: milliseconds for one plain area over a window, as in [`run`].
+pub fn plain_area(state: &RenderState) -> Result<f64, String> {
+    let ctx = egui::Context::default();
+    let mut b = Bench {
+        target: target(&state.device),
+        plain: renderer(&state.device, false),
+        dithered: renderer(&state.device, true),
+        ctx: ctx.clone(),
+        state: state.clone(),
+        frames: 0,
+    };
+    let mut times = Vec::new();
+    // The first few include lazy work of the driver.
+    for i in 0..8 {
+        let (ms, _) = b.frame(&ctx, false, true, |ui| plain_areas(ui, 1))?;
+        if i >= 3 {
+            times.push(ms);
+        }
+    }
+    Ok(Summary::of(times.into_iter()).median)
+}
+
+fn plain_areas(ui: &Ui, count: usize) {
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(SIZE[0] as f32, SIZE[1] as f32));
+    for _ in 0..count {
+        ui.painter().rect_filled(area, 0.0, Color32::DARK_GRAY);
+    }
+}
+
 fn render_state(args: &Args) -> Result<RenderState, String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = args.backends;
@@ -111,10 +140,7 @@ impl Bench {
             for dithering in [false, true] {
                 let name = format!("{layers} plain areas over the window");
                 self.measure(&ctx, &name, dithering, true, |ui| {
-                    let area = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 668.0));
-                    for _ in 0..layers {
-                        ui.painter().rect_filled(area, 0.0, Color32::DARK_GRAY);
-                    }
+                    plain_areas(ui, layers);
                 })?;
             }
         }

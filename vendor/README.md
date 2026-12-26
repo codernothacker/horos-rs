@@ -42,6 +42,23 @@ To take a new version of egui: look whether `configure_surface` in its `src/wini
 returns `GpuWaitTimeout` after `WaitSucceeded`. If both, copy the new egui-wgpu here and make the
 same changes. If not, remove the folder and its line in `[patch.crates-io]`.
 
+## eframe 0.38.1
+
+From crates.io, by Emil Ernerfeldt and the egui developers, under MIT or Apache-2.0
+(`LICENSE.MIT`, `LICENSE.APACHE`). `[patch.crates-io]` in `Cargo.toml` puts it in the place of
+the original.
+
+Changed:
+
+- `src/native/wgpu_integration.rs`: a window is no longer drawn as while its edge is moved, a
+  quarter of a second after it got its size. The original waits for another event, and none
+  comes when the program itself has changed the size.
+
+To take a new version of egui: look whether `on_window_event` in its
+`src/native/wgpu_integration.rs` still ends `resized_viewport` only with another event. If it
+does, copy the new eframe here and make the same change. If not, remove the folder and its line in
+`[patch.crates-io]`.
+
 ## Known defects
 
 `cargo deny` looks for them only in packages from crates.io, so not in these copies.
