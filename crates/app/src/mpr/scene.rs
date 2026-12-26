@@ -252,6 +252,8 @@ pub enum Grab {
     Pan,
     /// About this pixel.
     Zoom([f64; 2]),
+    /// Turns the image. The angle is where the pointer was last, about the middle.
+    Turn(Option<f64>),
     Next,
     /// Makes a length, an angle or a point.
     Measure,

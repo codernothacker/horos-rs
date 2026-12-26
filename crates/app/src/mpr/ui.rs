@@ -152,10 +152,12 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     if pressed(Modifiers::NONE, Key::R) > 0 {
         scene.reset();
     }
-    if let Some(time) = &mut scene.time
-        && pressed(Modifiers::NONE, Key::Space) % 2 == 1
-    {
-        time.playing = !time.playing;
+    if pressed(Modifiers::NONE, Key::Space) % 2 == 1 {
+        match &mut scene.time {
+            Some(time) => time.playing = !time.playing,
+            // As in Horos. Views that differ all get what the active one has not.
+            None => scene.axis = [!scene.axis[view as usize]; 3],
+        }
     }
     let redo = Modifiers::COMMAND | Modifiers::SHIFT;
     if pressed(redo, Key::Z) + pressed(Modifiers::COMMAND, Key::Y) > 0 {

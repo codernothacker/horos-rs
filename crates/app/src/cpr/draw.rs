@@ -511,7 +511,7 @@ fn picture_mouse(
             Drag::Levels => Grab::Window,
             Drag::Move => Grab::Pan,
             Drag::Zoom => Grab::Zoom(from),
-            Drag::Next => Grab::Next,
+            Drag::Next | Drag::Turn => Grab::Next,
         };
         curve.grab = Some(if let Some(other) = Drag::of_button(response) {
             drag(other)
@@ -1284,7 +1284,7 @@ pub fn section_mouse(
                 curve.go(scene, curve.arc + steps * step, None);
             }
             // The path stays in the middle.
-            Drag::Move => {}
+            Drag::Move | Drag::Turn => {}
         }
     } else if response.clicked()
         && curve.tool != Tool::View

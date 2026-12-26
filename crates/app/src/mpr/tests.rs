@@ -224,6 +224,36 @@ fn every_command_of_the_window() {
         drag(&mut p, PointerButton::Primary, beside, by);
         assert_ne!((origin(&mut p), s_zoom(&mut p, tab)), before, "{hint}");
     }
+    // The image turns with the pointer about the middle of the view, and nothing else does.
+    tool(&mut p, "Rotate the image in its plane");
+    let s = scene(&mut p, tab);
+    let middle = at(s, View::Axial, s.planes.get().middle(View::Axial));
+    let (before, planes) = (s.planes.output(View::Axial).plane, normals(s));
+    let from = middle + vec2(60.0, 90.0);
+    let way = vec2(-90.0, 60.0) - vec2(60.0, 90.0);
+    drag(&mut p, PointerButton::Primary, from, way);
+    let s = scene(&mut p, tab);
+    let turned = s.planes.output(View::Axial).plane;
+    // A quarter: what was left is up now.
+    let up = turned.col_dir.map(|v| -v);
+    let left = before.row_dir.map(|v| -v);
+    assert!(viewer_types::dot(up, left) > 0.99, "{turned:?}");
+    for (a, b) in normals(s).into_iter().zip(planes) {
+        assert!(far(a, b) < 1e-9);
+    }
+    // It is kept with the window.
+    let saved = s.planes.save();
+    let mut again = super::turns::Planes::new(*s.planes.get().grid(), viewer_mpr::Start::Patient);
+    again.restore(&saved);
+    assert!(far(again.output(View::Axial).plane.row_dir, turned.row_dir) < 1e-9);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    // Space is for the axes, where nothing can be played.
+    for on in [false, true] {
+        p.key_press(Key::Space);
+        p.step();
+        assert_eq!(scene(&mut p, tab).axis, [on; 3]);
+    }
     tool(&mut p, "Window Level (or hold Alt)");
     p.key_press(Key::F);
     p.step();

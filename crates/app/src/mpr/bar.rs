@@ -123,7 +123,7 @@ fn entries(w: &Window) -> Vec<Entry<Tool>> {
 
 fn row_of(tool: Tool) -> Row {
     match tool {
-        Tool::Tools => Row::Hand(4),
+        Tool::Tools => Row::Hand(5),
         Tool::Views => Row::Tools(4),
         Tool::Undo => Row::Tools(2),
         Tool::Levels => Row::Menu,
@@ -299,7 +299,8 @@ pub fn sync_zoom(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
 pub fn axis(ui: &mut Ui, scene: &mut Scene) {
     let active = scene.active as usize;
     let on = scene.axis[active];
-    let hint = "Axis: lines of the other planes in the active view. With Shift: in the others";
+    let hint = "Axis: lines of the other planes in the active view (space, in all views). With Shift: in the \
+                others";
     if toolbar::button(ui, "Axis", Icon::Axis, on, hint).clicked() {
         let others = ui.input(|i| i.modifiers.shift);
         for (i, shown) in scene.axis.iter_mut().enumerate() {
@@ -311,11 +312,12 @@ pub fn axis(ui: &mut Ui, scene: &mut Scene) {
 }
 
 /// In the order of [`Drag`].
-pub const DRAGS: [(Drag, Icon, &str); 4] = [
+pub const DRAGS: [(Drag, Icon, &str); 5] = [
     (Drag::Levels, Icon::Levels, "Window Level (or hold Alt)"),
     (Drag::Move, Icon::Move, "Move (Ctrl, or the middle button)"),
     (Drag::Zoom, Icon::Zoom, "Zoom (Shift, or the right button)"),
     (Drag::Next, Icon::Next, "Next image (or the wheel)"),
+    (Drag::Turn, Icon::Turn, "Rotate the image in its plane"),
 ];
 
 fn mouse_tools(ui: &mut Ui, scene: &mut Scene) -> Option<Drag> {

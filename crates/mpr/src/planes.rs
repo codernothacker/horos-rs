@@ -53,7 +53,8 @@ pub enum Start {
     Acquisition,
 }
 
-/// Values that are not finite, and rotations of a plane in its own view, are ignored.
+/// Values that are not finite, and [`Command::RotateLines`] of a plane in its own view, are
+/// ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     /// The crosshair stops at the outermost voxel centres on its way to a point.
@@ -70,6 +71,8 @@ pub enum Command {
         radians: f64,
         only: Option<View>,
     },
+    /// Turns the image of a view clockwise about the middle of the view. The planes stay.
+    Turn { view: View, radians: f64 },
     /// `None` for all views. A thickness of 0 gives a thin plane.
     SetSlab {
         view: Option<View>,
@@ -371,6 +374,16 @@ impl MprPlanes {
                     pane.focus = add(center, rotate(arm, axis, radians));
                 }
                 next.linked &= only.is_none();
+                next.straighten();
+            }
+            Command::Turn { view, radians } => {
+                if !radians.is_finite() || radians == 0.0 {
+                    return None;
+                }
+                let pane = &mut next.panes[view as usize];
+                // The image goes the other way than the directions of the view.
+                pane.row = rotate(pane.row, pane.normal(), -radians);
+                pane.col = rotate(pane.col, pane.normal(), -radians);
                 next.straighten();
             }
             Command::SetSlab {

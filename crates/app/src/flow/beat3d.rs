@@ -277,7 +277,7 @@ impl Step for MovieMenu {
 
     fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
         // The bar is in the middle of the lower edge, and no wider than all its tools.
-        let pos = ctx.content_rect().center_bottom() + egui::vec2(415.0, -52.0);
+        let pos = ctx.content_rect().center_bottom() + egui::vec2(443.0, -52.0);
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

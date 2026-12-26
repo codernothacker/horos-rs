@@ -405,6 +405,56 @@ fn the_volume_fits_above_what_covers_a_view() {
     }
 }
 
+/// By hand: after a quarter turn clockwise what was up is right, and what was right is down.
+/// Position, normal and what lies in the middle stay, also of an oblique plane.
+#[test]
+fn a_view_turns_in_its_own_plane() {
+    let mut mpr = planes(block());
+    let view = View::Coronal;
+    let before = mpr.output(view, Quality::Full);
+    let others = view.others().map(|v| mpr.output(v, Quality::Full));
+    let quarter = std::f64::consts::FRAC_PI_2;
+    assert!(mpr.apply(Command::Turn {
+        view,
+        radians: quarter
+    }));
+    let after = mpr.output(view, Quality::Full);
+    let l = |o: &viewer_mpr::ViewOutput| {
+        let l = o.labels.clone();
+        [l.left, l.right, l.top, l.bottom]
+    };
+    assert_eq!(l(&before), ["R", "L", "H", "F"]);
+    assert_eq!(l(&after), ["F", "H", "R", "L"]);
+    let middle = mpr.middle(view);
+    let at = |o: &viewer_mpr::ViewOutput| pixel(&o.plane, middle[0], middle[1]);
+    assert!(close(at(&before), at(&after)));
+    assert!(close(before.plane.normal(), after.plane.normal()));
+    assert_eq!(others, view.others().map(|v| mpr.output(v, Quality::Full)));
+    assert!(mpr.is_linked());
+
+    mpr.apply(Command::RotateLines {
+        view: View::Axial,
+        radians: 0.4,
+        only: None,
+    });
+    let normals = View::ALL.map(|v| mpr.normal(v));
+    for _ in 0..100 {
+        mpr.apply(Command::Turn {
+            view,
+            radians: 0.31,
+        });
+    }
+    for (v, normal) in View::ALL.into_iter().zip(normals) {
+        assert!(close(mpr.normal(v), normal), "{v:?}");
+    }
+    assert!(!mpr.apply(Command::Turn {
+        view,
+        radians: f64::NAN
+    }));
+    mpr.apply(Command::Reset);
+    assert!(close(mpr.plane(view).row_dir, before.plane.row_dir));
+}
+
 #[test]
 fn zoom_keeps_the_anchor_and_pan_follows_the_mouse() {
     let mut mpr = planes(block());

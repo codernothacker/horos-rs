@@ -58,6 +58,7 @@ pub enum Drag {
     Move,
     Zoom,
     Next,
+    Turn,
 }
 
 impl Drag {
@@ -86,6 +87,7 @@ impl Drag {
             Self::Move => Grab::Pan,
             Self::Zoom => Grab::Zoom(pixel),
             Self::Next => Grab::Next,
+            Self::Turn => Grab::Turn(None),
         }
     }
 }
@@ -377,6 +379,17 @@ fn drag(ui: &Ui, scene: &mut Scene, view: View, grab: Grab, place: Place, respon
                 factor,
                 anchor,
             });
+        }
+        Grab::Turn(last) => {
+            let middle = place.point(scene.planes.get().middle(view));
+            let now = angle(middle, pointer);
+            let last = last.unwrap_or_else(|| angle(middle, pointer - by));
+            // The short way round.
+            let radians = (now - last + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            scene.apply(Command::Turn { view, radians });
+            scene.grab = Some((view, Grab::Turn(Some(now))));
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         Grab::Next => {
             scene.wheel += by.y / POINTS_PER_SLICE;

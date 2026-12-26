@@ -227,7 +227,7 @@ const PLANES: &[Shared] = &[
     (
         "mpr.play",
         "cpr.play",
-        "Play or stop the times",
+        "Play or stop the times; without them the axes on or off",
         &[(NONE, Key::Space)],
     ),
     (

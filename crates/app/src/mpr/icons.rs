@@ -16,6 +16,7 @@ pub enum Icon {
     Move,
     Zoom,
     Next,
+    Turn,
     Views(Arrangement),
     Axis,
     MousePosition,
@@ -92,6 +93,15 @@ impl Symbol for Icon {
                     let side = |s: f32| at(4.4 * x + 2.2 * s * y, 4.4 * y + 2.2 * s * x);
                     filled(vec![at(7.6 * x, 7.6 * y), side(1.0), side(-1.0)]);
                 }
+            }
+            Self::Turn => {
+                // Three quarters of a circle, with the way.
+                let round = (0..=18).map(|i| {
+                    let a = (-60.0 + 15.0 * i as f32).to_radians();
+                    at(5.8 * a.cos(), 5.8 * a.sin())
+                });
+                line(&round.collect::<Vec<_>>());
+                filled(vec![at(-0.4, -8.6), at(4.6, -5.2), at(-0.6, -2.4)]);
             }
             Self::Zoom => glass(painter, center, stroke, color),
             Self::Next => {

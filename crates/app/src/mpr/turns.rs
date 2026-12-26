@@ -65,13 +65,15 @@ impl Planes {
     }
 
     pub fn apply(&mut self, command: Command) -> bool {
-        let Command::RotateLines {
-            view,
-            radians,
-            only,
-        } = command
-        else {
-            return self.planes.apply(command);
+        let (view, radians, only) = match command {
+            Command::RotateLines {
+                view,
+                radians,
+                only,
+            } => (view, radians, only),
+            // A line of a plane in its own view stands for a turn of the image.
+            Command::Turn { view, radians } => (view, radians, Some(view)),
+            _ => return self.planes.apply(command),
         };
         let mut turns = self.turns();
         if !self.planes.apply(command) {
@@ -187,11 +189,15 @@ impl Planes {
         self.begin_drag();
         for t in &saved.turns {
             let only = t.only.and_then(|v| View::ALL.get(v));
-            if let Some(view) = View::ALL.get(t.view) {
-                self.apply(Command::RotateLines {
-                    view: *view,
-                    radians: t.radians,
-                    only: only.copied(),
+            let (radians, only) = (t.radians, only.copied());
+            if let Some(view) = View::ALL.get(t.view).copied() {
+                self.apply(match only == Some(view) {
+                    true => Command::Turn { view, radians },
+                    false => Command::RotateLines {
+                        view,
+                        radians,
+                        only,
+                    },
                 });
             }
         }
