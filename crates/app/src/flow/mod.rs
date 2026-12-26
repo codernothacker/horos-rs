@@ -380,6 +380,9 @@ enum Phase {
 const LATE_MS: f64 = 250.0;
 /// The longest time without a picture when the window gets another size. As for opening one.
 const RESIZED_MS: f64 = 1000.0;
+/// With an adapter that is a program one frame can take half a second, and this one is as long as
+/// two or three: one of the size before is still to be finished.
+const RESIZED_IN_SOFTWARE_MS: f64 = 1500.0;
 
 /// In `flow.txt`, when the program noticed the loss itself and no panic did.
 const HANDED_OVER: &str = "the device is lost, noticed between two frames";
@@ -972,7 +975,11 @@ impl Flow {
                 longest.map(|i| gaps.swap_remove(i));
             }
             let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));
-            if let Some(i) = longest.filter(|i| step.resizes() && gaps[*i] <= RESIZED_MS) {
+            let most = match lock(&self.shared.report).software {
+                true => RESIZED_IN_SOFTWARE_MS,
+                false => RESIZED_MS,
+            };
+            if let Some(i) = longest.filter(|i| step.resizes() && gaps[*i] <= most) {
                 gaps.swap_remove(i);
             }
             self.gaps.extend(gaps);

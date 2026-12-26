@@ -100,6 +100,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 pub(super) struct Size(pub f32);
 
 impl Step for Size {
+    fn resizes(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("width-{:.0}", self.0)
     }
