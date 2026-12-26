@@ -136,18 +136,7 @@ impl Film {
             ..area
         };
         let cells = split(inner, layout.grid, layout.gap.max(0.0)).ok_or(Error::NoRoom)?;
-        let mut pages: Vec<Range<usize>> = Vec::new();
-        for (i, picture) in pictures.iter().enumerate() {
-            match pages.last_mut() {
-                Some(page)
-                    if page.len() < cells.len()
-                        && owner(&pictures[page.start]) == owner(picture) =>
-                {
-                    page.end = i + 1;
-                }
-                _ => pages.push(i..i + 1),
-            }
-        }
+        let pages = in_pages(&pictures, cells.len());
         Ok(Self {
             paper,
             layout,
@@ -186,6 +175,24 @@ impl Film {
             cells: vec![image],
             area,
             dark: true,
+        })
+    }
+
+    /// What several windows show, as one picture for the screen: their images side by side as in
+    /// `layout.grid`, with one line below all. Images of another patient or study begin a new
+    /// picture. `size` is in mm.
+    pub fn windows(size: [f64; 2], layout: Layout, pictures: Vec<Picture>) -> Result<Self> {
+        let alone = Self::pictures(size, layout, pictures)?;
+        let [image] = alone.cells[..] else {
+            return Err(Error::NoRoom);
+        };
+        let gap = alone.layout.gap.max(0.0);
+        let cells = split(image, alone.layout.grid, gap).ok_or(Error::NoRoom)?;
+        let pages = in_pages(&alone.pictures, cells.len());
+        Ok(Self {
+            cells,
+            pages,
+            ..alone
         })
     }
 
@@ -441,6 +448,20 @@ impl Film {
         writer.text([area.x, y], 0.0, &text, &style, area);
         writer.ops
     }
+}
+
+/// As many images on each page as there is room for, and never those of two patients.
+fn in_pages(pictures: &[Picture], room: usize) -> Vec<Range<usize>> {
+    let mut pages: Vec<Range<usize>> = Vec::new();
+    for (i, picture) in pictures.iter().enumerate() {
+        match pages.last_mut() {
+            Some(page) if page.len() < room && owner(&pictures[page.start]) == owner(picture) => {
+                page.end = i + 1;
+            }
+            _ => pages.push(i..i + 1),
+        }
+    }
+    pages
 }
 
 /// Cells in reading order. None when they are too small.

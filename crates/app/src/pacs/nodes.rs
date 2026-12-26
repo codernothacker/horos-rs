@@ -198,6 +198,54 @@ fn web_service(ui: &mut Ui, f: &mut NodeForm, check: &mut Check, common: &Common
     }
 }
 
+/// Width of the table of nodes, with its margins.
+const TABLE: f32 = 620.0;
+/// The titles of its columns, and where each begins.
+const COLUMNS: [(&str, f32); 5] = [
+    ("Name", 0.0),
+    ("Address", 160.0),
+    ("Port", 316.0),
+    ("AE title", 366.0),
+    ("Retrieve", 504.0),
+];
+
+pub(super) fn cells(node: &NodeConfig) -> [String; 5] {
+    let way = match node.retrieve {
+        _ if !node.for_query => "only sending",
+        RetrieveMethod::Get => "C-GET",
+        RetrieveMethod::Move => "C-MOVE",
+        RetrieveMethod::WadoRs => "WADO-RS",
+        RetrieveMethod::WadoUri => "WADO-URI",
+    };
+    [
+        node.name.clone(),
+        node.host.clone(),
+        node.port.to_string(),
+        node.ae_title.clone(),
+        way.into(),
+    ]
+}
+
+/// One line of the table.
+fn columns(ui: &egui::Ui, row: egui::Rect, texts: [String; 5]) {
+    let row = row.shrink2(vec2(6.0, 0.0));
+    for (i, text) in texts.iter().enumerate() {
+        let end = COLUMNS.get(i + 1).map_or(row.width(), |c| c.1 - 8.0);
+        let room = end - COLUMNS[i].1;
+        let (size, color) = match i {
+            0 => (13.0, crate::look::INK),
+            _ => (theme::SMALL, theme::DIM),
+        };
+        let weight = crate::look::Weight::Medium;
+        let text = crate::look::widgets::line(ui, text, size, weight, color, room);
+        let at = egui::pos2(
+            row.left() + COLUMNS[i].1,
+            row.center().y - text.size().y / 2.0,
+        );
+        ui.painter().galley(at, text, color);
+    }
+}
+
 impl Nodes {
     // Commands, used by the widgets, the tests and `--flow`.
 
@@ -469,11 +517,13 @@ impl Nodes {
     // Drawing
 
     pub fn ui(&mut self, ui: &mut Ui, common: &Common, cx: &mut FeatureContext) {
+        // The table where there is room for it beside the fields.
+        let as_table = !common.nodes.is_empty() && ui.available_width() >= TABLE + 560.0;
         egui::Panel::left("nodes")
             .frame(theme::well().inner_margin(8))
-            .exact_size(220.0)
+            .exact_size(if as_table { TABLE } else { 220.0 })
             .resizable(false)
-            .show(ui, |ui| self.list(ui, common, cx));
+            .show(ui, |ui| self.list(ui, common, as_table, cx));
         page(ui, cx.own_window, |ui| {
             ScrollArea::vertical()
                 .id_salt("node-page")
@@ -497,7 +547,22 @@ impl Nodes {
         });
     }
 
-    fn list(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) {
+    /// Only the rules, which are far below on the page of the nodes.
+    pub fn rules_page(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) {
+        page(ui, cx.own_window, |ui| {
+            ScrollArea::vertical()
+                .id_salt("rules-page")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new().inner_margin(14).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 7.0;
+                        self.rules.ui(ui, common);
+                    });
+                });
+        });
+    }
+
+    fn list(&mut self, ui: &mut Ui, common: &Common, as_table: bool, cx: &FeatureContext) {
         ui.horizontal(|ui| {
             title(ui, "Nodes");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -525,16 +590,47 @@ impl Nodes {
                 "A node is another DICOM system, such as an archive or a scanner.",
             );
         }
+        if as_table {
+            let line = vec2(ui.available_width(), 18.0);
+            let (rect, _) = ui.allocate_exact_size(line, egui::Sense::hover());
+            columns(ui, rect, COLUMNS.map(|c| c.0.to_owned()));
+        }
         ScrollArea::vertical().id_salt("node-list").show(ui, |ui| {
             for node in &common.nodes {
                 let chosen = self.form.id == Some(node.id);
                 let name = node.config.name.as_str();
                 let size = vec2(ui.available_width(), theme::CONTROL);
-                let button = egui::Button::selectable(chosen, name)
-                    .truncate()
-                    .min_size(size);
-                if ui.add(button).clicked() {
-                    self.edit(Some(node));
+                let [_, texts @ ..] = cells(&node.config);
+                if as_table {
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    let button = egui::Button::selectable(chosen, "").min_size(size);
+                    let row = ui.put(rect, button);
+                    row.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name)
+                    });
+                    let [a, b, c, d] = texts;
+                    columns(ui, rect, [name.to_owned(), a, b, c, d]);
+                    if row
+                        .on_hover_text(super::widgets::address_text(&node.config))
+                        .clicked()
+                    {
+                        self.edit(Some(node));
+                    }
+                } else {
+                    let button = egui::Button::selectable(chosen, name)
+                        .truncate()
+                        .min_size(size);
+                    if ui.add(button).clicked() {
+                        self.edit(Some(node));
+                    }
+                    let [host, port, title, way] = texts;
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        let text = format!("{title}, {host}:{port}, {way}");
+                        let text = egui::RichText::new(&text).size(theme::SMALL);
+                        let text = egui::Label::new(text.color(theme::DIM)).truncate();
+                        ui.add(text);
+                    });
                 }
                 if super::form::is_plain(&node.config) {
                     ui.horizontal(|ui| {

@@ -741,3 +741,37 @@ fn a_shutter_covers_the_image_on_paper_and_says_whose_it_is() {
     let (long, short) = (light(&by_hand), light(&covered));
     assert!(short > 10 && long > short + 10, "{long} {short}");
 }
+
+#[test]
+fn windows_are_one_picture_and_never_of_two_patients() {
+    let mut source = Source::default();
+    let of = |source: &mut Source, name: &str| {
+        let mut picture = source.add(&unequal());
+        let mut header = (*picture.header).clone();
+        Arc::make_mut(&mut header.file).patient_name = Some(name.into());
+        picture.header = Arc::new(header);
+        picture
+    };
+    let mut pictures: Vec<_> = (0..3).map(|_| of(&mut source, "One")).collect();
+    let layout = || Layout {
+        grid: Grid::new(2, 2),
+        gap: 1.0,
+        ..Layout::default()
+    };
+    let film = Film::windows([200.0, 150.0], layout(), pictures.clone()).unwrap();
+    assert_eq!(film.pages(), 1);
+    let cells: Vec<Rect> = film.on_page(0).map(|p| p.1).collect();
+    assert_eq!(cells.len(), 3);
+    assert!((cells[0].width - 99.5).abs() < 1e-9 && cells[0].y == cells[1].y);
+    assert!(cells[2].y > cells[0].bottom() && cells[2].bottom() < 150.0 - Film::BELOW + 1e-9);
+    // Something of each image is drawn at its place.
+    let surface = film.paper().surface([96.0; 2]);
+    let dots = draw(&film, 0, surface, &source, 200);
+    for cell in cells {
+        let [x, y] = center(cell, &surface);
+        assert_ne!(dots.at(x, y), [0; 3]);
+    }
+    pictures.push(of(&mut source, "Other"));
+    let film = Film::windows([200.0, 150.0], layout(), pictures).unwrap();
+    assert_eq!((film.pages(), film.on_page(1).count()), (2, 1));
+}

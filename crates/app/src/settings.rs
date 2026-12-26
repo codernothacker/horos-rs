@@ -3,8 +3,8 @@
 pub mod file;
 
 use crate::{
-    browser, control, cpr, keys, media, metadata, migrate, movie, mpr, pacs, print, report, viewer,
-    volume3d,
+    browser, control, cpr, keys, length, media, metadata, migrate, movie, mpr, pacs, print, report,
+    viewer, volume3d,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,8 @@ pub struct Program {
     pub graphics_memory_mb: Option<u32>,
     /// The menu bar is always there, and not only after Alt.
     pub menu_bar: bool,
+    /// Of lengths on images, in all windows.
+    pub length: length::Unit,
 }
 
 /// Each feature defines its own part, with a default for every value. [`file`] decides about each

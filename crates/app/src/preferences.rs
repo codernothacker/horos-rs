@@ -37,6 +37,9 @@ pub enum Page {
     Databases,
     Protocols,
     Nodes,
+    /// Rules for sending on what arrives.
+    Rules,
+    FilmPrinters,
     Auto,
     Web,
     Control,

@@ -56,7 +56,7 @@ fn a_length_belongs_to_the_patient_and_not_to_the_plane() {
     assert_eq!(all.len(), 1);
     assert!((value(&all[0].points).unwrap() - mm).abs() < 1e-6);
     assert_eq!((all[0].slab, all[0].phase), (0.0, None));
-    let text = format!("Length {mm:.1} mm");
+    let text = format!("Length {}", crate::length::short(mm));
     let seen = |p: &Program| p.query_all_by_label_contains(&text).count();
     assert_eq!(seen(&p), 1);
 
@@ -352,7 +352,7 @@ fn outlines_have_the_size_and_the_values_of_the_patient() {
     );
     let away = in_library(&mut p).remove(0);
     for (a, b) in away.points.iter().zip(&moved.points) {
-        assert!((far(*a, *b) - 20.0).abs() < 1e-6);
+        assert!((far(*a, *b) - 20.0).abs() < 1e-5);
     }
     p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     p.step();

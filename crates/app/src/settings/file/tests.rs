@@ -173,6 +173,7 @@ fn only_named_settings_are_written() {
         ".meta_data.toolbar.items",
         ".movie.format",
         ".movie.height",
+        ".program.length",
         ".mpr.arrangement",
         ".mpr.curved_toolbar.items",
         ".mpr.toolbar.items",

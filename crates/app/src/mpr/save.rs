@@ -274,7 +274,7 @@ impl Saving {
         let (library, state) = (services.library.clone(), Arc::clone(&shared));
         let started = services.tasks.detached("mpr-movie", move |bus| {
             let said = match film(order, &movie, &library, &state) {
-                Ok(()) => Ok("The movie is saved.".into()),
+                Ok(()) => Ok(MOVIE_SAVED.into()),
                 Err(Trouble::Stopped) => Ok(Trouble::Stopped.to_string()),
                 Err(e) => Err(format!("The movie is not saved: {e}.")),
             };
@@ -284,6 +284,8 @@ impl Saving {
         self.run(started, shared, total, "Making the movie", result);
     }
 }
+
+pub const MOVIE_SAVED: &str = "The movie is saved.";
 
 /// The images as files beside the library, a movie of them, and the files are gone again.
 fn film(order: Order, movie: &Movie, library: &Library, shared: &Shared) -> Result<(), Trouble> {

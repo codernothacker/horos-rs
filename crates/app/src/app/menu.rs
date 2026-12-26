@@ -890,17 +890,7 @@ impl App {
             self.show_viewers();
         }
         ui.separator();
-        let docked = self.windows.dock.iter_all_tabs().map(|t| *t.1);
-        let tabs: Vec<Tab> = docked.chain(self.windows.torn_off.clone()).collect();
-        for tab in tabs {
-            let title = match tab {
-                Tab::Studies => "Local Database".to_owned(),
-                Tab::View(id) => match self.views.get(&id.0) {
-                    Some(view) => view.title(),
-                    None => continue,
-                },
-                Tab::Feature(tab) => self.features.get(tab.0).title(tab.1),
-            };
+        for (tab, title) in self.all_tabs() {
             if ui.radio(front.tab == Some(tab), title).clicked() {
                 self.show(tab);
             }

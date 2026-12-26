@@ -1,7 +1,7 @@
 //! The toolbar of the MPR window, in the order and with the words of Horos, and the parts
 //! of it that the 3D and the curved window have too.
 
-use super::draw::{Drag, mode_name};
+use super::draw::{Drag, Said, mode_name};
 use super::film::Route;
 use super::icons::Icon;
 use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets, unit_of};
@@ -136,18 +136,40 @@ fn row_of(tool: Tool) -> Row {
     }
 }
 
+pub fn in_time(w: &Window) -> bool {
+    w.scene().is_some_and(|s| s.time.is_some())
+}
+
 /// A series in time has its player there at the start.
 fn first(w: &Window) -> Option<Tool> {
-    let in_time = w.scene().is_some_and(|s| s.time.is_some());
-    in_time.then_some(Tool::Film)
+    in_time(w).then_some(Tool::Film)
 }
 
 pub fn escape(ui: &Ui, id: egui::Id) -> bool {
     floating::escape::<Tool>(ui, id)
 }
 
+fn asked_id() -> egui::Id {
+    egui::Id::unique("text clicked on a view")
+}
+
+/// A text on a view was clicked: its choice opens above the dock.
+pub fn ask(ctx: &egui::Context, said: Said) {
+    ctx.data_mut(|d| d.insert_temp(asked_id(), Some(said)));
+}
+
 /// Everything that floats above the planes.
 pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
+    let asked = ui
+        .data_mut(|d| d.remove_temp::<Option<Said>>(asked_id()))
+        .flatten();
+    if let Some(said) = asked {
+        let tool = match said {
+            Said::Levels => Tool::Levels,
+            Said::Slab => Tool::Slab,
+        };
+        floating::toggle(ui.ctx(), floating::id(NAME, w.tab), tool, first(w));
+    }
     let about = About {
         close: "Close MPR",
         own_window: f.own_window,
@@ -1073,7 +1095,7 @@ fn on_top(ui: &mut Ui, scene: &mut Scene) {
         ui.horizontal(|ui| {
             // Only as long as the pairs are those that were used.
             let error = each.as_ref().filter(|e| e.len() == over.pairs.len());
-            let error = error.map(|e| format!(", off by {:.1} mm", e[i]));
+            let error = error.map(|e| format!(", off by {}", crate::length::short(e[i])));
             ui.label(format!("Pair {}{}", i + 1, error.unwrap_or_default()));
             let hint = format!("Remove pair {}", i + 1);
             if theme::tool(ui, theme::Close, false, &hint).clicked() {

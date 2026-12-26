@@ -73,6 +73,17 @@ pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
 
+/// The AE title of a node in small letters beside its name, with its address under the pointer.
+pub fn address(ui: &mut Ui, node: &viewer_pacs::NodeConfig) {
+    let text = RichText::new(&node.ae_title);
+    ui.label(text.size(theme::SMALL).color(theme::DIM))
+        .on_hover_text(address_text(node));
+}
+
+pub fn address_text(node: &viewer_pacs::NodeConfig) -> String {
+    format!("{} at {}, port {}", node.ae_title, node.host, node.port)
+}
+
 pub fn warn(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(theme::WARN));
 }

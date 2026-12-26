@@ -127,6 +127,11 @@ pub fn dock_style(ui: &Ui) -> egui_dock::Style {
     s.tab_bar.bg_fill = WELL;
     s.tab_bar.hline_color = LINE;
     s.tab_bar.height = 28.0;
+    // It is not for a new tab but for the list of all, and has its own mark.
+    s.buttons.add_tab_color = Color32::TRANSPARENT;
+    s.buttons.add_tab_active_color = Color32::TRANSPARENT;
+    s.buttons.add_tab_bg_fill = RAISED;
+    s.buttons.add_tab_border_color = LINE;
     // It is hidden by the program, and not for the user to bring back.
     s.buttons.show_tab_bar_size = 0.0;
     s.buttons.show_tab_bar_hover_expand = 0.0;

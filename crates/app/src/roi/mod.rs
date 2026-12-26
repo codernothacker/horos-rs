@@ -242,6 +242,8 @@ pub struct Rois {
     /// Pixels that cannot be read.
     unreadable: HashMap<RoiId, Arc<Roi>>,
     texts: HashMap<RoiId, (Arc<Roi>, Vec<String>)>,
+    /// Of the lengths in the texts that are kept.
+    unit: crate::length::Unit,
     /// How many ROIs there were at this revision, for `color_in_turn`.
     counted: Option<(u64, usize)>,
     /// The same on thick images. These are never saved.
@@ -385,6 +387,7 @@ impl Rois {
             measured: HashMap::new(),
             unreadable: HashMap::new(),
             texts: HashMap::new(),
+            unit: crate::length::unit(),
             counted: None,
             slabs: slab::Texts::default(),
             fused: fused::Texts::default(),

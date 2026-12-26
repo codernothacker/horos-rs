@@ -111,7 +111,7 @@ fn a_fused_plane_is_printed_in_its_colours_and_true_size() {
     let viewer_film::Mark::Label { lines, .. } = &marks[1] else {
         panic!("no text");
     };
-    assert!(lines[0].starts_with("30.0"), "{lines:?}");
+    assert!(lines[0].starts_with("3.00 cm"), "{lines:?}");
 
     // Nothing of it is in the library, and nothing comes back after a new start.
     assert_eq!(library.series(study).unwrap().len(), before);

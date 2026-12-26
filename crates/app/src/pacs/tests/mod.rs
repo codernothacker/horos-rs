@@ -2199,3 +2199,74 @@ fn a_list_of_nodes_goes_to_another_computer() {
     read(&mut p, &path);
     p.get_by_label_contains("this is not a list of nodes");
 }
+
+#[test]
+fn nodes_with_similar_names_are_told_apart_by_their_titles() {
+    let folder = tempfile::tempdir().unwrap();
+    let named = |name: &str, title: &str| {
+        let mut node = node(name, 4242);
+        node.ae_title = title.into();
+        node
+    };
+    let nodes = [named("Archive", "STORE_A"), named("Archive 2", "STORE_B")];
+    let mut p = program(folder.path(), &nodes);
+    p.set_size(egui::vec2(1600.0, 960.0));
+    tab(&mut p, QUERY);
+    p.run_steps(3);
+    let name = p.get_by_label("Archive 2").rect();
+    let title = p.get_by_label("STORE_B").rect();
+    assert!(title.left() >= name.right() && title.left() < name.right() + 20.0);
+    assert!((title.center().y - name.center().y).abs() < 3.0);
+    p.get_by_label("STORE_A");
+    // What can be done with a result is seen before there is one.
+    for button in ["Retrieve", "Retrieve and open", "Show series"] {
+        let node = p.get_by_label(button);
+        assert!(node.accesskit_node().is_disabled(), "{button}");
+    }
+}
+
+#[test]
+fn all_nodes_are_seen_together_and_the_rules_have_a_page() {
+    use super::nodes::cells;
+    let mut far = node("far", 11112);
+    far.retrieve = viewer_pacs::RetrieveMethod::Move;
+    assert_eq!(cells(&far), ["far", "127.0.0.1", "11112", "FAR", "C-MOVE"]);
+    far.for_query = false;
+    assert_eq!(cells(&far)[4], "only sending");
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("near", 4242), far]);
+    tab(&mut p, SETTINGS);
+    p.run_steps(3);
+    p.get_by_label("far").click();
+    p.run_steps(2);
+    let form = |p: &mut Program| with_desk(p, |d, _| d.nodes.form.port.clone());
+    assert_eq!(form(&mut p), "11112");
+    tab(&mut p, RULES);
+    p.run_steps(3);
+    // At once, without scrolling.
+    let rules = p.get_by_label_contains("New rule").rect();
+    assert!(rules.top() < 300.0, "{rules:?}");
+}
+
+#[test]
+fn the_part_below_the_results_shows_all_its_lines() {
+    let folder = tempfile::tempdir().unwrap();
+    let archive = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", archive.port)]);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    p.run_steps(3);
+    let before = p.get_by_label("Retrieve").rect();
+    select(&mut p, "EX-2010");
+    p.run_steps(3);
+    let button = p.get_by_label("Retrieve").rect();
+    let last = p.get_by_label("The series are asked for only when you want to see them.");
+    let status = p.get_by_label("PACS").rect();
+    assert!(last.rect().bottom() + 4.0 < status.top());
+    // Its buttons are where they were before a study was chosen.
+    assert!(
+        (button.top() - before.top()).abs() < 1.5,
+        "{before} {button}"
+    );
+}
