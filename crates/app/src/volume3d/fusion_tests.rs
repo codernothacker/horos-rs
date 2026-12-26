@@ -92,6 +92,17 @@ fn a_series_is_laid_over_and_taken_away() {
     p.step();
     assert_eq!(used(app(&mut p)), CT_BYTES + PET_BYTES);
 
+    // What is set for it stands above the dock, and covers nothing of the volume.
+    let id = crate::toolbar::floating::id(super::bar::NAME, tab).with("options");
+    let bar = p.ctx.memory(|m| m.area_rect(id)).unwrap();
+    let s = scene(&mut p, tab);
+    let lowest = |s: &Scene| {
+        let corners = s.volume.grid().corners();
+        let low = corners.map(|c| super::tests::at(s, super::tests::pixel_of(s, c)).y);
+        low.into_iter().fold(0.0, f32::max)
+    };
+    assert!(lowest(s) <= bar.top(), "{} {bar:?}", lowest(s));
+
     // A drag is for the one below, or for the one on top.
     let before = (s_window(&mut p, tab), over(&mut p, tab).look.window);
     scene(&mut p, tab).drag_window(30.0, 0.0);

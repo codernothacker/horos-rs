@@ -92,6 +92,12 @@ pub fn show_fusion(ctx: &egui::Context, tab: u32, on: bool) {
     floating::show(ctx, floating::id(NAME, tab), on.then_some(What::Fusion));
 }
 
+/// How much of the height is covered from below: by the dock, and by the settings of the
+/// series on top, which are open while one looks at the picture.
+pub fn covered(ui: &Ui, stage: &Stage) -> f32 {
+    stage.covered_with(ui.ctx(), stage.images(), What::Fusion)
+}
+
 pub fn escape(ui: &Ui, id: egui::Id) -> bool {
     floating::escape::<What>(ui, id)
 }

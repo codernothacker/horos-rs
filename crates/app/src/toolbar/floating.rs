@@ -102,11 +102,28 @@ impl Stage {
 
     /// How much of the height of `rect` the bar at the bottom covers, from 0 to 1.
     pub fn covered(&self, rect: Rect) -> f32 {
-        let low = rect.bottom() - self.dock_top().max(rect.top());
+        self.covered_from(rect, self.dock_top())
+    }
+
+    fn covered_from(&self, rect: Rect, top: f32) -> f32 {
+        let low = rect.bottom() - top.max(rect.top());
         match self.hidden || low <= 0.0 {
             true => 0.0,
             false => low / rect.height().max(1.0),
         }
+    }
+
+    /// The same, with what is open above the bar when it is `with`.
+    pub fn covered_with<T: Copy + PartialEq + Send + Sync + 'static>(
+        &self,
+        ctx: &Context,
+        rect: Rect,
+        with: T,
+    ) -> f32 {
+        let above = self.options_place(ctx);
+        let above = above.filter(|_| open(ctx, self.id, None) == Some(with));
+        let top = above.map_or(self.dock_top(), |a| a.top().min(self.dock_top()));
+        self.covered_from(rect, top)
     }
 
     pub fn dock_top(&self) -> f32 {

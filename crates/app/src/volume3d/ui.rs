@@ -125,7 +125,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         let builder = egui::UiBuilder::new().max_rect(stage.images());
         if let Some(scene) = w.scene_mut() {
             let bare = scene.bare;
-            let covered = stage.covered(stage.images());
+            let covered = bar::covered(ui, &stage);
             scene
                 .eye
                 .leave_free(if bare { 0.0 } else { covered.into() });
