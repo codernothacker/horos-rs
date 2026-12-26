@@ -226,6 +226,8 @@ pub struct ImageText<'a> {
     /// The name of its window and of its table of colours, when they are not the plain ones.
     pub preset: Option<String>,
     pub clut: Option<String>,
+    /// The window of the series on top.
+    pub on_top: Option<String>,
     /// Lines above the others at the bottom left.
     pub more: Vec<AnnotationLine>,
     /// Places that something else needs, in points.
@@ -245,6 +247,7 @@ pub enum Choice {
     Window,
     Clut,
     Slab,
+    OnTop,
 }
 
 /// Which image of how many, or which of them are in a thick slab.
@@ -277,12 +280,12 @@ pub fn tells_slab(header: &FrameHeader, settings: &Settings) -> bool {
 
 impl ImageText<'_> {
     /// The window with its name, and what stands above it.
-    pub fn about_window(&self, window: String) -> [Option<String>; 2] {
+    pub fn about_window(&self, window: String) -> [Option<String>; 3] {
         let window = match &self.preset {
             Some(name) => format!("{name}, {window}"),
             None => window,
         };
-        [Some(window), self.clut.clone()]
+        [Some(window), self.on_top.clone(), self.clut.clone()]
     }
 
     /// Returns every text that was drawn and its place.
@@ -588,7 +591,7 @@ impl ImageText<'_> {
             let text = annotation_field(*field, &input);
             let all = match text {
                 Some(window) if *field == AnnotationField::Window => self.about_window(window),
-                text => [text, None],
+                text => [text, None, None],
             };
             lines.extend(all.into_iter().flatten().map(|w| (w, Weight::Medium, dim)));
             if *field == AnnotationField::Window {

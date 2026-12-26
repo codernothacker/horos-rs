@@ -578,6 +578,7 @@ fn corner_text_never_meets() {
                         pointed: Some("L 3.0  P 4.0  H 5.0".into()),
                         preset: None,
                         clut: Some("CLUT: Hot Iron".into()),
+                        on_top: Some("PT WL: 3.00 WW: 6.00 SUVbw".into()),
                         more: vec![no_suv.clone()],
                         taken: Vec::new(),
                         right: 0.0,

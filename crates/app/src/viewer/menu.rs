@@ -368,7 +368,7 @@ impl StudyView {
                 list.show(ui, |ui| match choice {
                     Choice::Window => self.window_entries(ui),
                     Choice::Clut => self.colour_entries(ui),
-                    Choice::Slab => {}
+                    Choice::Slab | Choice::OnTop => {}
                 });
             });
             self.choosing = open.then_some((of, choice, place));
@@ -391,11 +391,11 @@ impl StudyView {
         if !response.clicked() {
             return;
         }
-        if choice == Choice::Slab {
-            self.extra = Some(Panel::Slab);
-        } else {
+        match choice {
+            Choice::Slab => self.extra = Some(Panel::Slab),
+            Choice::OnTop => self.extra = Some(Panel::Fusion),
             // The click that opens it would close it at once.
-            self.choosing = Some((tile, choice, place));
+            _ => self.choosing = Some((tile, choice, place)),
         }
         ui.ctx().request_repaint();
     }

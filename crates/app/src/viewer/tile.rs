@@ -1242,14 +1242,22 @@ impl Content {
             // The marks of the fusion tell a flattened one.
             let less = shown.and_then(|o| o.frame.header.joined.as_ref());
             let less = less.filter(|j| j.how != JoinedHow::Flattened);
-            let less = less
-                .into_iter()
-                .flat_map(|j| j.words.lines())
-                .map(|line| Mark {
-                    text: line.to_owned(),
-                    hint: "The files are not changed. ROIs, MPR and 3D use their values.".into(),
-                    color: theme::ANNOTATION,
-                });
+            let less = less.map_or_else(Vec::new, |joined| {
+                let mut lines: Vec<String> = joined.words.lines().map(str::to_owned).collect();
+                if joined.how == JoinedHow::Colour && lines.len() > 1 {
+                    // The windows of both.
+                    let ours = lines.remove(1);
+                    lines[0] += &format!("\n{ours}");
+                }
+                lines
+            });
+            let less = less.into_iter().map(|text| Mark {
+                hint: format!(
+                    "{text}\nThe files are not changed. ROIs, MPR and 3D use their values."
+                ),
+                text,
+                color: theme::ANNOTATION,
+            });
             let preview = cell_shown.preview_mark();
             let marks = arranged
                 .into_iter()
@@ -1259,7 +1267,12 @@ impl Content {
                 .chain(covered);
             let marks = marks.chain(less).chain(edits).chain(crowded);
             for mark in marks.chain(self.over_marks(cell_shown)) {
-                let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
+                // Only the names where there is more, and all of it with the mouse.
+                let short = match mark.text.split_once(", WL:") {
+                    Some((name, more)) if more.contains('\n') => name,
+                    _ => &mark.text,
+                };
+                let place = refusal_place(ui, *rect, short, mark.color, down);
                 down += place.0.height() + 4.0;
                 all.push((cell, mark, place));
             }
@@ -1410,6 +1423,7 @@ impl Content {
             0.0
         };
         let preset = self.preset_name();
+        let on_top = self.window_on_top(&self.cells[at]);
         let cell = &mut self.cells[at];
         if settings.overlays {
             more.extend(cell.overlay_problem().map(|text| line(text.into(), 1)));
@@ -1490,6 +1504,7 @@ impl Content {
             probe,
             pointed,
             preset,
+            on_top,
             clut: table_name(viewport).map(|name| format!("CLUT: {name}")),
             more,
             taken,
@@ -1503,9 +1518,12 @@ impl Content {
             identity: Identity::Hide,
         };
         let window = annotation_field(AnnotationField::Window, &about);
-        let lines = window.map_or([None, None], |w| text.about_window(w));
+        let lines = window.map_or([None, None, None], |w| text.about_window(w));
         let mut choices = Vec::new();
-        for (line, choice) in lines.into_iter().zip([Choice::Window, Choice::Clut]) {
+        for (line, choice) in lines
+            .into_iter()
+            .zip([Choice::Window, Choice::OnTop, Choice::Clut])
+        {
             let place = written.iter().find(|w| Some(&w.0) == line.as_ref());
             choices.extend(place.map(|w| (choice, w.1)));
         }

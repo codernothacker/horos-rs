@@ -657,6 +657,8 @@ fn two_series_are_multiplied_or_become_colours_of_one_image() {
 
     join(&mut p, Mode::Times);
     says(&mut p, "Multiplied by CT Without contrast");
+    let all = written(&mut p, 0);
+    assert!(!all.iter().any(|t| t.contains("WL: ")), "{all:?}");
     // The button is called after what is on.
     p.run_steps(3);
     p.get_by_label_contains("Multiplied: tools");

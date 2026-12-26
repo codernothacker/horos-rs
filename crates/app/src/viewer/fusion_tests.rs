@@ -109,12 +109,21 @@ fn both_values_are_under_the_pointer() {
     let value = format!("PT {HOT_SUV:.2} SUVbw ({:.0} Bq/ml)", HOT_SUV / SUV_FACTOR);
     let probe = |t: &String| t.contains(" HU") && t.contains(&value);
     assert!(texts.iter().any(probe), "{value}: {texts:?}");
-    let mark = |t: &String| {
-        // Level and width are not torn from their numbers.
-        t.starts_with("PT PET on top, up to 100 % by value")
-            && t.ends_with("WL:\u{a0}3.00 WW:\u{a0}6.00\u{a0}SUVbw")
-    };
+    let mark = |t: &String| t == "PT PET on top, up to 100 % by value";
     assert!(texts.iter().any(mark), "{texts:?}");
+    // Its window stands directly above that of the image, as large as that.
+    let text_at = |p: &mut Program, start: &str| {
+        let written = &study(p).active().unwrap().cells()[0].written;
+        let found = written.iter().find(|w| w.0.starts_with(start));
+        found.unwrap_or_else(|| panic!("{start}: {written:?}")).1
+    };
+    let theirs = text_at(&mut p, "PT WL: 3.00 WW: 6.00 SUVbw");
+    let ours = text_at(&mut p, "WL: ");
+    assert!(
+        (theirs.bottom() - ours.top()).abs() < 1.0,
+        "{theirs} {ours}"
+    );
+    assert_eq!(theirs.height(), ours.height());
 
     // Also without annotations.
     app(&mut p).settings_mut().viewer.annotations = false;

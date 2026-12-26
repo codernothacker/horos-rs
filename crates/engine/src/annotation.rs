@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use viewer_dicom_core::{ImageSides, LocalTime};
 use viewer_types::{Pixels, PlaneGeometry, Vec3, VoiFunction, dot, person_name};
 
-use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
+use crate::source::{FrameHeader, JoinedHow, LoadedFrame, PixelUnit};
 use crate::spatial::Slice;
 use crate::unit::DisplayUnit;
 use crate::view::ViewTransform;
@@ -331,6 +331,14 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
             format!("View size: {width:.0} x {height:.0}")
         }
         AnnotationField::Window => {
+            // The numbers of a product have no meaning for anybody.
+            if header
+                .joined
+                .as_ref()
+                .is_some_and(|j| j.how == JoinedHow::Times)
+            {
+                return None;
+            }
             let w = viewport.windowing()?.window;
             if let Some(unit) = DisplayUnit::of_pet(header) {
                 return Some(unit.window(w));
