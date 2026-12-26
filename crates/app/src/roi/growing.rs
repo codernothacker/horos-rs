@@ -1,9 +1,11 @@
-//! Region growing on one image or through a series: a window with the limits, a preview on the
-//! images, and brushes when the user agrees. The search runs on its own thread.
+//! Region growing on one image or through a series, and in all phases of a series in time: a
+//! window with the limits, a preview on the images, and brushes or a new series when the user
+//! agrees. The search runs on its own thread.
 
+use super::derived::{self, Grown};
 use super::floating::told;
 use super::images::{Facts, Place};
-use super::{Answer, Canvas, Rois, values};
+use super::{Answer, Canvas, Rois, time, values};
 use crate::tasks::{Message, lock};
 use crate::theme;
 use crate::viewer;
@@ -23,6 +25,9 @@ use viewer_types::{Pixels, PlaneGeometry, dot};
 /// For the values of a series. Larger ones are refused before anything is read.
 const LARGEST: u64 = 2 << 30;
 
+/// For the regions of all phases together.
+const MOST_PIXELS: u64 = 1 << 30;
+
 /// Their places in the patient contradict a size by hand.
 const BY_HAND: &str = "The size of the pixels of this series is calibrated by hand, so its images \
                        are no volume. Regions can be found in single images.";
@@ -30,6 +35,8 @@ const BY_HAND: &str = "The size of the pixels of this series is calibrated by ha
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
     pub through_series: bool,
+    /// From the same pixel in every phase, each for itself.
+    pub all_phases: bool,
     pub kind: Kind,
     pub below: f64,
     pub above: f64,
@@ -51,6 +58,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             through_series: false,
+            all_phases: false,
             kind: Kind::AroundSeed,
             below: 50.0,
             above: 50.0,
@@ -84,6 +92,31 @@ impl Limits {
         }
         options
     }
+
+    /// A part of a sentence.
+    fn words(&self, unit: &str) -> String {
+        let how = match self.kind {
+            Kind::AroundSeed => {
+                format!(
+                    "from {} {unit} below its value to {} above",
+                    self.below, self.above
+                )
+            }
+            Kind::Range => format!("values from {} to {} {unit}", self.low, self.high),
+            Kind::Confidence => format!("{} standard deviations around the mean", self.factor),
+        };
+        match self.corners {
+            true => format!("{how}, also over corners"),
+            false => how,
+        }
+    }
+}
+
+/// The new series.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fill {
+    pub inside: Option<f64>,
+    pub outside: Option<f64>,
 }
 
 /// Where the user clicked.
@@ -102,11 +135,49 @@ pub struct Volume {
     values: Vec<f32>,
 }
 
+impl Volume {
+    fn bytes(&self) -> u64 {
+        self.values.len() as u64 * 4
+    }
+}
+
 /// What was found, by image.
 pub struct Found {
     masks: Vec<(ImageKey, Mask)>,
+    /// How many images have one.
+    images: usize,
+    /// All images that were looked at, in the order of the series.
+    searched: Vec<ImageKey>,
     pixels: u64,
     range: [f64; 2],
+    /// How many phases were looked at, and the numbers of those without a region.
+    phases: usize,
+    without: Vec<usize>,
+}
+
+impl Found {
+    fn text(&self, unit: &str) -> String {
+        let [low, high] = self.range.map(|v| format!("{v:.1}"));
+        let images = super::store::count(self.images, "image", "images");
+        let phases = match self.phases {
+            0 | 1 => String::new(),
+            n => format!(" in {} of {n} phases", n - self.without.len()),
+        };
+        let pixels = self.pixels;
+        let mut text =
+            format!("{pixels} pixels on {images}{phases}\nvalues from {low} to {high} {unit}");
+        if !self.without.is_empty() {
+            let some = self.without.iter().take(6).map(|n| (n + 1).to_string());
+            let more = if self.without.len() > 6 {
+                ", \u{2026}"
+            } else {
+                ""
+            };
+            let some: Vec<_> = some.collect();
+            text += &format!("\nNot in phase {}{more}", some.join(", "));
+        }
+        text
+    }
 }
 
 #[derive(Default)]
@@ -125,11 +196,14 @@ pub struct Growing {
     /// Answers with another number are late.
     number: u64,
     running: Option<Arc<Progress>>,
-    volume: Arc<Mutex<Option<Volume>>>,
-    /// The preview, and the ROIs that draw it.
+    /// One for each phase.
+    volumes: Arc<Mutex<Vec<Volume>>>,
+    /// The preview, and the ROIs that draw it. These have the masks then.
     found: Option<Found>,
     shown: HashMap<ImageKey, Arc<Roi>>,
     error: Option<String>,
+    /// `None` until somebody chooses, and then the smallest value of the image is outside.
+    pub(super) fill: Option<Fill>,
 }
 
 impl Drop for Growing {
@@ -161,6 +235,14 @@ impl Growing {
         self.running.is_some()
     }
 
+    fn fill(&self) -> Fill {
+        let least = self.seed.as_ref().and_then(|s| s.frame.range);
+        self.fill.unwrap_or(Fill {
+            inside: None,
+            outside: Some(least.map_or(0.0, |r| f64::from(r[0]))),
+        })
+    }
+
     #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -188,6 +270,20 @@ impl Rois {
         let first = on_image.find(|r| super::list::has_area(&r.1.shape));
         let id = first.ok_or("no ROI")?.0;
         self.editor.select([id]);
+        Ok(())
+    }
+
+    /// Opens the window and clicks on a pixel, for all phases of the series.
+    pub fn grow_in_time(&mut self, tile: usize, at: [f64; 2], width: f64) -> Result<(), String> {
+        let on = self.on_screen.iter().find(|c| c.0 == tile);
+        let canvas = on.ok_or("no image")?.1.clone();
+        self.start_growing();
+        if let Some(growing) = &mut self.growing {
+            let limits = &mut growing.limits;
+            (limits.through_series, limits.all_phases) = (true, true);
+            (limits.below, limits.above) = (width, width);
+        }
+        self.plant(&canvas, canvas.to_screen(Point::new(at[0], at[1])));
         Ok(())
     }
 
@@ -244,7 +340,8 @@ impl Rois {
         };
         let limits = growing.limits;
         let mut places = Vec::new();
-        if limits.through_series {
+        let mut phases = None;
+        if limits.through_series || limits.all_phases {
             let order = self.order.as_ref();
             let Some(series) = order.and_then(|o| o.series_of(&seed.place)) else {
                 growing.error = Some("The series is not known yet. Try again.".into());
@@ -252,15 +349,16 @@ impl Rois {
             };
             let place = |p: &Place| (self.images.key(p), p.clone());
             places = series.places.iter().map(place).collect();
+            phases = self.phases.get(&series.id).cloned().flatten();
         }
         let progress = Arc::new(Progress::default());
-        let (number, volume) = (growing.number, Arc::clone(&growing.volume));
+        let (number, volume) = (growing.number, Arc::clone(&growing.volumes));
         let (view, bus, state) = (self.view, self.bus.clone(), Arc::clone(&progress));
         let work = move || {
             let result = if places.is_empty() {
                 one_image(&seed, &limits, &state)
             } else {
-                through_series(&seed, &places, &limits, &volume, &state)
+                through_series(&seed, &places, phases, &limits, &volume, &state)
             };
             let answer = Answer::Grown(number, result.map(Box::new));
             bus.send(Message::View(view, viewer::Answer::Rois(answer)));
@@ -279,11 +377,13 @@ impl Rois {
         };
         growing.running = None;
         match result {
-            Ok(found) => {
-                let roi = |(key, mask): &(ImageKey, Mask)| {
-                    (*key, Arc::new(style.roi(Shape::Brush(mask.clone()))))
-                };
-                growing.shown = found.masks.iter().map(roi).collect();
+            Ok(mut found) => {
+                let roi =
+                    |(key, mask): (ImageKey, Mask)| (key, Arc::new(style.roi(Shape::Brush(mask))));
+                growing.shown = std::mem::take(&mut found.masks)
+                    .into_iter()
+                    .map(roi)
+                    .collect();
                 growing.found = Some(*found);
             }
             Err(why) => growing.error = Some(why),
@@ -295,13 +395,16 @@ impl Rois {
         if !self.can_edit() {
             return;
         }
-        let Some(found) = self.growing.as_mut().and_then(|g| g.found.take()) else {
+        let Some(growing) = self.growing.as_mut().filter(|g| g.found.is_some()) else {
             return;
         };
+        let shown = std::mem::take(&mut growing.shown);
+        let mut changes: Vec<(ImageKey, Arc<Roi>)> = shown.into_iter().collect();
+        changes.sort_by_key(|c| c.0);
         let style = &self.editor.settings.style;
-        let changes = found.masks.into_iter().map(|(image, mask)| Change::Add {
+        let changes = changes.into_iter().map(|(image, roi)| Change::Add {
             image,
-            roi: style.roi(Shape::Brush(mask)),
+            roi: style.roi(Arc::unwrap_or_clone(roi).shape),
         });
         let changes: Vec<_> = changes.collect();
         if let Ok(applied) = self.document.apply(changes) {
@@ -320,7 +423,71 @@ impl Rois {
         self.growing = None;
     }
 
+    /// The images that were looked at, with the values that the user has chosen inside and
+    /// outside the region, as derived images. The original ones stay.
+    pub fn save_grown(&mut self) -> Result<(), String> {
+        let growing = self.growing.as_ref().ok_or("no region growing")?;
+        let (Some(found), Some(seed)) = (&growing.found, &growing.seed) else {
+            return Err("There is no region yet.".into());
+        };
+        let fill = growing.fill();
+        if fill.inside.is_none() && fill.outside.is_none() {
+            return Err("Choose a value for the pixels inside or outside.".into());
+        }
+        let order = self.order.clone().ok_or("The series is not known yet.")?;
+        let series = order
+            .series_of(&seed.place)
+            .ok_or("The series is not known any more.")?;
+        let unit = self.images.facts(seed.key).cloned();
+        let unit = unit.as_deref().map_or("", values::unit_of);
+        let number = series.places.iter().position(|p| *p == seed.place);
+        let mut words = format!(
+            "from column {} and row {} of image {} of the series, {}",
+            seed.at[0] + 1,
+            seed.at[1] + 1,
+            number.map_or(0, |n| n + 1),
+            growing.limits.words(unit)
+        );
+        if found.phases > 1 {
+            words += &format!(", in each of {} phases for itself", found.phases);
+        }
+        let place = |key: &ImageKey| self.images.place(*key).cloned();
+        let places: Option<Vec<Place>> = found.searched.iter().map(place).collect();
+        let places = places.ok_or("An image is not in the series any more.")?;
+        let region = |(key, roi): (&ImageKey, &Arc<Roi>)| {
+            Some((self.images.place(*key)?.source.clone(), Arc::clone(roi)))
+        };
+        let order = derived::Order {
+            study: self.store.study,
+            title: series.title.clone(),
+            places,
+            view: None,
+            grown: Some(Grown {
+                regions: growing.shown.iter().filter_map(region).collect(),
+                inside: fill.inside.map(|v| v as f32),
+                outside: fill.outside.map(|v| v as f32),
+                words,
+            }),
+        };
+        let library = self.store.library.clone();
+        self.saving_series.start(order, library, &self.bus);
+        Ok(())
+    }
+
     pub(super) fn growing_window(&mut self, ui: &Ui) {
+        if self.growing.is_none() {
+            return;
+        }
+        let series = match self.growing.as_ref().and_then(|g| g.seed.as_ref()) {
+            Some(seed) => Some(seed.place.clone()),
+            None => self.active_canvas().map(|c| c.place.clone()),
+        };
+        let series = series.and_then(|place| {
+            let series = self.order.as_ref()?.series_of(&place)?;
+            Some((series.id, series.places.len()))
+        });
+        let phases = series.and_then(|s| self.phases(s.0)).and_then(Result::ok);
+        let phases = phases.map_or(0, |p| p.count());
         let Some(growing) = &self.growing else {
             return;
         };
@@ -333,12 +500,23 @@ impl Rois {
             .as_deref()
             .map_or("", |f: &Facts| values::unit_of(f))
             .to_owned();
-        let (mut keep, mut stop) = (false, false);
+        let (mut keep, mut stop, mut save, mut cancel) = (false, false, false, false);
+        let mut fill = growing.fill();
+        let saving = &self.saving_series;
         let mut limits = growing.limits;
         let editable = self.refusal();
         let side = egui::Align::Max;
-        let open = self.floating_on(ui, side, "growing", "Region growing", |ui| {
-            fields(ui, &mut limits, &unit);
+        let content = |ui: &mut Ui, fill: &mut Fill| {
+            fields(ui, &mut limits, &unit, phases);
+            // Also before there is a region, so that nothing moves when it is found.
+            ui.separator();
+            ui.add_enabled_ui(growing.found.is_some(), |ui| {
+                ui.label("Values in a new series");
+                value(ui, &mut fill.inside, "Inside", &unit);
+                value(ui, &mut fill.outside, "Outside", &unit);
+            });
+        };
+        let foot = |ui: &mut Ui, fill: &mut Fill| {
             ui.separator();
             // Always the same number of lines, so that the window keeps its size.
             let (text, color) = match growing {
@@ -355,15 +533,7 @@ impl Rois {
                     };
                     (text, theme::DIM)
                 }
-                Growing { found: Some(f), .. } => {
-                    let [low, high] = f.range.map(|v| format!("{v:.1}"));
-                    let images = super::store::count(f.masks.len(), "image", "images");
-                    let text = format!(
-                        "{} pixels on {images}\nvalues from {low} to {high} {unit}",
-                        f.pixels
-                    );
-                    (text, theme::TEXT)
-                }
+                Growing { found: Some(f), .. } => (f.text(&unit), theme::TEXT),
                 _ => ("Click where the region is".into(), theme::TEXT),
             };
             told(ui, text, color);
@@ -376,7 +546,35 @@ impl Rois {
                 keep = ui.add_enabled(ready, button).clicked();
                 stop = growing.is_running() && ui.button("Stop").clicked();
             });
-        });
+            if let Some((done, all)) = saving.progress() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Saving image {} of {all}", (done + 1).min(all)));
+                    cancel = ui.button("Cancel").clicked();
+                });
+                ui.ctx().request_repaint_after_secs(0.1);
+            } else {
+                let images = growing.found.as_ref().map(|f| f.searched.len());
+                let some = fill.inside.is_some() || fill.outside.is_some();
+                let some = some && images.is_some();
+                let images = images.map(|n| super::store::count(n, "Image", "Images") + " ");
+                let text = format!("Save {}as a New Series", images.unwrap_or_default());
+                let button = egui::Button::new(text);
+                save = ui
+                    .add_enabled(some, button)
+                    .on_hover_text("Derived images in this study. The original ones stay.")
+                    .clicked();
+            }
+            match &saving.said {
+                Some(Ok(text)) => told(ui, text.as_str(), theme::TEXT),
+                Some(Err(text)) => told(ui, text.as_str(), theme::ERROR),
+                None => {}
+            }
+        };
+        let titles = ["growing", "Region growing"];
+        let open = self.floating_with_foot(ui, side, titles, &mut fill, content, foot);
+        if cancel {
+            self.saving_series.cancel();
+        }
         if keep {
             self.keep_grown();
             return;
@@ -388,6 +586,15 @@ impl Rois {
         let Some(growing) = &mut self.growing else {
             return;
         };
+        if fill != growing.fill() {
+            growing.fill = Some(fill);
+        }
+        if save {
+            if let Err(why) = self.save_grown() {
+                self.saving_series.said = Some(Err(why));
+            }
+            return;
+        }
         if stop {
             growing.forget();
             growing.seed = None;
@@ -398,11 +605,32 @@ impl Rois {
     }
 }
 
-fn fields(ui: &mut Ui, limits: &mut Limits, unit: &str) {
+/// A value that is only set when it is ticked.
+fn value(ui: &mut Ui, value: &mut Option<f64>, what: &str, unit: &str) {
+    ui.horizontal(|ui| {
+        let (mut on, mut number) = (value.is_some(), value.unwrap_or(0.0));
+        ui.checkbox(&mut on, what);
+        let field = DragValue::new(&mut number).speed(1.0).max_decimals(3);
+        ui.add_enabled(on, field);
+        ui.label(if on { unit } else { "as they are" });
+        *value = on.then_some(number);
+    });
+}
+
+/// `phases` are those of the series, or 0.
+fn fields(ui: &mut Ui, limits: &mut Limits, unit: &str, phases: usize) {
     ui.horizontal(|ui| {
         ui.selectable_value(&mut limits.through_series, false, "This image");
-        ui.selectable_value(&mut limits.through_series, true, "Through the series");
+        let text = match phases {
+            0 => "Through the series",
+            _ => "Through this phase",
+        };
+        ui.selectable_value(&mut limits.through_series, true, text);
     });
+    if phases > 0 {
+        ui.checkbox(&mut limits.all_phases, format!("In all {phases} phases"))
+            .on_hover_text("From the same pixel in every phase, each for itself");
+    }
     ui.add_space(4.0);
     let number = |ui: &mut Ui, value: &mut f64, what: &str| {
         ui.horizontal(|ui| {
@@ -438,69 +666,165 @@ fn fields(ui: &mut Ui, limits: &mut Limits, unit: &str) {
     ui.checkbox(&mut limits.corners, "Also over corners of pixels");
 }
 
+/// Adds what is found in one volume.
 fn search_in(
     field: Field<'_>,
     seed: [u32; 3],
     limits: &Limits,
     keys: &[ImageKey],
     state: &Progress,
-) -> Result<Found, String> {
+    found: &mut Found,
+) -> Result<(), GrowError> {
     let mut go_on = |_| match state.stop.load(Ordering::Relaxed) {
         true => ControlFlow::Break(()),
         false => ControlFlow::Continue(()),
     };
-    let region = grow(field, seed, &limits.options(), &mut go_on);
-    let region = region.map_err(|e: GrowError| e.to_string())?;
+    let region = grow(field, seed, &limits.options(), &mut go_on)?;
     let masks = keys.iter().zip(0..);
     let masks = masks.filter_map(|(key, z)| Some((*key, region.mask(z)?)));
-    Ok(Found {
-        masks: masks.collect(),
-        pixels: region.count(),
-        range: region.range(),
-    })
+    found.masks.extend(masks);
+    found.images = found.masks.len();
+    found.pixels += region.count();
+    let [low, high] = region.range();
+    found.range = [found.range[0].min(low), found.range[1].max(high)];
+    Ok(())
+}
+
+impl Found {
+    fn new(searched: Vec<ImageKey>, phases: usize) -> Self {
+        Self {
+            masks: Vec::new(),
+            images: 0,
+            searched,
+            pixels: 0,
+            range: [f64::INFINITY, f64::NEG_INFINITY],
+            phases,
+            without: Vec::new(),
+        }
+    }
 }
 
 fn one_image(seed: &Seed, limits: &Limits, state: &Progress) -> Result<Found, String> {
     let field = Field::of_frame(&seed.frame.frame).map_err(|e| e.to_string())?;
     let at = [seed.at[0], seed.at[1], 0];
-    search_in(field, at, limits, &[seed.key], state)
+    let mut found = Found::new(vec![seed.key], 1);
+    search_in(field, at, limits, &[seed.key], state, &mut found).map_err(|e| e.to_string())?;
+    Ok(found)
 }
 
+/// Images that are one volume, by their numbers in the series, and the one with the seed.
+type Stack = (Vec<usize>, usize);
+
+fn stacks(
+    phases: &time::Known,
+    here: usize,
+    images: usize,
+    limits: &Limits,
+) -> Result<Vec<Stack>, String> {
+    let known = match phases {
+        Ok(phases) => phases.place(here).map(|at| (phases, at)),
+        Err(why) if limits.all_phases => return Err(why.clone()),
+        Err(_) => None,
+    };
+    let Some((phases, [phase, slice])) = known else {
+        return Ok(vec![((0..images).collect(), here)]);
+    };
+    if !limits.all_phases {
+        return Ok(vec![(phases.images(phase).to_vec(), here)]);
+    }
+    let one = |phase| {
+        let image = phases.image(phase, slice)?;
+        let all = match limits.through_series {
+            true => phases.images(phase).to_vec(),
+            false => vec![image],
+        };
+        Some((all, image))
+    };
+    let all: Option<Vec<Stack>> = (0..phases.count()).map(one).collect();
+    all.ok_or_else(|| "The phases of the series are not alike.".into())
+}
+
+/// Through the series, or in all of its phases.
 fn through_series(
     seed: &Seed,
     places: &[(ImageKey, Place)],
+    phases: Option<time::Known>,
     limits: &Limits,
-    kept: &Mutex<Option<Volume>>,
+    kept: &Mutex<Vec<Volume>>,
     state: &Progress,
 ) -> Result<Found, String> {
+    let phases = phases.unwrap_or_else(|| time::find(places.iter().map(|p| &p.1)));
+    let here = places.iter().position(|p| p.0 == seed.key);
+    let here = here.ok_or("The image is not in the series any more.")?;
+    let stacks = stacks(&phases, here, places.len(), limits)?;
+    let mut searched: Vec<usize> = stacks.iter().flat_map(|s| &s.0).copied().collect();
+    searched.sort_unstable();
+    state.images.store(searched.len() as u64, Ordering::Relaxed);
+    let searched = searched.into_iter().map(|i| places[i].0).collect();
+    let mut found = Found::new(searched, stacks.len());
     let mut kept = lock(kept);
-    let same = |v: &Volume| {
-        v.keys.len() == places.len() && places.iter().all(|(key, _)| v.keys.contains(key))
-    };
-    if !kept.as_ref().is_some_and(same) {
-        *kept = None;
-        *kept = Some(read(places, state)?);
+    // Of another series.
+    kept.retain(|v| v.keys.iter().all(|key| places.iter().any(|p| p.0 == *key)));
+    for (phase, (images, image)) in stacks.iter().enumerate() {
+        let same = |v: &Volume| {
+            v.keys.len() == images.len() && images.iter().all(|i| v.keys.contains(&places[*i].0))
+        };
+        let at = match kept.iter().position(same) {
+            Some(at) => {
+                let read = images.len() as u64;
+                state.read.fetch_add(read, Ordering::Relaxed);
+                at
+            }
+            None => {
+                let images: Vec<_> = images.iter().map(|i| (*i, &places[*i])).collect();
+                let volume = read(&images, &mut kept, state).map_err(|why| match &phases {
+                    Err(reason) if why == SAME_PLACE => format!("{why} {reason}"),
+                    _ => why,
+                })?;
+                kept.push(volume);
+                kept.len() - 1
+            }
+        };
+        let volume = &kept[at];
+        let z = volume.keys.iter().position(|key| *key == places[*image].0);
+        let z = z.ok_or("The image is not in the series any more.")?;
+        let field = Field::new(volume.dims, &volume.values).map_err(|e| e.to_string())?;
+        let at = [seed.at[0], seed.at[1], z as u32];
+        match search_in(field, at, limits, &volume.keys, state, &mut found) {
+            Ok(()) => {}
+            Err(GrowError::SeedNotIncluded) if stacks.len() > 1 => found.without.push(phase),
+            Err(e) => return Err(e.to_string()),
+        }
+        let pixels = found.masks.iter().map(|m| m.1.data().len() as u64);
+        if pixels.sum::<u64>() > MOST_PIXELS {
+            return Err(format!(
+                "The regions of all phases need more than the {} MB that they may use.",
+                MOST_PIXELS >> 20
+            ));
+        }
     }
-    let Some(volume) = kept.as_ref() else {
-        return Err("The series could not be read.".into());
-    };
-    let z = volume.keys.iter().position(|key| *key == seed.key);
-    let z = z.ok_or("The image is not in the series any more.")?;
-    let field = Field::new(volume.dims, &volume.values).map_err(|e| e.to_string())?;
-    let at = [seed.at[0], seed.at[1], z as u32];
-    search_in(field, at, limits, &volume.keys, state)
+    if found.masks.is_empty() {
+        return Err(GrowError::SeedNotIncluded.to_string());
+    }
+    Ok(found)
 }
 
+const SAME_PLACE: &str = "Several images of the series are at the same position.";
+
 /// Images in the order of their position. Anything else is no volume, and neighbours in it
-/// would mean nothing.
-fn read(places: &[(ImageKey, Place)], state: &Progress) -> Result<Volume, String> {
+/// would mean nothing. With the number of each in the series. Volumes that were kept go when
+/// there is no room for both.
+fn read(
+    places: &[(usize, &(ImageKey, Place))],
+    kept: &mut Vec<Volume>,
+    state: &Progress,
+) -> Result<Volume, String> {
     let source = crate::films::source();
-    state.images.store(places.len() as u64, Ordering::Relaxed);
     let mut slices: Vec<(f64, usize)> = Vec::with_capacity(places.len());
     let mut first: Option<(PlaneGeometry, [u32; 2])> = None;
-    for (i, (_, place)) in places.iter().enumerate() {
+    for (i, (number, (_, place))) in places.iter().enumerate() {
         let header = source.header(&place.source);
-        let header = header.map_err(|_| format!("Image {} cannot be read.", i + 1))?;
+        let header = header.map_err(|_| format!("Image {} cannot be read.", number + 1))?;
         if header.color {
             return Err(GrowError::Colour.to_string());
         }
@@ -530,7 +854,7 @@ fn read(places: &[(ImageKey, Place)], state: &Progress) -> Result<Volume, String
     let (_, [width, height]) = first.ok_or("The series has no images.")?;
     slices.sort_by(|a, b| a.0.total_cmp(&b.0));
     if slices.windows(2).any(|w| w[1].0 - w[0].0 < 1e-4) {
-        return Err("Several images of the series are at the same position.".into());
+        return Err(SAME_PLACE.into());
     }
     let count = u64::from(width) * u64::from(height) * slices.len() as u64;
     if count.saturating_mul(4) > LARGEST {
@@ -538,6 +862,9 @@ fn read(places: &[(ImageKey, Place)], state: &Progress) -> Result<Volume, String
             "The series needs more than the {} GB that region growing may use.",
             LARGEST >> 30
         ));
+    }
+    if kept.iter().map(Volume::bytes).sum::<u64>() + count * 4 > LARGEST {
+        kept.clear();
     }
     let mut values = Vec::new();
     let reserved = values.try_reserve_exact(count as usize);
@@ -547,9 +874,9 @@ fn read(places: &[(ImageKey, Place)], state: &Progress) -> Result<Volume, String
         if state.stop.load(Ordering::Relaxed) {
             return Err(GrowError::Cancelled.to_string());
         }
-        let (key, place) = &places[i];
+        let (number, (key, place)) = &places[i];
         let frame = source.decode(&place.source, &CancelToken::default());
-        let frame = frame.map_err(|_| format!("Image {} cannot be read.", i + 1))?;
+        let frame = frame.map_err(|_| format!("Image {} cannot be read.", number + 1))?;
         match &frame.frame.pixels {
             Pixels::Gray(p) if p.len() as u64 * places.len() as u64 == count => {
                 values.extend_from_slice(p);

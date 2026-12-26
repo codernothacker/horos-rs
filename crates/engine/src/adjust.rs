@@ -219,7 +219,8 @@ impl Adjustment {
         header.changed |= !self.values.is_empty();
     }
 
-    fn frame(&self, loaded: LoadedFrame) -> LoadedFrame {
+    /// The image as it is set here.
+    pub fn apply(&self, loaded: LoadedFrame) -> LoadedFrame {
         let mut header = FrameHeader::clone(&loaded.header);
         self.header(&mut header);
         let mut frame = loaded.frame;
@@ -302,7 +303,7 @@ impl<S: FrameSource> FrameSource for AdjustedSource<S> {
             return Ok(loaded);
         }
         cancel.check()?;
-        Ok(adjustment.frame(loaded))
+        Ok(adjustment.apply(loaded))
     }
 }
 

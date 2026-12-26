@@ -41,6 +41,8 @@ pub enum Answer {
     Volume(u64, Result<SeriesVolume, String>),
     /// The smallest value of a series, `None` when it cannot be read.
     Least(SeriesId, Option<f32>),
+    /// Of a series, in the order with this number.
+    Phases(u64, SeriesId, super::time::Known),
     /// Of the selected ROI.
     Graph(graphs::Kind, Result<graphs::Found, String>),
     /// A new ROI for this image.

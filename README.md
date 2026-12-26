@@ -23,6 +23,8 @@ Arm64 are attached to the runs of `installer.yml`.
   The files keep their values and sizes, and the images say what was changed. Histogram, values
   along a line, layers, the repulsor, merging of brush ROIs; ROI files (`.roi`, `.rois_series`) are
   read and written; bone axes, perpendicular distances, brushes to polygons and back, flipping
+- Region growing in an image, through a series, and in every phase of a series in time, as ROIs or
+  as a new derived series. Pixel values can be changed in all phases as well
 - Contours of RT Structure Sets on the images they belong to, with name, colour and area. They
   are read only, and can be copied as ROIs. Contours that fit no image are counted
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
@@ -63,7 +65,7 @@ windows.
 ## What Horos has and this does not
 
 - Viewer: true size in mm on the monitor, series in time, shutters, merging and splitting of series
-- ROIs: a grown region as a new series, growing over all phases in time, ROIs as XML
+- ROIs: as XML
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of JPEG, TIFF, PDF and NIfTI; several databases; automatic cleaning
 - Answering the searches and retrieves of other DICOM nodes; upload over the web server

@@ -297,6 +297,8 @@ fn region_growing_finds_the_pixels_that_a_count_finds() {
     grow_at(&mut p, limits, (50.0, 60.0));
     let growing = rois(&mut p).growing.as_ref().unwrap();
     assert_eq!((growing.error(), growing.images()), (None, SLICES as usize));
+    // The result has more lines than the text before it.
+    p.run_steps(3);
     p.get_by_label("Make ROIs").click();
     p.run_steps(2);
     assert_eq!(by_image(&mut p), [1; 5]);

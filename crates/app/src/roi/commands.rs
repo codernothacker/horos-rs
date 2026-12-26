@@ -696,6 +696,7 @@ impl Rois {
 
     pub(super) fn start_growing(&mut self) {
         self.set_tool(Some(viewer_roi_tools::Tool::Select));
+        self.saving_series.said = None;
         self.growing = Some(Growing::default());
     }
 
@@ -883,11 +884,18 @@ impl Rois {
         });
         if !open {
             self.volume = None;
-        } else if let (Some(name), Some((places, _))) =
-            (fill, self.volume.as_ref().and_then(|v| self.volume_rois(v)))
-        {
-            let images = places.iter().map(|p| self.images.key(p)).collect();
-            self.pending = Some(super::pixels::Waiting::Missing(images, name));
+        } else if let (Some(name), Some((series, places, here))) = (
+            fill,
+            self.volume.as_ref().and_then(|v| {
+                let (places, rois) = self.volume_rois(v)?;
+                Some((v.series, places, rois.first()?.0))
+            }),
+        ) {
+            let all: Vec<_> = places.iter().map(|p| self.images.key(p)).collect();
+            if let Some(here) = all.get(here).copied() {
+                let images = super::pixels::Images { series, all, here };
+                self.pending = Some(super::pixels::Waiting::Missing(images, name));
+            }
         }
     }
 
