@@ -3,12 +3,16 @@
 
 use super::curve::{Curve, SavedCurve};
 use super::files::Files;
+use super::save;
 use crate::browser::date;
+use crate::made::To;
 use crate::mpr::Loaded;
+use crate::mpr::bar;
 use crate::mpr::gpu::OnGpu;
 use crate::mpr::load::{Found, Opened};
 use crate::mpr::scene::Scene;
 use crate::mpr::window::{Env, SavedWindow as SavedPlanes, Stage, Window as Planes};
+use crate::tasks::Services;
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -42,6 +46,18 @@ impl SavedWindow {
 }
 
 impl Window {
+    /// The curved view for the page for paper or e-mail.
+    pub fn hand_on(&mut self, to: To, services: Services) {
+        if let Some(scene) = self.planes.scene_mut() {
+            bar::hand_on(
+                scene,
+                save::curved_picture(scene, &self.curve),
+                to,
+                services,
+            );
+        }
+    }
+
     pub fn open(tab: u32, series: SeriesId, env: &Env) -> Self {
         Self {
             planes: Planes::open(tab, series, None, env),

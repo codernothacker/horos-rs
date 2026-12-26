@@ -14,6 +14,7 @@ use super::turning::Route;
 use super::ui::{Frame, Wish, fraction, memory};
 use super::window::Window;
 use crate::look::{Glyph, widgets};
+use crate::made;
 use crate::mpr::bar::{self, item, row};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::{CLUTS, Unit, full_range, presets};
@@ -732,7 +733,7 @@ fn name_preset(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
 fn files(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
     let patient = patient.filter(|_| !f.hide_identity);
     let full = scene.is_full();
-    let (mut file, mut study) = (false, false);
+    let (mut file, mut study, mut hand) = (false, false, None);
     toolbar::group(ui, "DICOM File", |ui| {
         toolbar::rows(ui, |ui| {
             let mut button = |text, on| {
@@ -747,8 +748,12 @@ fn files(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
             let name = Checkbox::new(&mut scene.saving.with_name, "With names on it");
             ui.add_enabled(patient.is_some(), name)
                 .on_hover_text("Those of the patient and of the series");
+            hand = made::buttons(ui, "The picture", full, &made::ALL[..2]);
         });
     });
+    if let Some(to) = hand {
+        scene.hand_on(to, ui.pixels_per_point(), f.env.gfx, f.env.services);
+    }
     let patient = patient.filter(|_| scene.saving.with_name);
     if let (true, Some(gfx)) = (file || study, f.env.gfx) {
         let scale = ui.pixels_per_point();

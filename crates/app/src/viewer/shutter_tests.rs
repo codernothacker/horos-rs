@@ -61,6 +61,7 @@ fn toggle(p: &mut Program, tile: usize) {
 fn printed(p: &mut Program, shown: Option<SavedView>, shutter: bool) -> Collected {
     let library = app(p).library().unwrap().clone();
     let order = Order {
+        made: None,
         study: study(p).study,
         what: if shown.is_some() {
             What::Shown

@@ -6,6 +6,7 @@ use super::gpu::Detail;
 use super::tests::{click, close, compare, gfx, scene, screen, settled, window};
 use super::*;
 use crate::app::App;
+use crate::movie::Format;
 use crate::mpr::look::PET;
 use crate::testing::{self, Program, app, choose, make_test_data, open_menu, tool, until};
 use dicom_dictionary_std::tags;
@@ -387,6 +388,47 @@ fn a_picture_says_which_series_it_shows() {
     assert_eq!(related, wanted);
     // Nobody has said that there are no names in the images.
     assert_eq!(text(tags::BURNED_IN_ANNOTATION), "");
+
+    // The files are asked once more whom they name, whatever the window has let in: for paper
+    // and e-mail, for the study, and for a movie.
+    let other = series(&mut p, 3000, "Straight");
+    over(&mut p, tab).series = other;
+    let (made, saved) = app(&mut p)
+        .with_features(|f, cx| {
+            let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+            let ids = scene.ids.unwrap();
+            let [first, second] = [(); 2].map(|()| scene.drawing(&gfx, 1.0, None).unwrap());
+            let made = crate::made::Made::of_volume(first, ids.0, ids.1);
+            (made, scene.save_in_study(second, &gfx, &cx.services, ids))
+        })
+        .unwrap();
+    assert_eq!(saved, Ok(()));
+    let why = made.collect(&library, &viewer_engine::CancelToken::default());
+    let why = why.unwrap_err();
+    assert!(why.contains("the files name two patients"), "{why}");
+    until(&mut p, "an answer", settled);
+    let said = scene(&mut p, tab).saving.said.clone().unwrap().unwrap_err();
+    assert!(said.contains(&why), "{said}");
+    let to = folder.path().join("film");
+    let begun = app(&mut p).with_features(|f, cx| {
+        let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+        scene.turning.count = 2;
+        let goal = Goal::File(to.clone(), Format::Png);
+        scene.film((goal, Route::Turn), 1.0, None, &gfx, &cx.services)
+    });
+    assert_eq!(begun, Some(Ok(())));
+    until(&mut p, "an answer", |a| {
+        let window = a.features.volume3d.window(tab).unwrap();
+        window.scene().unwrap().turning.said.is_some()
+    });
+    let said = scene(&mut p, tab)
+        .turning
+        .said
+        .clone()
+        .unwrap()
+        .unwrap_err();
+    assert!(said.contains(&why), "{said}");
+    assert!(!to.exists());
 }
 
 #[test]

@@ -295,6 +295,66 @@ fn de_identified_copies_wait_until_somebody_has_looked() {
     assert_eq!(entries(&out), ["set"]);
 }
 
+/// A finished report is a file of its study: a PDF in a DICOM file.
+#[test]
+fn finished_reports_go_along_with_an_export() {
+    use crate::testing::make_test_data::report::pdf;
+    use viewer_dicom_core::DicomFile;
+    use viewer_report::{Day, NewReport, finish, pdf_of};
+    use viewer_roi_store::Software;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 3, |data| {
+        let count = make(data)?;
+        let image = DicomFile::open(data.join("screenshot.dcm")).unwrap();
+        let today = Day::new(2026, 7, 3).unwrap();
+        let report = finish(&NewReport {
+            image: &image,
+            pdf: &pdf("Mixed EX-7001"),
+            title: "Report",
+            sources: &[],
+            before: &[],
+            software: &Software {
+                name: "Example".into(),
+                manufacturer: "Example".into(),
+                version: "1".into(),
+            },
+            now: (today, [9, 30, 0]),
+        });
+        fs::write(data.join("finished.dcm"), report.unwrap().1)?;
+        Ok(count + 1)
+    });
+    app(&mut p).report = None;
+    let reports = |out: &Path| {
+        let files = files_in(out);
+        let files = files.iter().filter_map(|f| DicomFile::open(f).ok());
+        files.filter_map(|f| pdf_of(&f)).collect::<Vec<_>>()
+    };
+    for (name, profile) in [
+        ("all", MediaProfile::KeepAll),
+        ("cd", MediaProfile::GeneralPurposeCd),
+        ("dvd", MediaProfile::GeneralPurposeJpeg),
+    ] {
+        let out = folder.path().join(name);
+        fs::create_dir_all(out.join("out")).unwrap();
+        run(&mut p, &out, |page| page.profile = profile);
+        assert_eq!(reports(&out), [pdf("Mixed EX-7001")], "{name}");
+    }
+    // Nobody can blank the names in a PDF, so it stays away from copies without names.
+    let out = folder.path().join("without");
+    fs::create_dir_all(out.join("out")).unwrap();
+    run(&mut p, &out, |page| page.deidentify = true);
+    assert_eq!(reports(&out), Vec::<Vec<u8>>::new());
+    assert!(!contains(&all_bytes(&out), "EX-7001"));
+}
+
+fn files_in(path: &Path) -> Vec<PathBuf> {
+    if path.is_file() {
+        return vec![path.to_owned()];
+    }
+    let names = entries(path);
+    names.iter().flat_map(|n| files_in(&path.join(n))).collect()
+}
+
 #[test]
 fn the_library_and_strange_names_are_refused() {
     let folder = tempfile::tempdir().unwrap();

@@ -255,7 +255,9 @@ impl StudyView {
                 ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             }
         }
-        self.rois.clipboard_keys(ui);
+        if self.rois.clipboard_keys(ui) {
+            cx.requests.push(ViewRequest::Copy);
+        }
         let idle = self.enlarged.is_none() && !cx.full_screen && !self.help;
         let help = self.help;
         let wanted = |a: &keys::Action| match a.id {

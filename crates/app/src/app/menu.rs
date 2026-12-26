@@ -1,16 +1,16 @@
 //! The menu bar, with the menus of Horos in their order. Its words are kept where the function
 //! is the same. What this program does not have is not there; what does not apply now is grey.
 
-use super::{App, Tab};
+use super::{App, Shelf, Tab};
 use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
 use crate::feature::{self, Command, FeatureTab, Kind, Planes};
 use crate::keys::{self, Scope};
 use crate::look::search::{self, Answer, Search};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{arrange, documents, mail, metadata, movie, pacs, plugins, theme, toolbar, web};
+use crate::{arrange, documents, made, mail, metadata, movie, pacs, plugins, theme, toolbar, web};
 use eframe::egui::{self, Button, Margin, MenuBar, Ui, ViewportCommand, ViewportId};
-use viewer_library::{SeriesId, StudyId};
+use viewer_library::{ImageId, SeriesId, StudyId};
 
 /// Works in every window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +27,12 @@ enum Act {
     Png,
     Tiff,
     Raw,
+    Capture,
+    CaptureKey,
+    CaptureMarked,
+    Copy,
+    CopyNamed,
+    ShowFile,
     MetaData,
     Documents,
     Burn,
@@ -45,7 +51,7 @@ enum Act {
 
 impl Act {
     /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
-    const KEYS: [(Self, &str); 24] = [
+    const KEYS: [(Self, &str); 30] = [
         (Self::ShowDatabase, "database"),
         (Self::Import, "import"),
         (Self::Query, "query"),
@@ -57,6 +63,12 @@ impl Act {
         (Self::Jpeg, "jpeg"),
         (Self::Png, "png"),
         (Self::Tiff, "tiff"),
+        (Self::Capture, "dicom.picture"),
+        (Self::CaptureKey, "dicom.key"),
+        (Self::CaptureMarked, "dicom.marked"),
+        (Self::Copy, "copy"),
+        (Self::CopyNamed, "copy.named"),
+        (Self::ShowFile, "show_file"),
         (Self::Mail, "mail"),
         (Self::Burn, "burn"),
         (Self::Anonymize, "anonymize"),
@@ -94,6 +106,16 @@ struct Front {
 impl Front {
     fn is_list(self) -> bool {
         self.tab == Some(Tab::Studies)
+    }
+
+    /// A window for volumes, which prints its own pictures and not the images of the study.
+    fn pictures(self) -> Option<FeatureTab> {
+        match self.tab {
+            Some(Tab::Feature(tab @ FeatureTab(Kind::Mpr | Kind::Cpr | Kind::Volume3d, _))) => {
+                Some(tab)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -137,7 +159,8 @@ impl App {
             own_window,
         };
         let window = ui.ctx().viewport_id();
-        let asks = self.closing.is_some() || self.browser.asks();
+        self.handout.ui(ui.ctx(), &self.tasks);
+        let asks = self.closing.is_some() || self.browser.asks() || self.handout.asks();
         if covered {
             let search = |a: &keys::Action| a.id == "search";
             if !asks && !keys::take_everywhere(ui, scope(tab), search).is_empty() {
@@ -372,6 +395,7 @@ impl App {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
             Act::Settings => open && self.closing.is_none(),
+            Act::Print | Act::Mail if front.pictures().is_some() => open,
             Act::Send
             | Act::Route
             | Act::ShareWeb
@@ -380,6 +404,15 @@ impl App {
             | Act::Raw
             | Act::Burn
             | Act::Anonymize => open && studies() > 0,
+            Act::Capture | Act::CaptureKey | Act::Copy | Act::CopyNamed => match front.view {
+                Some(id) => self.views.get(&id.0).is_some_and(|v| v.active().is_some()),
+                None => false,
+            },
+            Act::CaptureMarked => open && studies() == 1,
+            Act::ShowFile => match front.view.and_then(|id| self.views.get(&id.0)) {
+                Some(view) => view.front().is_some(),
+                None => open && studies() == 1,
+            },
             Act::Print | Act::Report | Act::Documents | Act::Jpeg | Act::Png | Act::Tiff => {
                 open && studies() == 1
             }
@@ -416,6 +449,15 @@ impl App {
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
             Act::Route => self.ask(to(Kind::Pacs, Command::ApplyRule(studies))),
             Act::ShareWeb => self.ask(to(Kind::Web, Command::ShareStudies(studies))),
+            Act::Mail | Act::Print if front.pictures().is_some() => {
+                let to = match act {
+                    Act::Mail => made::To::Mail,
+                    _ => made::To::Paper,
+                };
+                if let Some(FeatureTab(kind, tab)) = front.pictures() {
+                    self.ask(feature::Request::To(kind, Command::HandOn(tab, to)));
+                }
+            }
             Act::Mail => {
                 let view = front.view.and_then(|id| self.view_mut(id));
                 let shown = view.and_then(|v| v.images(movie::Format::Jpeg));
@@ -434,6 +476,29 @@ impl App {
             Act::Jpeg => self.export_images(front, movie::Format::Jpeg),
             Act::Png => self.export_images(front, movie::Format::Png),
             Act::Tiff => self.export_images(front, movie::Format::Tiff),
+            Act::Capture | Act::CaptureKey => {
+                let mark = act == Act::CaptureKey;
+                let view = front.view.and_then(|id| self.view_mut(id));
+                if let Some(command) = view.and_then(|v| v.capture(mark)) {
+                    self.ask(to(Kind::Movie, command));
+                }
+            }
+            Act::CaptureMarked => {
+                if let [study] = studies[..] {
+                    let view = front.view.and_then(|id| self.view_mut(id));
+                    let shown = view.and_then(StudyView::shown_as);
+                    self.ask(movie::ask_marked(study, shown));
+                }
+            }
+            Act::Copy | Act::CopyNamed => {
+                if let Some(id) = front.view {
+                    self.copy_image(id, act == Act::CopyNamed);
+                }
+            }
+            Act::ShowFile => {
+                let image = front.view.and_then(|id| self.views.get(&id.0)?.front());
+                self.show_file(ctx.viewport_id(), image.map(|i| i.1), &studies);
+            }
             Act::Movie if front.view.is_some() => {
                 self.in_view(front, |view, cx| view.ask_movie(cx));
             }
@@ -507,6 +572,35 @@ impl App {
         }
     }
 
+    pub fn copy_image(&mut self, view: ViewId, named: bool) {
+        (self.notice, self.trouble) = (None, None);
+        let command = self.view_mut(view).and_then(|v| v.copy(named));
+        match command {
+            Some(command) => self.ask(feature::Request::To(Kind::Movie, command)),
+            None => self.trouble = Some("There is no image to copy.".into()),
+        }
+    }
+
+    /// The file of this image, or else that of the first one of the study.
+    pub fn show_file(&mut self, window: ViewportId, image: Option<ImageId>, studies: &[StudyId]) {
+        let Shelf::Open(library) = &self.shelf else {
+            return;
+        };
+        let file = match (image, studies) {
+            (Some(image), _) => library.image_file(image).map(Some),
+            (None, [study]) => library.study_files(*study).map(|files| {
+                let mut files = files.into_iter();
+                files.find(|f| f.has_pixels)
+            }),
+            _ => return,
+        };
+        match file {
+            Ok(Some(file)) => self.handout.ask(window, file.path),
+            Ok(None) => self.trouble = Some("This study has no image.".into()),
+            Err(e) => self.trouble = Some(format!("The file was not found: {e}")),
+        }
+    }
+
     fn show_arrange(&self, tab: u32) {
         self.ask(feature::Request::Show(FeatureTab(Kind::Arrange, tab)));
     }
@@ -567,7 +661,14 @@ impl App {
             self.entry(ui, "Export to TIFF…", Act::Tiff, front);
             self.entry(ui, "Export to Raw Data…", Act::Raw, front);
             self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
+            ui.separator();
+            self.entry(ui, "Save Image with ROIs as DICOM…", Act::Capture, front);
+            let text = "Save as DICOM SC and Mark as Key Image…";
+            self.entry(ui, text, Act::CaptureKey, front);
+            let text = "Export ROI and Key Images as a DICOM Series…";
+            self.entry(ui, text, Act::CaptureMarked, front);
         });
+        self.entry(ui, "Show in the Folder…", Act::ShowFile, front);
         self.entry(ui, "Send by E-mail…", Act::Mail, front);
         ui.separator();
         self.entry(ui, "Burn…", Act::Burn, front);
@@ -639,6 +740,21 @@ impl App {
                 ui.add_enabled(false, Button::new(text));
             }
         }
+        ui.separator();
+        let copy = keyed("Copy Image", "copy");
+        // The system has this key, so it is not among those that can be changed.
+        let keys = match cfg!(target_os = "macos") {
+            true => "Cmd+C",
+            false => "Ctrl+C",
+        };
+        let copy = copy.shortcut_text(search::key(keys));
+        let copy = ui.add_enabled(self.can(Act::Copy, front), copy);
+        let hint = "As it is on the screen, without the name of the patient";
+        if copy.on_hover_text(hint).clicked() {
+            self.act(Act::Copy, front, ui.ctx());
+        }
+        let text = "Copy Image with the Patient's Name";
+        self.entry(ui, text, Act::CopyNamed, front);
         ui.separator();
         let all = keyed("Select All", "list.all");
         if ui.add_enabled(front.is_list(), all).clicked() {

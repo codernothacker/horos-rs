@@ -6,6 +6,8 @@ use super::draw;
 use super::gpu::{Gfx, Paint, Picture};
 use super::scene::{Mode, Scene};
 use super::stereo::How;
+use crate::made::{self, Made};
+use crate::roi::derived::one_patient;
 use crate::tasks::{Bus, Message, Services};
 use crate::{feature::Request, theme};
 use dicom_core::value::DataSetSequence;
@@ -20,7 +22,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use viewer_dicom_core::{DicomFile, ImageSides, SIDES_UNKNOWN, sides_are_unknown};
-use viewer_library::{Library, Received, SeriesId, StudyId};
+use viewer_library::{ImageId, Library, Received, SeriesId, StudyId};
 use viewer_render::{RenderError, headless};
 
 const SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
@@ -89,6 +91,7 @@ impl Sources {
             let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
             Ok::<_, String>((source, file.study))
         };
+        one_patient(library, [Some(series), top.map(|t| t.0)])?;
         let (base, study) = open(series)?;
         let top = top.map(|t| open(t.0)).transpose()?;
         Ok(Self {
@@ -266,6 +269,26 @@ impl Scene {
         })
     }
 
+    /// The picture for the pages for paper and e-mail, which write the names and all else
+    /// beside it themselves.
+    pub fn hand_on(
+        &mut self,
+        to: made::To,
+        scale: f32,
+        gfx: Option<&Arc<Gfx>>,
+        services: Services,
+    ) {
+        let drawing = gfx.and_then(|gfx| self.drawing(gfx, scale, None));
+        self.saving.said = match (drawing, self.ids) {
+            (Some(drawing), Some((study, series))) => {
+                made::hand_on(Made::of_volume(drawing, study, series), to, services);
+                None
+            }
+            (None, _) => Some(Err("The picture is not finished yet.".into())),
+            _ => Some(Err("The study of this volume is not known.".into())),
+        };
+    }
+
     /// Asks for a file and writes the picture of now into it.
     pub fn save_png(
         &mut self,
@@ -280,7 +303,10 @@ impl Scene {
             .set_file_name("3d-picture.png")
             .save_file();
         let dialog: Pin<Box<dyn Future<Output = _> + Send>> = Box::pin(dialog);
+        let series = [self.ids.map(|i| i.1), drawing.about.top.map(|t| t.0)];
+        let library = services.library.clone();
         self.save_with(gfx, services, move |gfx, _| {
+            one_patient(&library, series)?;
             let Some(file) = pollster::block_on(dialog) else {
                 return Ok(None);
             };
@@ -371,6 +397,16 @@ impl Drawing {
                 rows.flat_map(|(l, r)| [l, r]).flatten().copied().collect()
             }
             _ => red_cyan(&left, &right),
+        })
+    }
+
+    /// Only the picture, for those who write the text themselves. Waits for the adapter.
+    pub fn bare(&self) -> Result<Pixels, RenderError> {
+        let picture = self.picture(wgpu::TextureFormat::Rgba8Unorm)?;
+        let pixels = picture.as_chunks::<4>().0.iter();
+        Ok(Pixels {
+            rgb: pixels.flat_map(|p| [p[0], p[1], p[2]]).collect(),
+            size: self.size,
         })
     }
 
@@ -974,9 +1010,17 @@ pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), St
 /// The same for one that is written. The library moves it. The study is the one that the
 /// source image itself belongs to, and not one that it was merged into.
 pub fn take_file(library: &Library, path: &Path, study: StudyId) -> Result<(), String> {
+    take_image(library, path, study).map(|_| ())
+}
+
+/// The same, and says which image it is now.
+pub fn take_image(library: &Library, path: &Path, study: StudyId) -> Result<ImageId, String> {
     let received = library.import_received(path).map_err(|e| e.to_string());
     match received? {
-        Received::Imported { study: there, .. } if there == study => Ok(()),
+        Received::Imported {
+            study: there,
+            image,
+        } if there == study => Ok(image),
         Received::Imported { .. } => {
             Err("the library has put it into another study, because the patient differs".into())
         }

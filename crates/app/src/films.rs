@@ -263,6 +263,7 @@ pub mod tests {
             same_part: false,
             shutter: true,
             smooth: true,
+            made: None,
         };
         let printed = collect(
             &library,

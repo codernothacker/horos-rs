@@ -17,6 +17,7 @@ pub mod dicom;
 pub mod documents;
 pub mod fly;
 pub mod grow;
+pub mod handout;
 pub mod media;
 pub mod metadata;
 pub mod migrate;
@@ -80,6 +81,7 @@ fn main() {
         Some("shutter") => Some(shutter::make(&folder)),
         Some("documents") => Some(documents::make(&folder)),
         Some("grow") => Some(grow::make(&folder)),
+        Some("handout") => Some(handout::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

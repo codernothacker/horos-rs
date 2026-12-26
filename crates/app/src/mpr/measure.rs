@@ -7,6 +7,7 @@ use super::draw::{Place, distance, image_text};
 use super::look::reading;
 use super::scene::{Scene, position};
 use crate::feature::Request;
+use crate::roi::Drawing;
 use crate::tasks::{Message, Services, lock};
 use crate::theme;
 use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use viewer_library::{SpaceMeasure, StudyId};
 use viewer_mpr::{Command, Moment, View, ViewOutput};
-use viewer_types::{Vec3, cross, dot};
+use viewer_types::{PlaneGeometry, Vec3, cross, dot};
 
 /// Ends that are nearer than this on the screen are one, in points.
 const APART: f32 = 3.0;
@@ -687,6 +688,28 @@ impl Scene {
             }
         }
         text
+    }
+
+    /// What the window draws of them in a view, for a picture with this plane.
+    pub fn drawings(&self, view: View, plane: &PlaneGeometry) -> Vec<Drawing> {
+        let seen = self.seen(view).into_iter();
+        let drawing = |(m, lies): (SpaceMeasure, Lies)| {
+            let points = m.points.iter().map(|p| {
+                let (c, r, _) = plane.patient_to_pixel(*p);
+                [c, r]
+            });
+            let mut text = vec![self.value_of(&m.points)];
+            if m.slab > 0.0 {
+                let doubt = doubt(Kind::of(m.points.len()));
+                text.push(format!("{:.1} mm slab: {doubt}", m.slab));
+            }
+            if lies == Lies::Beside {
+                text.push("Beside this plane".into());
+            }
+            let color = [COLOR.r(), COLOR.g(), COLOR.b()];
+            Drawing::in_volume(points.collect(), lies == Lies::Beside, text, color)
+        };
+        seen.map(drawing).collect()
     }
 
     pub fn paint_measures(&self, painter: &Painter, out: &ViewOutput, place: Place) {
