@@ -109,6 +109,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("browser.list_columns", Look, "Columns of the list of studies"),
     ("browser.sort", Look, "Order of the list of studies"),
     ("browser.descending", Look, "Order of the list of studies"),
+    ("browser.rows", Listed, ""),
     ("browser.panes.side", Look, "Sizes of the parts of the list window"),
     ("browser.panes.sources", Look, "Sizes of the parts of the list window"),
     ("browser.panes.activity", Look, "Sizes of the parts of the list window"),

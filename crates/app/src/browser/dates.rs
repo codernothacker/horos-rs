@@ -151,6 +151,16 @@ pub fn example() -> String {
     day("20260131")
 }
 
+/// `YYYYMMDD` as it can stand in a field: in the form of the system, when it can be read there.
+pub fn in_field(value: &str) -> String {
+    let own = day(value);
+    match (read(&own), day_of(value)) {
+        (Ok(Some(same)), _) if same == value => own,
+        (_, Some(day)) => day.format("%Y-%m-%d").to_string(),
+        _ => value.to_owned(),
+    }
+}
+
 const MONTHS: [&str; 12] = [
     "january",
     "february",

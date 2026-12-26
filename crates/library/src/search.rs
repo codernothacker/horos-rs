@@ -411,6 +411,39 @@ fn order_of(query: &StudyQuery, merged: bool) -> String {
     format!("ORDER BY {none_last}, {key} {direction}, {time}s.id {direction}")
 }
 
+/// See `Library::first_named`.
+pub(crate) fn first_named(
+    db: &Connection,
+    query: &StudyQuery,
+    typed: &str,
+    now: UnixTime,
+) -> Result<Option<(u32, StudyId)>> {
+    let mut name = fold_words(typed);
+    let Some(c) = conditions(db, query, now)?.filter(|_| !name.is_empty()) else {
+        return Ok(None);
+    };
+    if typed.ends_with(' ') {
+        name.push(' ');
+    }
+    let sql = format!(
+        "SELECT s.id, p.name_fold {} {}",
+        c.from(),
+        order_of(query, c.merged)
+    );
+    let mut found = db.prepare(&sql)?;
+    let mut found = found.query(params_from_iter(&c.args))?;
+    let mut place = 0;
+    while let Some(row) = found.next()? {
+        // A single name is whole with the space, too.
+        let own = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        if own.starts_with(&name) || own == name.trim_end() {
+            return Ok(Some((place, row.get(0)?)));
+        }
+        place += 1;
+    }
+    Ok(None)
+}
+
 /// See `Library::other_patient`.
 pub(crate) fn other_patient(
     db: &Connection,

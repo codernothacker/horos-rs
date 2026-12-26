@@ -13,11 +13,13 @@ mod decide;
 mod delete;
 pub mod dialog;
 pub mod filter;
+mod fit;
 pub mod formats;
 mod history;
 mod icons;
 mod importing;
 pub mod incoming;
+mod jump;
 mod list_file;
 mod lower;
 mod menus;
@@ -53,7 +55,10 @@ pub use dates::WRITTEN;
 // The words of Windows are only read there.
 #[cfg(any(windows, test))]
 pub use dates::full_year;
-pub use dates::{example as date_example, label as date_label, read as read_date};
+pub use dates::{
+    example as date_example, in_field as date_in_field, label as date_label, read as read_date,
+};
+pub use fit::RowSize;
 pub use importing::{Importing, Report, Wish};
 pub use papers::Papers;
 #[cfg(test)]
@@ -306,6 +311,12 @@ pub struct Browser {
     covered: Vec<Rect>,
     /// Scrolls to the selected study as soon as its place is known.
     to_selection: bool,
+    rows: RowSize,
+    fit: fit::Fit,
+    jump: jump::Jump,
+    /// That of all studies, and of the albums that have one of their own.
+    order: (StudySort, bool),
+    album_orders: Vec<settings::AlbumOrder>,
 }
 
 impl Browser {
@@ -376,12 +387,19 @@ impl Browser {
             covered: Vec::new(),
             to_selection: false,
             sounds: false,
+            rows: RowSize::default(),
+            fit: Default::default(),
+            jump: Default::default(),
+            order: (StudyQuery::default().sort, StudyQuery::default().descending),
+            album_orders: Vec::new(),
         }
     }
 
     /// The order from the last time. Before the first query.
     pub fn use_settings(&mut self, settings: &Settings) {
-        (self.query.sort, self.query.descending) = (settings.sort, settings.descending);
+        self.order = (settings.sort, settings.descending);
+        self.album_orders = settings.album_orders.clone();
+        (self.query.sort, self.query.descending) = self.order_of(self.query.album);
         self.view = settings.view;
         self.sounds = settings.sounds_alike;
         self.read_again(Again::Order);
@@ -458,6 +476,7 @@ impl Browser {
     pub fn show_album(&mut self, album: Option<AlbumId>) {
         if self.query.album != album || self.query.only.is_some() {
             (self.query.album, self.query.only) = (album, None);
+            (self.query.sort, self.query.descending) = self.order_of(album);
             self.read_again(Again::Filter);
         }
     }
@@ -476,7 +495,38 @@ impl Browser {
             )
         };
         self.query.sort = by;
+        self.keep_order();
         self.read_again(Again::Order);
+    }
+
+    /// The one that was used there last.
+    fn order_of(&self, album: Option<AlbumId>) -> (StudySort, bool) {
+        let mut own = self.album_orders.iter();
+        let own = own.find(|o| Some(o.album) == album);
+        own.map_or(self.order, |o| (o.sort, o.descending))
+    }
+
+    fn keep_order(&mut self) {
+        let (sort, descending) = (self.query.sort, self.query.descending);
+        let Some(album) = self.query.album else {
+            self.order = (sort, descending);
+            return;
+        };
+        self.album_orders.retain(|o| o.album != album);
+        // Those of deleted albums go first.
+        let albums = &self.overview.albums;
+        self.album_orders
+            .retain(|o| albums.iter().any(|a| a.id == o.album));
+        self.album_orders.push(settings::AlbumOrder {
+            album,
+            sort,
+            descending,
+        });
+    }
+
+    fn save_order(&self, settings: &mut Settings) {
+        (settings.sort, settings.descending) = self.order;
+        settings.album_orders.clone_from(&self.album_orders);
     }
 
     pub fn sorted_by(&self, by: StudySort) -> bool {
@@ -577,6 +627,7 @@ impl Browser {
             && self.incoming.is_none()
             && !self.locating
             && !self.opens
+            && !self.jump.waits()
             && self.go_to.is_none()
             && !self.preview_due
             && !self.preview_waits
@@ -874,6 +925,7 @@ impl Browser {
         }
         self.follow_faces(services);
         self.go_on_finding();
+        self.go_on_jumping();
         self.go_on_opening();
         self.follow_large(services);
         if self.overview_due && !self.overview_waits {
@@ -896,6 +948,7 @@ impl Browser {
             self.show_view(cx.settings.view);
         }
         self.use_sounds(cx.settings.sounds_alike);
+        self.rows = cx.settings.rows;
         match self.view {
             View::Patients => {
                 self.filter_bar(ui, cx.settings);

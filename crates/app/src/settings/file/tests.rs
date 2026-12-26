@@ -20,7 +20,7 @@ fn leaves(value: &Value, path: &str, found: &mut BTreeSet<String>) {
 }
 
 /// Never in a file, and not reset either.
-const LOCAL: [&str; 7] = [
+const LOCAL: [&str; 8] = [
     // The nodes that are asked, by their numbers in this database.
     "pacs",
     // Links and calls of other programs, with the token.
@@ -30,6 +30,8 @@ const LOCAL: [&str; 7] = [
     "print.dicom",
     // How large the monitors of this computer are, measured by the user.
     "viewer.monitors",
+    // Numbers of the albums of this database.
+    "browser.album_orders",
     // A folder.
     "report.template",
     // Always the same as that of the viewer.
@@ -155,6 +157,7 @@ fn only_named_settings_are_written() {
     let mut known: Vec<&str> = vec![
         ".browser.comments.fields",
         ".browser.list_columns",
+        ".browser.rows",
         ".browser.sort",
         ".browser.toolbar.items",
         ".browser.view",

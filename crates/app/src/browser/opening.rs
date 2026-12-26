@@ -38,7 +38,7 @@ impl Browser {
     /// Everything that is selected, or the series whose line is. When the list is being read
     /// again it waits for the answer: until then nobody knows what is still selected.
     pub fn open_selection(&mut self) {
-        if !self.settled() || self.locating {
+        if !self.settled() || self.locating || self.jump.waits() {
             self.opens = true;
             return;
         }
@@ -66,7 +66,12 @@ impl Browser {
 
     /// What Enter has asked for while the list was being read.
     pub(super) fn go_on_opening(&mut self) {
-        if self.opens && self.settled() && !self.locating && self.finding.is_none() {
+        if self.opens
+            && self.settled()
+            && !self.locating
+            && self.finding.is_none()
+            && !self.jump.waits()
+        {
             self.open_selection();
         }
     }

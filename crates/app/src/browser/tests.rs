@@ -1493,18 +1493,163 @@ fn columns_are_chosen_and_remembered() {
     p.get_by_label("Sort by Patient name").click_secondary();
     p.run_steps(2);
     assert!(!enabled(&p, "Patient name"));
+    // It may be further down in the menu.
+    p.get_by_label("Key images").scroll_to_me();
+    p.run_steps(20);
     click(&mut p, "Key images");
     p.get_by_label("Sort by Patient name").click_secondary();
     p.run_steps(2);
+    p.get_by_label("Patient ID").scroll_to_me();
+    p.run_steps(20);
     click(&mut p, "Patient ID");
     assert!(p.query_by_label("Sort by Patient ID").is_none());
     let root = folder.path().join("library");
     let started = Instant::now();
     let saved = || crate::settings::Settings::load(&root).browser.columns;
-    while !saved().contains(&super::table::Column::KeyImages.into()) {
+    let is_there = |s: &super::settings::Shown| s.column == super::table::Column::KeyImages;
+    while !saved().iter().any(is_there) {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn columns_fit_what_is_in_them_until_somebody_sets_them() {
+    use super::table::Column as C;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 40);
+    super::WRITTEN.set(Some("dddd, d MMMM yyyy"));
+    p.set_size(egui::vec2(2752.0, 1600.0));
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    p.run_steps(3);
+    let width = |p: &Program, title: &str| {
+        let label = format!("Sort by {title}");
+        let found = p.query_by_label(&label);
+        found.map_or(0.0, |n| n.rect().width())
+    };
+    // Nobody has written a comment, so there is more room for others.
+    let empty = C::Comment.info();
+    assert_eq!(width(&p, empty.title), empty.least);
+    // The longest day of the system is whole.
+    let day = super::dates::taken("20280927", "225858");
+    let ctx = p.ctx.clone();
+    let font = crate::look::text(crate::look::SMALL, crate::look::Weight::Medium);
+    let long = ctx.fonts_mut(|f| f.layout_no_wrap(day, font, egui::Color32::WHITE));
+    assert!(width(&p, "Date Acquired") >= long.size().x + 12.0);
+    super::WRITTEN.set(None);
+
+    // From the first change on they stay as they are.
+    let edge = p.get_by_label("Sort by Patient name").rect();
+    let from = egui::pos2(edge.right(), edge.center().y);
+    drag(
+        &mut p,
+        egui::PointerButton::Primary,
+        from,
+        egui::vec2(-40.0, 0.0),
+    );
+    let name = width(&p, "Patient name");
+    assert!((name - (edge.width() - 40.0)).abs() < 2.0, "{name}");
+    let lib = library(&mut p);
+    lib.set_study_comment(study(&mut p, 0), "A long comment about this study")
+        .unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    p.run_steps(2);
+    assert_eq!(width(&p, "Patient name"), name);
+    assert_eq!(width(&p, empty.title), empty.least);
+}
+
+#[test]
+fn lines_are_as_high_as_the_user_wants() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let height = |p: &mut Program| {
+        let label = row_label(p, 0);
+        p.get_by_label_contains(&label).rect().height()
+    };
+    assert_eq!(height(&mut p), super::split::ROW);
+    for (name, wanted) in [("Small", 17.0), ("Large", 26.0)] {
+        p.get_by_label("Sort by Patient name").click_secondary();
+        p.run_steps(2);
+        click(&mut p, name);
+        p.run_steps(2);
+        assert_eq!(height(&mut p), wanted);
+        assert_eq!(p.get_by_label("Database").rect().height(), wanted);
+    }
+}
+
+#[test]
+fn typing_a_name_goes_to_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 250);
+    app(&mut p)
+        .browser
+        .sort(viewer_library::StudySort::PatientName);
+    idle(&mut p);
+    click_row(&mut p, 0, NONE);
+    // On a page that was never read.
+    let names = library(&mut p);
+    let query = app(&mut p).browser.whole_query();
+    let rows = names.studies(&query).unwrap().rows;
+    let shown = |r: &viewer_library::StudyRow| viewer_library::display_name(&r.patient_name);
+    let first = shown(&rows[0]);
+    let start = |i: usize| shown(&rows[i]).to_lowercase();
+    let far = (150..250).find(|i| {
+        let typed = start(*i);
+        (0..*i).all(|j| start(j) != typed)
+    });
+    let far = far.unwrap();
+    assert!(app(&mut p).browser.row(far as u32).is_none());
+    p.event(egui::Event::Text(first));
+    p.run_steps(2);
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.selected(), [rows[0].id]);
+    // Nobody has this name, and nothing else is selected for it. After a pause it is a new one.
+    p.run_steps(80);
+    p.event(egui::Event::Text("qqq".into()));
+    p.run_steps(2);
+    idle(&mut p);
+    assert!(app(&mut p).browser.nobody_named());
+    assert_eq!(app(&mut p).browser.selected(), [rows[0].id]);
+    p.run_steps(80);
+    p.event(egui::Event::Text(start(far)));
+    // Enter waits for the answer.
+    p.key_press(Key::Enter);
+    p.run_steps(2);
+    assert_eq!(opened(&mut p), [rows[far].id]);
+    assert_eq!(app(&mut p).browser.selected(), [rows[far].id]);
+}
+
+#[test]
+fn each_album_keeps_its_order() {
+    use viewer_library::StudySort;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let album = library(&mut p).create_album("A").unwrap();
+    let all: Vec<StudyId> = (0..5).map(|i| study(&mut p, i)).collect();
+    library(&mut p).add_to_album(album, &all).unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    let usual = app(&mut p).settings_mut().browser.sort;
+    click(&mut p, "Album A, 5 studies");
+    idle(&mut p);
+    click(&mut p, "Sort by Date Acquired");
+    idle(&mut p);
+    assert!(app(&mut p).browser.sorted_by(StudySort::StudyDate));
+    click(&mut p, "Database");
+    idle(&mut p);
+    assert!(app(&mut p).browser.sorted_by(usual) && usual != StudySort::StudyDate);
+    // Also after the settings were read again.
+    let settings = app(&mut p).settings_mut().clone();
+    let settings: crate::settings::Settings =
+        serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+    app(&mut p).browser = super::Browser::new();
+    app(&mut p).browser.use_settings(&settings.browser);
+    idle(&mut p);
+    click(&mut p, "Album A, 5 studies");
+    idle(&mut p);
+    assert!(app(&mut p).browser.sorted_by(StudySort::StudyDate));
 }
 
 #[test]

@@ -393,6 +393,7 @@ impl Browser {
                     let row = row_height(size);
                     self.focus_area(ui, body, total, row, cx);
                     self.patient_rows(ui, total, size, cx);
+                    self.jump_note(ui, body);
                 }
             }
         });

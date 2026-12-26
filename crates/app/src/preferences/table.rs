@@ -2,7 +2,7 @@
 //! that need more than a line have a page of their own, and the window leads there.
 
 use super::Page;
-use crate::browser::{Comments, View};
+use crate::browser::{Comments, RowSize, View};
 use crate::movie::{Format, Height};
 use crate::mpr::bar::Arrangement;
 use crate::print::printer::SIZES;
@@ -241,6 +241,8 @@ pub static ENTRIES: &[Entry] = &[
     page!(Program, "Databases", "library folder locations", "", Databases),
     choice!(List, "The list begins with", "patients table view", "",
         &["Patients", "Table of all studies"], [View::Patients, View::Table], browser.view),
+    choice!(List, "Height of the lines", "database text font size small regular large rows", "",
+        &RowSize::NAMES, RowSize::ALL, browser.rows),
     switch!(List, "Albums and sources beside the table", "drawer", "", browser.albums),
     switch!(List, "Other studies of the patient beside the table", "history drawer", "",
         browser.panes.show_history),

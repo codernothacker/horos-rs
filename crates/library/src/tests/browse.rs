@@ -46,6 +46,41 @@ fn three() -> Setup {
 }
 
 #[test]
+fn the_first_with_a_name_is_found_in_every_order() {
+    let t = three();
+    let query = StudyQuery::default();
+    let rows = t.library.studies(&query).unwrap().rows;
+    for (typed, name) in [
+        ("m", Some("Müller")),
+        ("MULLER, J", Some("Müller")),
+        ("muller ", Some("Müller")),
+        ("петр", Some("ПЕТРОВ")),
+        ("yama", Some("Yamada")),
+        // Not in the middle, and nothing for nothing.
+        ("uller", None),
+        ("mull ", None),
+        (" ", None),
+        ("", None),
+    ] {
+        for descending in [false, true] {
+            let query = StudyQuery {
+                descending,
+                ..query.clone()
+            };
+            let rows = t.library.studies(&query).unwrap().rows;
+            let found = t.library.first_named(&query, typed).unwrap();
+            let found = found.map(|(place, study)| {
+                assert_eq!(rows[place as usize].id, study);
+                rows[place as usize].patient_name.clone()
+            });
+            assert_eq!(found.is_some(), name.is_some(), "{typed}");
+            assert!(found.zip(name).is_none_or(|(f, n)| f.starts_with(n)));
+        }
+    }
+    assert_eq!(rows.len(), 3);
+}
+
+#[test]
 fn search_ignores_case_and_accents_in_all_scripts() {
     let t = three();
     for (words, count) in [

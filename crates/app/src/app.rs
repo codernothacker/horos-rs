@@ -1615,6 +1615,11 @@ impl App {
         self.thumbnails.settled() && self.browser.large_settled() && !self.heroes.is_busy()
     }
 
+    #[cfg(test)]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
     pub fn settings_mut(&mut self) -> &mut Settings {
         &mut self.settings
     }
@@ -2585,7 +2590,10 @@ impl App {
         if new.keys != old.keys {
             crate::keys::use_settings(&new.keys);
         }
-        let list = |s: &Settings| (s.browser.view, s.browser.sort, s.browser.descending);
+        let list = |s: &Settings| {
+            let s = &s.browser;
+            (s.view, s.sort, s.descending, s.album_orders.clone())
+        };
         if list(new) != list(&old) {
             self.browser.use_settings(&self.settings.browser);
         }

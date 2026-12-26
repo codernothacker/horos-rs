@@ -1,6 +1,7 @@
 //! What can be done with the selected studies and series, and the bar that offers it.
 
 use super::filter::conditions;
+use super::fit::{Fit, RowSize};
 use super::settings::Shown;
 use super::table::Column;
 use super::{Browser, BrowserContext, Request, icons, split, words};
@@ -348,7 +349,9 @@ impl Browser {
         if ui.add(settings).clicked() {
             cx.requests.push(Request::Settings);
         }
-        search::sub(ui, "Columns", |ui| columns_menu(ui, &self.columns, cx));
+        search::sub(ui, "Columns", |ui| {
+            columns_menu(ui, &self.columns, &self.fit, cx)
+        });
         if ui.button("Save Database List As…").clicked() {
             self.ask_save_list();
         }
@@ -392,28 +395,45 @@ impl Browser {
 }
 
 /// With the columns that are shown now.
-pub(super) fn columns_menu(ui: &mut Ui, now: &[Shown], cx: &mut BrowserContext) {
+pub(super) fn columns_menu(ui: &mut Ui, now: &[Shown], fit: &Fit, cx: &mut BrowserContext) {
     let mut shown = now.to_vec();
     let mut changed = false;
-    for column in Column::ALL {
-        let mut on = column == Column::Name || shown.iter().any(|s| s.column == column);
-        // The name stays, so that every row says whose study it is.
-        let free = column != Column::Name;
-        let check = egui::Checkbox::new(&mut on, column.info().title);
-        if ui.add_enabled(free, check).changed() {
-            if on {
-                shown.push(column.into());
-            } else {
-                shown.retain(|s| s.column != column);
+    // What is below the columns has its place in a low window too.
+    let room = (ui.ctx().content_rect().height() - 220.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .max_height(room)
+        .show(ui, |ui| {
+            for column in Column::ALL {
+                let mut on = column == Column::Name || shown.iter().any(|s| s.column == column);
+                // The name stays, so that every row says whose study it is.
+                let free = column != Column::Name;
+                let check = egui::Checkbox::new(&mut on, column.info().title);
+                if ui.add_enabled(free, check).changed() {
+                    if on {
+                        let width = fit.width(column);
+                        shown.push(Shown { column, width });
+                    } else {
+                        shown.retain(|s| s.column != column);
+                    }
+                    changed = true;
+                }
             }
-            changed = true;
-        }
-    }
+        });
     ui.separator();
     if ui.button("As in the beginning").clicked() {
         shown.clear();
         changed = true;
     }
+    ui.separator();
+    ui.label("Height of the lines");
+    ui.horizontal(|ui| {
+        for (size, name) in RowSize::ALL.into_iter().zip(RowSize::NAMES) {
+            if ui.radio(cx.settings.rows == size, name).clicked() {
+                cx.settings.rows = size;
+                cx.requests.push(Request::SaveSettings);
+            }
+        }
+    });
     if changed {
         cx.settings.columns = shown;
         cx.requests.push(Request::SaveSettings);
