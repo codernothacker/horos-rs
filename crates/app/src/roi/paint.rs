@@ -945,6 +945,11 @@ impl Rois {
 
     /// Before the tiles are drawn.
     pub fn begin_paint(&mut self) {
+        let unit = crate::length::unit();
+        if std::mem::replace(&mut self.unit, unit) != unit {
+            self.texts.clear();
+            self.slabs.clear();
+        }
         self.labels.clear();
         self.on_screen.clear();
         // Those that were not drawn in this frame are given back.

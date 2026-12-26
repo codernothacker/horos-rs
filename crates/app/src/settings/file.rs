@@ -42,6 +42,7 @@ use Group::*;
 const FIELDS: &[(&str, Group, &str)] = &[
     ("program.graphics_memory_mb", Computer, ""),
     ("program.menu_bar", Listed, ""),
+    ("program.length", Listed, ""),
     ("viewer.annotations", Listed, ""),
     ("viewer.hide_identity", Listed, ""),
     ("viewer.simple", Listed, ""),

@@ -1698,6 +1698,7 @@ impl App {
         }
         self.take_handed_over();
         self.text_shown = self.settings.share_text(self.text_shown);
+        crate::length::use_unit(self.settings.program.length);
         self.databases.logic(&self.tasks);
         self.preferences.logic(&self.settings, &self.tasks);
         self.thumbnails.update(ctx);

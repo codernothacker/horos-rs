@@ -320,6 +320,33 @@ fn every_tool_draws_where_the_pointer_is() {
 }
 
 #[test]
+fn the_unit_of_lengths_follows_the_setting_at_once() {
+    use crate::length::Unit;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    take(&mut p, Key::L);
+    // 40 columns of 0.5 mm.
+    pull(&mut p, &[(90.0, 70.0), (130.0, 70.0)]);
+    let length = |p: &mut Program| {
+        let all = lines(p);
+        let found = all.iter().find(|l| l.starts_with("Length"));
+        found.cloned().expect("a length")
+    };
+    assert!(length(&mut p).ends_with(" cm"));
+    app(&mut p).settings_mut().program.length = Unit::Mm;
+    p.run_steps(2);
+    let text = length(&mut p);
+    let number = text
+        .strip_prefix("Length ")
+        .and_then(|t| t.strip_suffix(" mm"));
+    let number: f64 = number.expect("mm").parse().unwrap();
+    assert!((number - 20.0).abs() < 0.05, "{text}");
+    app(&mut p).settings_mut().program.length = Unit::Cm;
+    p.run_steps(2);
+    assert!(length(&mut p).ends_with(" cm"));
+}
+
+#[test]
 fn values_are_those_of_the_library_with_units() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
