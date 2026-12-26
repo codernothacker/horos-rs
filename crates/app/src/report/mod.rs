@@ -46,6 +46,10 @@ pub struct Settings {
     pub names: bool,
     /// Ours when there is none.
     pub template: Option<PathBuf>,
+    /// Those that can be chosen.
+    pub templates: Vec<PathBuf>,
+    /// The button of a study with one draft opens this draft, and not only the page.
+    pub direct: bool,
 }
 
 impl Default for Settings {
@@ -55,6 +59,8 @@ impl Default for Settings {
             key_images: true,
             names: false,
             template: None,
+            templates: Vec::new(),
+            direct: true,
         }
     }
 }
@@ -600,8 +606,11 @@ impl Report {
                 }
             }
             Answer::Template(path) => {
-                if path.is_some() {
-                    cx.settings.report.template = path;
+                if let Some(path) = path {
+                    let settings = &mut cx.settings.report;
+                    settings.templates.retain(|t| *t != path);
+                    settings.templates.push(path.clone());
+                    settings.template = Some(path);
                     services.ask(Request::SaveSettings);
                 }
             }
@@ -707,6 +716,9 @@ impl Feature for Report {
                 self.open_tab(self.last + 1, study, cx.services);
                 self.last
             });
+            if let Some(page) = self.pages.get_mut(&tab) {
+                page.direct = cx.settings.report.direct;
+            }
             cx.services
                 .ask(Request::Show(FeatureTab(Kind::Report, tab)));
         }
@@ -743,6 +755,20 @@ impl Feature for Report {
             }
             None => theme::notice(ui, ui.max_rect(), "Nothing to show here", "", theme::DIM),
         });
+        // Not until it is known that there is no other one.
+        if let Some(page) = self.pages.get_mut(&tab)
+            && loaded
+            && page.uid().is_some()
+            && std::mem::take(&mut page.direct)
+            && let [draft] = drafts.as_slice()
+            && draft.open
+            && matches!(
+                &draft.state,
+                State::Changing | State::Kept(Kept { whole: true, .. })
+            )
+        {
+            wanted.push(Wanted::Edit(draft.id.clone()));
+        }
         for wanted in wanted {
             self.want(tab, wanted, cx);
         }

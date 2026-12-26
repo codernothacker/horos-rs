@@ -402,6 +402,8 @@ pub static ENTRIES: &[Entry] = &[
     switch!(Reports, "Table with the measurements", "roi values", "", report.measurements),
     switch!(Reports, "Key images with the ROIs", "pictures", "", report.key_images),
     switch!(Reports, "Names of the ROIs on the key images", "texts", "", report.names),
+    switch!(Reports, "Open the draft at once when a study has only one", "word libreoffice edit",
+        "The Report button of the toolbar opens it in the program for such files.", report.direct),
     choice!(Export, "Films are saved as", "movie video mp4", "",
         &["MP4 (H.264)", "PNG images"], FILMS, movie.format),
     choice!(Export, "Size of films", "movie height rows", "",

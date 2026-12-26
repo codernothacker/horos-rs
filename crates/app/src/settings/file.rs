@@ -136,6 +136,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("report.measurements", Listed, ""),
     ("report.key_images", Listed, ""),
     ("report.names", Listed, ""),
+    ("report.direct", Listed, ""),
     ("meta_data.toolbar", Look, "Toolbar of meta-data windows"),
     ("movie.format", Listed, ""),
     ("movie.height", Listed, ""),

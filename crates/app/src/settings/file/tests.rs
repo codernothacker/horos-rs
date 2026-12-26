@@ -20,7 +20,7 @@ fn leaves(value: &Value, path: &str, found: &mut BTreeSet<String>) {
 }
 
 /// Never in a file, and not reset either.
-const LOCAL: [&str; 8] = [
+const LOCAL: [&str; 9] = [
     // The nodes that are asked, by their numbers in this database.
     "pacs",
     // Links and calls of other programs, with the token.
@@ -34,6 +34,7 @@ const LOCAL: [&str; 8] = [
     "browser.album_orders",
     // A folder.
     "report.template",
+    "report.templates",
     // Always the same as that of the viewer.
     "mpr.text",
 ];
@@ -95,6 +96,7 @@ fn marked_values_of_secrets_and_places_are_not_in_the_file() {
     s.pacs.nodes_left_out = vec![471_108];
     s.pacs.on_demand = vec![471_109];
     s.report.template = Some("/sentinel/folder/a.docx".into());
+    s.report.templates = vec!["/sentinel/folder/b.docx".into()];
     // All that the program itself would write into the library.
     let own = serde_json::to_string(&s).unwrap();
     let text = String::from_utf8(write(&s).unwrap()).unwrap();
