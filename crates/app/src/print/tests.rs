@@ -686,7 +686,7 @@ fn about(p: &mut Program) -> Vec<String> {
     about
 }
 
-const NO_NAME: &str = "11 ROIs are printed without the name.";
+const NO_NAME: &str = "13 ROIs are printed without the name.";
 const NO_TEXT: &str = "1 text ROI is not printed, because the text may name the patient.";
 
 #[test]
@@ -713,7 +713,7 @@ fn rois_are_printed_with_the_texts_of_the_screen() {
         sorted.sort();
         sorted
     };
-    assert_eq!(on_screen.len(), 12);
+    assert_eq!(on_screen.len(), 14);
     click_print(&mut p);
     p.run_steps(3);
     settle(&mut p);
@@ -744,7 +744,12 @@ fn rois_are_printed_with_the_texts_of_the_screen() {
     change(&mut p, |page, _| page.patient = false);
     settle(&mut p);
     let without = marks(&mut p);
-    assert!(!without.iter().any(|m| matches!(m, Mark::Text { .. })));
+    // The letters at the lines of a bone axis and of perpendiculars are those of the program.
+    let written = without.iter().filter_map(|m| match m {
+        Mark::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(written.collect::<Vec<_>>(), ["1", "2", "A", "B", "C"]);
     let typed = |t: &Vec<String>| t.iter().any(|l| l.contains("Region") || l.contains("Seen"));
     let without = texts(&without);
     assert!(
@@ -753,12 +758,12 @@ fn rois_are_printed_with_the_texts_of_the_screen() {
     );
     assert_eq!(about(&mut p), [NO_NAME, NO_TEXT]);
     let film = Arc::clone(page(app(&mut p)).film().unwrap());
-    assert_eq!(film.on_page(0).next().unwrap().0.withheld, 12);
+    assert_eq!(film.on_page(0).next().unwrap().0.withheld, 14);
 
     change(&mut p, |page, _| page.rois = false);
     settle(&mut p);
     assert!(marks(&mut p).is_empty());
-    let off = "12 ROIs are not printed, because that is switched off.";
+    let off = "14 ROIs are not printed, because that is switched off.";
     assert_eq!(about(&mut p), [off]);
 
     // From the library, without a view.
@@ -868,14 +873,14 @@ fn rois_that_change_in_the_viewer_lock_the_pages() {
     let shown = app(&mut p).view_mut(id).unwrap().save();
     ask(&mut p, study, Some(shown));
     let old = texts(&marks(&mut p));
-    assert_eq!(old.len(), 12);
+    assert_eq!(old.len(), 14);
 
     let rois = |p: &mut Program, by| {
         let v = app(p).view_mut(id).unwrap();
         v.rois_mut().change_first(by);
     };
     // Moved, and in the next round deleted.
-    for (by, count) in [(Some(7.0), 12), (None, 11)] {
+    for (by, count) in [(Some(7.0), 14), (None, 13)] {
         rois(&mut p, by);
         locked(&mut p, 1);
         assert_eq!(texts(&marks(&mut p)).len(), count);
@@ -901,7 +906,7 @@ fn rois_that_change_in_the_library_lock_the_pages() {
     saved(&mut p);
     app(&mut p).close_view(id);
     ask(&mut p, study, None);
-    assert_eq!(texts(&marks(&mut p)).len(), 12);
+    assert_eq!(texts(&marks(&mut p)).len(), 14);
     let library = app(&mut p).library().unwrap().clone();
     // One is moved, one is deleted. The tab finds it by itself.
     crate::roi::save_elsewhere(&library, study, |rois| {
@@ -909,7 +914,7 @@ fn rois_that_change_in_the_library_lock_the_pages() {
         rois.remove(7);
     });
     locked(&mut p, 2);
-    assert_eq!(texts(&marks(&mut p)).len(), 11);
+    assert_eq!(texts(&marks(&mut p)).len(), 13);
 
     // Changed right before the click.
     crate::roi::save_elsewhere(&library, study, |rois| rois.truncate(8));
@@ -920,7 +925,7 @@ fn rois_that_change_in_the_library_lock_the_pages() {
     };
     assert!(why.contains("nothing was printed"), "{why}");
     assert!(!out.exists());
-    locked(&mut p, 3);
+    locked(&mut p, 5);
     change(&mut p, |page, cx| page.save_to(out.clone(), cx));
     until(&mut p, "file", |a| {
         matches!(page(a).report, Some(Report::Printed { .. }))
@@ -943,7 +948,7 @@ fn what_somebody_else_saves_reaches_an_open_study_and_its_pages() {
     change(&mut p, |page, cx| page.save_to(out.clone(), cx));
     assert!(matches!(finished(&mut p), Report::Failed(_)));
     assert!(!out.exists());
-    locked(&mut p, 3);
+    locked(&mut p, 5);
     crate::roi::save_elsewhere(&library, study, |rois| rois.truncate(8));
     locked(&mut p, 1);
     assert_eq!(texts(&marks(&mut p)).len(), 8);
@@ -975,7 +980,7 @@ fn rois_that_change_while_the_preview_is_made_lock_it() {
     p.step();
     settle(&mut p);
     locked(&mut p, 1);
-    assert_eq!(texts(&marks(&mut p)).len(), 11);
+    assert_eq!(texts(&marks(&mut p)).len(), 13);
 }
 
 #[test]
