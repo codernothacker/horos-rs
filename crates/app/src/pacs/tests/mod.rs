@@ -5,6 +5,7 @@
 //! of the two authorities were thrown away.
 
 mod peer;
+mod whole_day;
 
 use super::form::ListenerForm;
 use super::*;

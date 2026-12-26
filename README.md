@@ -99,6 +99,16 @@ windows.
 - Patients with different names or IDs are never joined by the program. It proposes those that may
   be the same, and you compare and confirm. The files keep their names, and a search by another
   node finds a study by the name in its files only.
+- The dialog for sending begins with the node that you sent to last, unless its address has changed.
+  Horos remembers a place in the list, also after a dialog that was cancelled.
+- Before the nodes get to know a patient ("Query this patient on the PACS"), you say yes once to each
+  of them. Results that may be of somebody else are marked, and are not retrieved with others
+  without a question.
+- Dates are typed as the system writes them, and the day that was understood stands beside the
+  field in words. Another order, or a year of two digits, is refused.
+- Every album keeps its own order, but all have the same columns.
+- De-identified copies can have names and IDs of your choice. One that repeats a name or number of
+  the patient is refused. Copies are added to the library and never replace the originals.
 - Images made of raw data do not say which side of the body is which, so the sides are a guess.
   Without the distance of the slices there is no MPR and no 3D.
 - Pictures, PDF and NIfTI files say nothing reliable about the patient, so you state or choose the
@@ -123,7 +133,7 @@ windows.
 
 ## What Horos has and this does not
 
-- 3D: a second surface
+- 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of GIF, JPEG 2000, PICT and Analyze files; automatic cleaning
 - Changing the metadata of files; other languages than English
 - Sharing with Horos over Bonjour: libraries are shared between copies of this program only
