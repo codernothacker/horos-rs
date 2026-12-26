@@ -15,10 +15,11 @@
 
 use std::fmt;
 
-use viewer_engine::{AcquisitionInfo, FrameHeader};
 use viewer_types::{Vec3, dot};
 
-use crate::time::TimeError;
+use crate::acquisition::AcquisitionInfo;
+use crate::phases::PhaseError;
+use crate::source::FrameHeader;
 
 /// Values closer than this are equal, in ms, s, percent, degrees and s/mm².
 const SAME: f64 = 1e-4;
@@ -307,11 +308,12 @@ impl Positions<'_> {
 }
 
 /// Finds the dimension, and sorts the frames at each position by it. `positions` holds the
-/// same number of frames, at least two, at each.
-pub(crate) fn divide(
+/// same number of frames, at least two, at each, from the first slice to the last. For series
+/// whose positions are known already; [`crate::split_repeated`] finds them.
+pub fn split_positions(
     headers: &[&FrameHeader],
     positions: Vec<Vec<usize>>,
-) -> Result<Split, TimeError> {
+) -> Result<Split, PhaseError> {
     let mut p = Positions {
         headers,
         frames: positions,
@@ -324,7 +326,7 @@ pub(crate) fn divide(
     })
 }
 
-fn find(p: &mut Positions) -> Result<Dimension, TimeError> {
+fn find(p: &mut Positions) -> Result<Dimension, PhaseError> {
     let varies = |p: &Positions, a: &Attribute| p.change(a) != Change::None;
     let (echo_time, echo_number) = (p.change(&ECHO_TIME), p.change(&ECHO_NUMBER));
     let b_value = p.change(&B_VALUE);
@@ -374,10 +376,10 @@ fn find(p: &mut Positions) -> Result<Dimension, TimeError> {
             .flatten()
             .all(|f| p.info(*f).b_value.is_some())
     {
-        return Err(TimeError::DiffusionWithoutBValues);
+        return Err(PhaseError::DiffusionWithoutBValues);
     }
     if echoes || diffusion || others {
-        let mixed = Err(TimeError::Mixed { varying });
+        let mixed = Err(PhaseError::Mixed { varying });
         if others || stated_time || echoes && diffusion {
             return mixed;
         }
@@ -416,9 +418,9 @@ fn find(p: &mut Positions) -> Result<Dimension, TimeError> {
         }
     }
     if varying.is_empty() {
-        Err(TimeError::Unknown)
+        Err(PhaseError::Unknown)
     } else {
-        Err(TimeError::Mixed { varying })
+        Err(PhaseError::Mixed { varying })
     }
 }
 
@@ -457,17 +459,17 @@ fn diffusion_weightings(p: &mut Positions) -> Option<Dimension> {
     })
 }
 
-fn contradiction(a: &Attribute, b: &Attribute) -> TimeError {
-    TimeError::Contradiction {
+fn contradiction(a: &Attribute, b: &Attribute) -> PhaseError {
+    PhaseError::Contradiction {
         attributes: [a.name, b.name],
     }
 }
 
 /// `Ok(None)` when the series is not divided by cardiac phase.
-fn cardiac(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimension>, TimeError> {
+fn cardiac(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimension>, PhaseError> {
     let mixed = |extra: Option<&'static str>| {
         let varying = varying.iter().copied().chain(extra).collect();
-        Err(TimeError::Mixed { varying })
+        Err(PhaseError::Mixed { varying })
     };
     let trigger = p.change(&TRIGGER);
     match p.change(&PERCENT) {
@@ -513,7 +515,7 @@ fn cardiac(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimensi
 }
 
 /// `Ok(None)` when no attribute states a time or an order in time.
-fn time(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimension>, TimeError> {
+fn time(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimension>, PhaseError> {
     let clocks = [&FRAME_REFERENCE, &ACQUISITION_TIME, &TRIGGER];
     let counters = [&TEMPORAL_IDENTIFIER, &TEMPORAL_INDEX];
     // Repeated values of the ones that count from the start mean a second dimension. The
@@ -524,7 +526,7 @@ fn time(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimension>
             if !varying.contains(&a.name) {
                 varying.push(a.name);
             }
-            return Err(TimeError::Mixed { varying });
+            return Err(PhaseError::Mixed { varying });
         }
     }
     let offset = |f: &usize| p.info(*f).acquisition_utc_offset_min;
@@ -550,7 +552,7 @@ fn time(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimension>
         if a.unit.is_empty() {
             if !p.equal_in_stacks(a) {
                 let varying = varying.to_vec();
-                return Err(TimeError::Mixed { varying });
+                return Err(PhaseError::Mixed { varying });
             }
         } else if !p.one_after_another(a) {
             // Slice after slice, each through all times. A counter may still tell which
@@ -566,7 +568,7 @@ fn time(p: &mut Positions, varying: &[&'static str]) -> Result<Option<Dimension>
         return Ok(Some(dimension));
     }
     match overlap {
-        Some(attribute) => Err(TimeError::Overlap { attribute }),
+        Some(attribute) => Err(PhaseError::Overlap { attribute }),
         None => Ok(None),
     }
 }

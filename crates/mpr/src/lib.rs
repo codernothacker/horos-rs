@@ -22,7 +22,6 @@
 //! top and has its own limit, [`viewer_engine::LoaderConfig::cache_bytes`]. All phases that
 //! are kept of a time series, the one being loaded included, share one limit.
 
-mod dimension;
 mod fusion;
 mod grid;
 mod job;
@@ -35,7 +34,6 @@ mod time;
 mod view;
 mod volume;
 
-pub use dimension::{Dimension, DimensionKind, Split};
 pub use fusion::{Fusion, PointPair, Reading, RegistrationError, Residuals, Rigid, fit_rigid};
 pub use grid::Grid;
 pub use job::{Job, Progress};
@@ -45,6 +43,8 @@ pub use slab::{SlabError, slab_facts, slab_reach};
 pub use source::{Frames, Selection, SeriesFrames, SourceFrames};
 pub use time::{PhaseStatus, PhaseStore, TimeError, TimePlan, split_repeated};
 pub use view::{DrawPlane, PlaneLine, Quality, Slab, SlabMode, ViewOutput, slab_samples};
+/// The recognition of phases is the same as in the 2D viewer.
+pub use viewer_engine::{Dimension, DimensionKind, Split};
 pub use viewer_types::slab::{MAX_SLAB_SAMPLES, Samples};
 pub use volume::{
     BuildError, BuildOptions, InterpolatedSlice, Replaced, Sample, SeriesVolume, Spacing,

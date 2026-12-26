@@ -5,15 +5,14 @@
 
 use std::sync::Arc;
 
-use viewer_engine::{CancelToken, FrameHeader};
-use viewer_types::{VoiFunction, Window, dot};
+use viewer_engine::{CancelToken, Dimension, FrameHeader, PhaseError, Split, split_positions};
+use viewer_types::{VoiFunction, Window};
 
-use crate::dimension::{Dimension, Split, divide};
 use crate::job::{Job, Progress};
-use crate::math::{length, sub, unit};
+use crate::math::{length, sub};
 use crate::source::Frames;
 use crate::volume::{
-    BuildError, BuildOptions, SAME_POSITION, SeriesVolume, StackPlan, check_parallel, read_headers,
+    BuildError, BuildOptions, SeriesVolume, StackPlan, check_parallel, read_headers,
 };
 
 /// How far the corners of two phases may be apart, as a part of the smallest voxel side.
@@ -70,6 +69,26 @@ pub enum TimeError {
     Series(#[from] BuildError),
 }
 
+impl From<PhaseError> for TimeError {
+    fn from(error: PhaseError) -> Self {
+        match error {
+            PhaseError::OnePhase => Self::OnePhase,
+            PhaseError::UnequalPhases { fewest, most } => Self::UnequalPhases { fewest, most },
+            PhaseError::NotTime(split) => Self::NotTime(split),
+            PhaseError::Mixed { varying } => Self::Mixed { varying },
+            PhaseError::Unknown => Self::Unknown,
+            PhaseError::DiffusionWithoutBValues => Self::DiffusionWithoutBValues,
+            PhaseError::Contradiction { attributes } => Self::Contradiction { attributes },
+            PhaseError::Overlap { attribute } => Self::Overlap { attribute },
+            PhaseError::NoPosition { frame } => BuildError::NoGeometry { frame }.into(),
+            PhaseError::Differs { frame, what } => BuildError::Mixed { frame, what }.into(),
+            PhaseError::NotAligned { frame, offset_mm } => {
+                BuildError::NotAligned { frame, offset_mm }.into()
+            }
+        }
+    }
+}
+
 struct Phase {
     frames: Arc<dyn Frames>,
     stack: StackPlan,
@@ -91,34 +110,9 @@ pub fn split_repeated(headers: &[Arc<FrameHeader>]) -> Result<Split, TimeError> 
     if all.len() < 2 {
         return Err(BuildError::TooFewSlices(all.len()).into());
     }
-    let planes = check_parallel(headers, &all)?;
-    let normal = unit(planes[0].normal());
-    let height = |i: usize| dot(planes[i].origin, normal);
-    let mut sorted = all;
-    sorted.sort_by(|a, b| height(*a).total_cmp(&height(*b)));
-    let mut positions: Vec<Vec<usize>> = Vec::new();
-    for frame in sorted {
-        match positions.last_mut() {
-            Some(p) if height(frame) - height(p[0]) < SAME_POSITION => {
-                let offset_mm = length(sub(planes[frame].origin, planes[p[0]].origin));
-                if offset_mm > PHASE_TOLERANCE * planes[0].col_spacing.min(planes[0].row_spacing) {
-                    return Err(BuildError::NotAligned { frame, offset_mm }.into());
-                }
-                p.push(frame);
-            }
-            _ => positions.push(vec![frame]),
-        }
-    }
-    let counts = || positions.iter().map(Vec::len);
-    let (fewest, most) = (counts().min().unwrap_or(0), counts().max().unwrap_or(0));
-    if fewest != most {
-        return Err(TimeError::UnequalPhases { fewest, most });
-    }
-    if most < 2 {
-        return Err(TimeError::OnePhase);
-    }
-    let headers: Vec<&FrameHeader> = headers.iter().map(|h| &**h).collect();
-    divide(&headers, positions)
+    // First, as its reasons are about a volume.
+    check_parallel(headers, &all)?;
+    Ok(viewer_engine::split_repeated(headers)?)
 }
 
 /// Only what is time goes on.
@@ -244,7 +238,7 @@ impl TimePlan {
             return Err(TimeError::DifferentPhase { phase, what });
         }
         let flat: Vec<&FrameHeader> = all_headers.iter().flatten().map(|h| &**h).collect();
-        let split = in_time(divide(&flat, positions.clone())?)?;
+        let split = in_time(split_positions(&flat, positions.clone())?)?;
         for (phase, stack) in split.stacks.iter().enumerate() {
             let given = positions.iter().map(|p| p[phase]);
             if !stack.iter().copied().eq(given) {
