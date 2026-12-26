@@ -96,6 +96,16 @@ fn new_files(
     study: StudyId,
     before: &BTreeMap<String, StoredFile>,
 ) -> Vec<(StoredFile, DicomFile)> {
+    if let Ok(to) = std::env::var("KEEP_CAPTURES") {
+        // For a look at them, and at what they were made of, with another program.
+        let test = std::thread::current().name().unwrap().replace("::", "-");
+        let to = Path::new(&to).join(test);
+        fs::create_dir_all(&to).unwrap();
+        for (i, file) in files(library, study).values().enumerate() {
+            // One of them has lost its file.
+            let _ = fs::copy(&file.path, to.join(format!("{i:03}.dcm")));
+        }
+    }
     let now = files(library, study).into_iter();
     let new = now.filter(|(path, _)| !before.contains_key(path));
     let mut new: Vec<_> = new
@@ -624,4 +634,29 @@ fn the_name_of_a_series_keeps_its_warning() {
     let long = capture::description(&"x".repeat(90));
     assert_eq!(long.chars().count(), 64);
     assert!(long.ends_with(capture::SAFETY));
+}
+
+#[test]
+fn texts_in_the_corners_are_off_and_have_a_switch_of_their_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, _) = viewed(folder.path());
+    let images = app(&mut p).settings_mut().images.clone();
+    assert!(images.text);
+    capture(&mut p, false);
+    assert!(!page(app(&mut p)).form.text);
+    p.get_by_label("Text in the corners").click();
+    settle(&mut p);
+    p.get_by_label("Save in the Study").click();
+    settle(&mut p);
+    assert!(page(app(&mut p)).stored.clone().unwrap().is_ok());
+    let settings = app(&mut p).settings_mut();
+    assert!(settings.captures.text);
+    assert_eq!(settings.images, images);
+
+    let id = app(&mut p).open_views()[0];
+    let study = app(&mut p).view_mut(id).unwrap().study;
+    app(&mut p).request(ask_marked(study, None));
+    p.run_steps(3);
+    settle(&mut p);
+    assert!(page(app(&mut p)).form.text, "as it was chosen last");
 }

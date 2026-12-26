@@ -136,11 +136,14 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("images.height", Listed, ""),
     ("images.text", Listed, ""),
     ("images.overlays", Listed, ""),
+    ("captures.height", Listed, ""),
+    ("captures.text", Listed, ""),
+    ("captures.overlays", Listed, ""),
     ("keys", Keys, ""),
 ];
 
 /// The parts, for the user.
-const PARTS: [(&str, &str); 11] = [
+const PARTS: [(&str, &str); 12] = [
     ("program", "Program"),
     ("viewer", "Images and ROIs"),
     ("browser", "List of studies"),
@@ -151,6 +154,7 @@ const PARTS: [(&str, &str); 11] = [
     ("meta_data", "Meta-data"),
     ("movie", "Films"),
     ("images", "Pictures"),
+    ("captures", "Pictures as DICOM"),
     ("keys", "Keyboard shortcuts"),
 ];
 

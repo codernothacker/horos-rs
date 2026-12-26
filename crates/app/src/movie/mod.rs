@@ -59,6 +59,26 @@ impl Default for Settings {
     }
 }
 
+/// The choices of the last pictures that became DICOM images.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Captures {
+    pub height: Height,
+    /// Off at first, as every viewer writes its own texts over those in the pixels.
+    pub text: bool,
+    pub overlays: bool,
+}
+
+impl Default for Captures {
+    fn default() -> Self {
+        Self {
+            height: Height::View,
+            text: false,
+            overlays: true,
+        }
+    }
+}
+
 /// Results of work on other threads, with the number of the tab.
 pub struct Answer(u32, Step);
 

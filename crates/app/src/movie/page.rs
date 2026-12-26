@@ -2,7 +2,7 @@
 
 use super::capture::{self, Stored};
 use super::work::{self, DPI, Format, Names, Saved, Size, Sizes, Target, Trouble};
-use super::{Answer, Height, Settings, files};
+use super::{Answer, Captures, Height, Settings, files};
 use crate::feature::{FeatureContext, Request};
 use crate::films;
 use crate::mail;
@@ -226,10 +226,19 @@ impl MoviePage {
                 format,
                 ..cx.settings.images.clone()
             },
-            Purpose::Study(..) => Settings {
-                format: Format::Png,
-                ..cx.settings.images.clone()
-            },
+            Purpose::Study(..) => {
+                let Captures {
+                    height,
+                    text,
+                    overlays,
+                } = cx.settings.captures;
+                Settings {
+                    format: Format::Png,
+                    height,
+                    text,
+                    overlays,
+                }
+            }
         };
         // Without a viewer there is no screen to compare with.
         let height = match purpose {
@@ -1085,9 +1094,11 @@ impl MoviePage {
             Purpose::Movie => &mut cx.settings.movie,
             Purpose::Images(_) => &mut cx.settings.images,
             Purpose::Study(..) => {
-                // The format is that of files.
-                let format = cx.settings.images.format;
-                cx.settings.images = Settings { format, ..now };
+                cx.settings.captures = Captures {
+                    height: now.height,
+                    text: now.text,
+                    overlays: now.overlays,
+                };
                 return;
             }
         };
