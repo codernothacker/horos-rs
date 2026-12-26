@@ -11,6 +11,7 @@ use crate::args::Args;
 use crate::arrange::workspaces::{Draft, Opened};
 use crate::backup::{Backups, Completion};
 use crate::browser::{self, Browser, BrowserContext, Importing, Report, Request, Thumbnails};
+use crate::databases::{self, Databases, Next};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::films;
@@ -50,6 +51,9 @@ use viewer_render::memory;
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
 /// How long it waits for the features, for example for transfers that are being cut off.
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
+/// The same when another database is opened. Then nothing ends the threads that are left, so
+/// there is more time: a listener that runs on would take images for the one before.
+const CHANGE_GRACE: Duration = Duration::from_secs(60);
 /// And for the copy of the database, from the time when all ROIs are saved.
 const COPY_GRACE: Duration = Duration::from_secs(10);
 /// Most often all has ended in this time, and the window closes without another frame.
@@ -68,9 +72,19 @@ const MORE_FILES: Duration = Duration::from_millis(400);
 const LIBRARY_WAIT: Duration = Duration::from_secs(15);
 
 pub fn run(args: &Args) -> Result<u8, String> {
-    let folder = match &args.library {
-        Some(folder) => folder.clone(),
-        None => settings::default_library()?,
+    // Those of a script are beside its pictures.
+    let list_file = match &args.flow {
+        Some(dir) => Some(dir.join("databases.json")),
+        None => databases::file(args.unattended()),
+    };
+    let last = list_file
+        .as_deref()
+        .and_then(|f| databases::List::load(f).last);
+    let last = last.filter(|_| !args.unattended());
+    let (folder, listed) = match (&args.library, last) {
+        (Some(folder), _) => (folder.clone(), false),
+        (None, Some(last)) => (last, true),
+        (None, None) => (settings::default_library()?, false),
     };
     let paths = Paths {
         open: args.open.clone(),
@@ -78,7 +92,9 @@ pub fn run(args: &Args) -> Result<u8, String> {
         link: args.address.clone(),
     };
     // Otherwise the folder has no name that others can find. The library makes it too.
-    let _ = std::fs::create_dir_all(&folder);
+    if !listed {
+        let _ = std::fs::create_dir_all(&folder);
+    }
     let desk = if args.unattended() || !args.restarted.is_empty() {
         Desk::wait(&folder)
     } else {
@@ -135,7 +151,12 @@ pub fn run(args: &Args) -> Result<u8, String> {
             "viewer",
             options,
             Box::new(move |cc| {
-                let mut app = App::new(&cc.egui_ctx, folder, Vec::new())?;
+                let mut app = App::make(&cc.egui_ctx, folder, Vec::new())?;
+                app.listed = listed;
+                let usual = (!unattended).then(settings::default_library);
+                app.databases
+                    .use_file(list_file, usual.and_then(Result::ok));
+                app.open_library();
                 app.import_at_start(paths.import, unattended);
                 app.open_paths(paths.open);
                 app.link = paths.link;
@@ -208,7 +229,6 @@ impl Shell {
             app.restore_when_open(session);
         }
         let adapter = adapter::in_use(&info);
-        app.graphics_note = adapter.note();
         look::set_software(&cc.egui_ctx, adapter.software());
         look::more_letters(&cc.egui_ctx);
         if let Some(flow) = &flow {
@@ -221,6 +241,27 @@ impl Shell {
             flow,
             restart,
         })
+    }
+
+    /// When the user wants another database and all work for the first one has ended.
+    fn change_database(&mut self, ctx: &egui::Context) {
+        if !self.app.as_ref().is_some_and(App::can_change) {
+            return;
+        }
+        let Some(app) = self.app.take() else {
+            return;
+        };
+        match app.change(ctx) {
+            Ok(app) => {
+                self.restart.set_library(app.folder().to_owned());
+                self.restart.note(app.session());
+                self.app = Some(app);
+            }
+            Err(e) => {
+                crate::report_error(&format!("The program has to end: {e}"), self.flow.is_some());
+                std::process::exit(1);
+            }
+        }
     }
 
     /// The device is lost: notes what is open, closes everything and starts the program again.
@@ -262,6 +303,7 @@ impl eframe::App for Shell {
             let lost = timing::timed("lost", || self.restart.ask());
             if !app.device_lost && !lost {
                 self.restart.note(app.session());
+                self.change_database(ctx);
                 return;
             }
         }
@@ -458,6 +500,13 @@ enum Shelf {
 }
 
 pub struct App {
+    pub databases: Databases,
+    /// The folder is from the list, so nothing new is made there.
+    pub listed: bool,
+    /// Opened already, and held until this one has ended.
+    next: Option<Next>,
+    /// All work has ended, and the next one can begin.
+    ended: bool,
     /// The window that shows its menu bar for now.
     menu_window: Option<ViewportId>,
     /// While Alt is down: whether nothing else was pressed with it, and in which window.
@@ -554,6 +603,17 @@ impl App {
         folder: PathBuf,
         import: Vec<PathBuf>,
     ) -> std::io::Result<Self> {
+        let mut app = Self::make(ctx, folder, import)?;
+        app.open_library();
+        Ok(app)
+    }
+
+    /// The program without its library.
+    pub fn make(
+        ctx: &egui::Context,
+        folder: PathBuf,
+        import: Vec<PathBuf>,
+    ) -> std::io::Result<Self> {
         theme::apply(ctx);
         let tasks = Tasks::new(ctx)?;
         let repaint = ctx.clone();
@@ -562,7 +622,11 @@ impl App {
             LoaderConfig::default(),
             move || repaint.request_repaint_of(ViewportId::ROOT),
         )?;
-        let mut app = Self {
+        Ok(Self {
+            databases: Databases::new(&tasks, folder.clone()),
+            listed: false,
+            next: None,
+            ended: false,
             shelf: Shelf::Opening,
             settings: Settings::default(),
             loader,
@@ -618,12 +682,116 @@ impl App {
             copying: None,
             folder,
             tasks,
+        })
+    }
+
+    /// Everything that belonged to the former library has ended, and only the window is the same.
+    pub fn can_change(&self) -> bool {
+        self.ended && self.next.is_some()
+    }
+
+    /// Ends this one, and gives the one for the next library.
+    pub fn change(mut self, ctx: &egui::Context) -> std::io::Result<Self> {
+        let next = self.next.take();
+        self.close();
+        let before = std::mem::take(&mut self.folder);
+        let gpu = self.gpu.take();
+        let list = self.databases.keep();
+        let dialogs = (self.folder_dialog, self.files_dialog);
+        // The images, threads and pages of the former library go first, and then its lock.
+        drop(self);
+        films::films().close();
+        // What was remembered for places on the screen can be about its studies.
+        let software = look::is_software(ctx);
+        ctx.data_mut(|d| d.clear());
+        egui::Popup::close_all(ctx);
+        look::set_software(ctx, software);
+        let Some(Next { folder, library }) = next else {
+            return Err(std::io::ErrorKind::NotFound.into());
         };
-        app.open_library();
+        let mut app = Self::make(ctx, folder.clone(), Vec::new())?;
+        app.listed = true;
+        if let Some(gpu) = &gpu {
+            app.set_gpu(gpu)?;
+        }
+        (app.folder_dialog, app.files_dialog) = dialogs;
+        app.databases.go_on(list, &before);
+        app.notice = Some(format!("\"{}\" is open now.", app.databases.name()));
+        app.set_desk(Desk::wait(&folder));
+        roi::Book::open(library.root());
+        app.tasks.bus.send(Message::Library(Ok(library)));
         Ok(app)
     }
 
-    fn open_library(&mut self) {
+    /// Begins to end everything for this library.
+    fn leave_for(&mut self, next: Next) {
+        self.next = Some(next);
+        self.set_full_screen(None);
+        self.browser.stop_for_good();
+        self.begin_close();
+    }
+
+    // What the buttons of the window with the databases do, for scripts.
+
+    pub fn agree_to_change(&mut self) {
+        if let Some(next) = self.databases.agree() {
+            self.leave_for(next);
+        }
+    }
+
+    pub fn add_database(&mut self, folder: PathBuf) {
+        self.databases.add(folder, &self.tasks);
+    }
+
+    pub fn make_database(&mut self) {
+        if let Some(folder) = self.databases.asks_new() {
+            let settings = Box::new(self.settings.clone());
+            self.databases.open(folder, Some(settings), &self.tasks);
+        }
+    }
+
+    /// What ends when another database is opened.
+    fn ends(&self) -> Vec<String> {
+        let mut ends = Vec::new();
+        let features = Kind::ALL.iter().map(|k| self.features.get(*k));
+        for what in features.clone().filter_map(Feature::serves) {
+            ends.push(format!("{what}: until this database is opened again"));
+        }
+        if self.importing.is_some() || self.has_waiting_files() {
+            ends.push("The import: what is copied already stays, and it can be repeated".into());
+        }
+        let work = features.flat_map(Feature::activity);
+        for work in work.chain(self.browser.activities()) {
+            ends.push(format!("{}: {}", work.title, work.detail));
+        }
+        if self.browser.is_changing() {
+            ends.push("Changes to the studies: what has begun is finished first".into());
+        }
+        let own = Kind::ALL.iter().flat_map(|k| {
+            let tabs = self.windows.dock.iter_all_tabs().map(|t| *t.1);
+            let tabs = tabs.chain(self.windows.torn_off.iter().copied());
+            tabs.filter(move |t| matches!(t, Tab::Feature(tab) if tab.0 == *k))
+        });
+        let (views, tabs) = (self.views.len(), own.count());
+        let text = |n: usize, one: &str, more: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {more}"),
+        };
+        if views > 0 {
+            let views = text(views, "open study", "open studies");
+            ends.push(format!("{views}: ROIs are saved first"));
+        }
+        if tabs > 0 {
+            ends.push(text(tabs, "other open tab", "other open tabs"));
+        }
+        ends
+    }
+
+    fn has_waiting_files(&self) -> bool {
+        !self.import_next.is_empty() || !self.media_next.is_empty() || !self.open_next.is_empty()
+    }
+
+    pub fn open_library(&mut self) {
         self.open_library_with(Library::open_within);
     }
 
@@ -632,9 +800,13 @@ impl App {
         open: fn(PathBuf, Duration) -> viewer_library::Result<Library>,
     ) {
         self.shelf = Shelf::Opening;
-        let folder = self.folder.clone();
+        let (folder, listed) = (self.folder.clone(), self.listed);
         let started = self.tasks.detached("library-open", move |bus| {
             use viewer_library::Error as E;
+            if let Some(why) = databases::missing(&folder).filter(|_| listed) {
+                bus.send(Message::Library(Err(why)));
+                return;
+            }
             let library = open(folder, LIBRARY_WAIT);
             if let Ok(library) = &library {
                 roi::Book::open(library.root());
@@ -664,6 +836,7 @@ impl App {
         self.gfx = Some(Arc::new(Gfx::new(state, self.tasks.bus.ctx())?));
         self.gpu = Some(state.clone());
         let info = state.adapter.get_info();
+        self.graphics_note = adapter::in_use(&info).note();
         self.budget = Some(adapter::memory_budget(&info));
         // A processor would need all of its time for the large pictures.
         let fast = !adapter::in_use(&info).software();
@@ -1504,6 +1677,7 @@ impl App {
         }
         self.take_handed_over();
         self.text_shown = self.settings.share_text(self.text_shown);
+        self.databases.logic(&self.tasks);
         self.thumbnails.update(ctx);
         self.share_memory();
         self.close_when_ready(ctx);
@@ -1514,7 +1688,7 @@ impl App {
                 self.close_view(id);
             }
         }
-        if self.library_open() && !self.media_next.is_empty() {
+        if self.library_open() && self.closing.is_none() && !self.media_next.is_empty() {
             let paths = std::mem::take(&mut self.media_next);
             let (others, paths): (Vec<_>, Vec<_>) = paths
                 .into_iter()
@@ -1562,7 +1736,11 @@ impl App {
         if !self.library_open() {
             return;
         }
-        let paths = self.next_import();
+        // Something was chosen while everything ends. It must not begin then.
+        let paths = match self.closing {
+            None => self.next_import(),
+            Some(_) => None,
+        };
         let Shelf::Open(library) = &self.shelf else {
             return;
         };
@@ -1752,6 +1930,14 @@ impl App {
             }
         }
         self.drop_hint(ui.ctx());
+        if self.databases.is_shown() && self.closing.is_none() {
+            let ends = self.ends();
+            let (settings, tasks) = (&self.settings, &self.tasks);
+            let next = self.databases.ui(ui.ctx(), &ends, settings, tasks);
+            if let Some(next) = next {
+                self.leave_for(next);
+            }
+        }
     }
 
     /// The main window has nothing but images of studies, without a list or another tab.
@@ -1856,15 +2042,26 @@ impl App {
                     rect.center() + egui::vec2(0.0, 48.0),
                     egui::vec2(90.0, theme::CONTROL),
                 );
+                let others = button.translate(egui::vec2(0.0, 34.0));
+                let others = others.expand2(egui::vec2(40.0, 0.0));
                 if ui.put(button, egui::Button::new("Try again")).clicked() {
                     self.open_library();
+                } else if ui
+                    .put(others, egui::Button::new("Other databases\u{2026}"))
+                    .clicked()
+                {
+                    self.databases.show();
                 }
                 return;
             }
         }
         if self.closing.is_some() {
             let what = self.busy().join(", ");
-            theme::notice(ui, ui.max_rect(), "Closing", &what, theme::DIM);
+            let title = match &self.next {
+                Some(_) => "Closing this database",
+                None => "Closing",
+            };
+            theme::notice(ui, ui.max_rect(), title, &what, theme::DIM);
             return;
         }
         let covering = self.full_screen.map(|f| f.0);
@@ -2025,7 +2222,6 @@ impl App {
         let beside = self.windows.dock.main_surface().iter();
         let beside = beside.filter(|n| n.is_leaf()).count() > 1;
         let quiet = activity.is_empty() && !beside && self.windows.torn_off.is_empty();
-        let name = library.root().file_name().unwrap_or_default();
         let chosen = &self.settings.pacs.on_demand;
         let row = self.browser.page_row();
         self.features.pacs.look_at(row, chosen);
@@ -2042,7 +2238,8 @@ impl App {
             reports: &mut self.features.report.states,
             viewer: &self.settings.viewer,
             gfx: self.gfx.as_ref(),
-            library_name: name.to_string_lossy().into_owned(),
+            library_name: self.databases.name(),
+            databases: self.databases.others(),
             sources: self.features.pacs.sources(),
             activity,
             distant: self.features.pacs.distant(),
@@ -2307,6 +2504,8 @@ impl App {
             Request::PickFolder => self.pick(self.folder_dialog),
             Request::Import(folder) => self.import(vec![folder]),
             Request::PickFiles => self.pick(self.files_dialog),
+            Request::Databases(None) => self.databases.show(),
+            Request::Databases(Some(folder)) => self.databases.open(folder, None, &self.tasks),
             Request::ShowViewers => self.show_viewers(),
             Request::ShowMenu => self.toggle_menu_bar(ViewportId::ROOT),
             Request::CancelImport => self.give_up_import(),
@@ -2502,8 +2701,12 @@ impl App {
     /// starts the program again while the library is still in use.
     fn close_when_ready(&mut self, ctx: &egui::Context) {
         let asked = ctx.input(|i| i.viewport().close_requested());
-        if !asked && self.closing.is_none() {
+        if !asked && self.closing.is_none() || self.ended {
             return;
+        }
+        if asked && self.next.take().is_some() {
+            // The program ends instead, and has less time for it.
+            self.closing = Some(Instant::now());
         }
         self.begin_close();
         // ROIs are saved by the logic of their view, and only the user can answer its questions,
@@ -2520,7 +2723,10 @@ impl App {
             self.show(Tab::View(id));
         }
         if self.busy().is_empty() && asks.is_none() {
-            if !asked {
+            if self.next.is_some() {
+                self.ended = true;
+                ctx.request_repaint();
+            } else if !asked {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         } else {
@@ -2567,15 +2773,24 @@ impl App {
     /// What the end of the program waits for. Nothing after some time, whatever happens.
     fn busy(&self) -> Vec<&'static str> {
         let waited = self.closing.map_or(Duration::ZERO, |c| c.elapsed());
+        let changes = self.next.is_some();
+        let (import, feature) = match changes {
+            true => (CHANGE_GRACE, CHANGE_GRACE),
+            false => (IMPORT_GRACE, FEATURE_GRACE),
+        };
         let mut busy = Vec::new();
-        if waited < IMPORT_GRACE && self.importing.as_ref().is_some_and(|i| !i.is_finished()) {
+        if changes && self.browser.is_changing() {
+            // It would go on without anybody who hears how it ended.
+            busy.push("Ending the changes to the studies");
+        }
+        if waited < import && self.importing.as_ref().is_some_and(|i| !i.is_finished()) {
             busy.push("Stopping the import");
         }
         if self.is_leaving_rois() {
             // It ends in any case: with a new version, or with a question.
             busy.push("Saving ROIs");
         }
-        if waited < FEATURE_GRACE {
+        if waited < feature {
             if self.completion.is_running() {
                 busy.push("Reading the files of a study");
             }
@@ -2592,6 +2807,8 @@ impl App {
 
     /// The end, however it came about. Most often there is nothing left to wait for.
     pub fn close(&mut self) {
+        // The program ends before the next one could begin.
+        self.next = None;
         // Each saves its ROIs first, and nobody can be asked any more.
         self.views.clear();
         self.begin_close();

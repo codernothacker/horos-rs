@@ -340,6 +340,9 @@ impl Browser {
 
     /// About the library and how the list looks.
     pub fn library_entries(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        if ui.button("Databases\u{2026}").clicked() {
+            cx.requests.push(Request::Databases(None));
+        }
         search::sub(ui, "Columns", |ui| columns_menu(ui, &self.columns, cx));
         if ui.button("Save Database List As…").clicked() {
             self.ask_save_list();

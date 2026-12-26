@@ -102,6 +102,8 @@ pub enum Request {
     /// A folder of [`incoming`].
     Import(PathBuf),
     CancelImport,
+    /// Opens another database, or shows the list of them.
+    Databases(Option<PathBuf>),
     /// Shows the menu bar, or hides it.
     ShowMenu,
     Open {
@@ -165,6 +167,8 @@ pub struct BrowserContext<'a> {
     pub viewer: &'a viewer::Settings,
     pub gfx: Option<&'a Arc<Gfx>>,
     pub library_name: String,
+    /// The other ones that the user has.
+    pub databases: Vec<crate::databases::Known>,
     /// Where studies can come from and go to.
     pub sources: Vec<Source>,
     pub activity: Vec<Activity>,
@@ -503,6 +507,30 @@ impl Browser {
     }
 
     /// Nothing is being read or changed.
+    /// Work that changes the library, or brings files into it, has not ended.
+    pub fn is_changing(&self) -> bool {
+        !self.jobs.is_empty()
+            || self.deleting.is_some()
+            || self.packing.is_some()
+            || self.incoming.is_some()
+            || !self.changes.is_empty()
+    }
+
+    /// Another database is opened: what can be stopped halfway stops.
+    pub fn stop_for_good(&mut self) {
+        self.dialog = None;
+        self.formats_wait.clear();
+        // These wait for windows that are closed, which only a drawn list notices.
+        self.packing.take_if(|p| !p.has_begun());
+        self.deleting.take_if(|d| !d.has_begun());
+        if let Some(packing) = &self.packing {
+            packing.stop();
+        }
+        if let Some(incoming) = &self.incoming {
+            incoming.stop();
+        }
+    }
+
     pub fn idle(&self) -> bool {
         self.settled()
             && self.jobs.is_empty()

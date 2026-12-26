@@ -24,6 +24,19 @@ impl Library {
     /// Longest side of a thumbnail in pixels.
     pub const THUMBNAIL_SIZE: u32 = 160;
 
+    /// Whether there is a library in this folder, also one whose database is lost: then there
+    /// are its files or the note about its changes. Nothing is opened or made.
+    pub fn is_in(folder: impl AsRef<Path>) -> bool {
+        let folder = folder.as_ref();
+        let files = || {
+            let lock = folder.join("library.lock").is_file();
+            lock && folder.join(crate::inner::IMAGES).is_dir()
+        };
+        folder.join(crate::health::DATABASE).is_file()
+            || folder.join("library.state").is_file()
+            || files()
+    }
+
     /// Open the library in this folder, or create it.
     ///
     /// The folder has to be on a local disk. Work that a crash has cut short

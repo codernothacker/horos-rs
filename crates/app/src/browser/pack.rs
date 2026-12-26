@@ -51,6 +51,16 @@ pub struct Packing {
     asked_to_close: bool,
 }
 
+impl Packing {
+    pub fn has_begun(&self) -> bool {
+        self.begun
+    }
+
+    pub fn stop(&self) {
+        self.progress.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 pub struct PackDialog {
     how: Recode,
     studies: Vec<StudyId>,

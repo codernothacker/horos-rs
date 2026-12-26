@@ -12,6 +12,7 @@ mod bench;
 mod browser;
 mod control;
 mod cpr;
+mod databases;
 mod desktop;
 mod feature;
 mod films;

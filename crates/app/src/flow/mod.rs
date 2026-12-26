@@ -11,6 +11,7 @@ mod combine;
 mod compare;
 mod cpr;
 mod data;
+mod databases;
 mod fly;
 mod formats;
 mod fused3d;
@@ -519,6 +520,7 @@ impl Flow {
             FlowPart::Home => home::steps(),
             FlowPart::Data => data::steps(),
             FlowPart::Formats => formats::steps(),
+            FlowPart::Databases => databases::steps(),
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
             FlowPart::Arrange => arrange::steps(),

@@ -43,13 +43,19 @@ pub fn start(library: PathBuf, import: Vec<PathBuf>) -> Program {
     Harness::builder()
         .with_size([1200.0, 800.0])
         .build_ui_state(
-            move |ui, app: &mut Option<App>| {
-                let app = app.get_or_insert_with(|| {
+            move |ui, whole: &mut Option<App>| {
+                let app = whole.get_or_insert_with(|| {
                     App::new(ui.ctx(), library.clone(), import.clone()).expect("threads start")
                 });
                 if !HOLD.get() {
                     app.logic(ui.ctx());
                 }
+                if app.can_change()
+                    && let Some(old) = whole.take()
+                {
+                    *whole = Some(old.change(ui.ctx()).expect("threads start"));
+                }
+                let app = whole.as_mut().expect("the app has started");
                 app.ui(ui);
             },
             None,

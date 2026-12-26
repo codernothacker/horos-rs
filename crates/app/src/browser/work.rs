@@ -35,6 +35,11 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// None waits or runs.
+    pub fn is_empty(&self) -> bool {
+        lock(&self.waiting).is_empty() && self.turn.try_lock().is_ok()
+    }
+
     /// Runs the one that has waited longest. Each thread does this once, so nobody is left.
     fn next(&self, library: &Library) -> Done {
         let _turn = lock(&self.turn);

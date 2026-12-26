@@ -90,6 +90,7 @@ windows.
 - `roi`, `roi-tools`, `roi-store`: ROI model, tools and storage
 - `net`, `pacs`: DICOM networking, nodes and rules
 - `formats`: DICOM files made of JPEG, PNG, TIFF, PDF and NIfTI
+- `databases`: several databases, and the way from one to another
 - `web`, `fetch`: web server; import from a web address
 - `nearby`, `control`: finding shared libraries on the local network; links and calls of other
   programs

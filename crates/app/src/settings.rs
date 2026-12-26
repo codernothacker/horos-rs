@@ -94,6 +94,17 @@ impl Settings {
         now
     }
 
+    /// For a library that is made now: how the program looks and is used, but nothing about
+    /// other computers and programs.
+    pub fn for_new_library(&self) -> Self {
+        Self {
+            pacs: Default::default(),
+            migrate: Default::default(),
+            control: Default::default(),
+            ..self.clone()
+        }
+    }
+
     /// Never leaves half a file behind.
     pub fn save(&self, library: &Path) -> std::io::Result<()> {
         let text = serde_json::to_vec_pretty(self)?;

@@ -124,6 +124,10 @@ pub struct Incoming {
 }
 
 impl Incoming {
+    pub fn stop(&self) {
+        self.progress.cancel.store(true, Ordering::Relaxed);
+    }
+
     pub fn activity(&self) -> Activity {
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
         let (done, all) = (get(&self.progress.done), get(&self.progress.all));
@@ -214,11 +218,11 @@ mod tests {
         let taken = || among(root.path(), &sources);
         assert_eq!(taken(), [folders[0].clone()]);
         let report = |stopped, problem: Option<FileProblem>, failed| Report {
+            others: Default::default(),
             summary: ImportSummary {
                 stopped,
                 failed,
                 ..ImportSummary::default()
-            others: Default::default(),
             },
             issues: problem
                 .into_iter()

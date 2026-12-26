@@ -332,6 +332,21 @@ fn one_process_at_a_time_and_no_newer_schema() {
     drop(dir);
 }
 
+#[test]
+fn a_library_is_known_without_opening_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("a");
+    assert!(!Library::is_in(&root));
+    std::fs::create_dir(&root).unwrap();
+    assert!(!Library::is_in(&root) && !Library::is_in(folder.path()));
+    drop(Library::open(&root).unwrap());
+    assert!(Library::is_in(&root));
+    // Its database is lost: the images or the note about its changes are still there.
+    std::fs::remove_file(root.join("library.sqlite")).unwrap();
+    std::fs::create_dir_all(root.join("images")).unwrap();
+    assert!(Library::is_in(&root));
+}
+
 /// Run on another thread and fail when it takes too long.
 fn within_a_minute(f: impl FnOnce() + Send + 'static) {
     let (done, wait) = std::sync::mpsc::channel();
