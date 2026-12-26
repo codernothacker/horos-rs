@@ -48,6 +48,15 @@ pub enum Error {
     /// Less than two studies, or they are merged already.
     #[error("there are no two studies to merge")]
     NothingToMerge,
+    /// Less than two, or they are one person already.
+    #[error("there are no two patients to join")]
+    NothingToJoin,
+    /// Nothing was changed.
+    #[error("a patient has other names by now that were not asked about")]
+    MoreSpellings,
+    /// Nothing was changed.
+    #[error("a study without a patient name and ID cannot be joined with a patient")]
+    Nameless,
     /// Manual and smart albums take different calls.
     #[error("this does not work with this kind of album")]
     WrongAlbumKind,

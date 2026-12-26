@@ -58,7 +58,9 @@ pub(crate) fn earlier(db: &Connection, study: StudyId, limit: usize) -> Result<V
     let mut query = db.prepare_cached(
         "SELECT s.id FROM study s JOIN patient p ON p.id = s.patient, study t
             JOIN patient q ON q.id = t.patient
-         WHERE t.id = ?1 AND p.id_fold = q.id_fold AND trim(q.id_fold) <> ''
+         WHERE t.id = ?1 AND p.id IN (
+                SELECT id FROM patient WHERE id_fold = q.id_fold AND trim(q.id_fold) <> ''
+                UNION SELECT id FROM patient WHERE person = q.person)
             AND s.id <> t.id AND s.date <> '' AND t.date <> ''
             AND (s.date < t.date
                 OR (s.date = t.date AND s.time <> '' AND s.time < t.time))

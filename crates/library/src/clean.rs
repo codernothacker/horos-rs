@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::error::{Error, Result};
 use crate::inner::{Inner, now};
 use crate::model::{DeleteReport, PatientId, SeriesId, StudyId, UnixTime};
-use crate::{merge, store};
+use crate::{merge, person, store};
 
 /// Rules as in Horos, but nothing is ever deleted by itself.
 ///
@@ -81,6 +81,7 @@ pub(crate) fn delete_studies(library: &Inner, studies: &[StudyId]) -> Result<Del
 /// journal has them removed on the next start.
 fn finish(library: &Inner, mut report: DeleteReport) -> Result<DeleteReport> {
     merge::note(library);
+    person::note(library);
     let sweep = library.sweep()?;
     report.files_removed = sweep.removed;
     report.files_pending = sweep.stuck;
@@ -186,20 +187,23 @@ struct Study {
 pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<CleanCandidate>> {
     let now = now();
     let db = library.read();
-    let mut query = db.prepare(
-        "SELECT id, patient, date, max(ifnull(date_opened, 0), date_added),
+    let mut query = db.prepare(&format!(
+        "SELECT id, (SELECT {} FROM patient p WHERE p.id = s.patient), date,
+                max(ifnull(date_opened, 0), date_added),
             locked <> 0 OR merged_into IS NOT NULL
                 OR id IN (SELECT merged_into FROM study WHERE merged_into IS NOT NULL)
                 OR date_added > ?1 OR id IN (SELECT study FROM album_study)
                 OR id IN (SELECT i.study FROM image i JOIN conflict c ON c.image = i.id),
-            comment <> '' OR EXISTS
-                (SELECT 1 FROM series c WHERE c.study = s.id AND c.comment <> '')
+            (comment <> '' AND comment_by <> 2) OR EXISTS
+                (SELECT 1 FROM series c WHERE c.study = s.id AND c.comment <> ''
+                    AND c.comment_by <> 2)
                 OR EXISTS (SELECT 1 FROM study_note n WHERE n.study = s.id)
                 OR EXISTS (SELECT 1 FROM space_measure m WHERE m.study = s.id)
                 OR EXISTS (SELECT 1 FROM attachment a WHERE a.study = s.id),
             (SELECT ifnull(sum(size), 0) FROM image i WHERE i.study = s.id AND i.path IS NULL)
          FROM study s",
-    )?;
+        person::GROUP
+    ))?;
     let rows = query.query_map([now - NEW_DAYS * DAY], |r| {
         Ok(Study {
             id: r.get(0)?,

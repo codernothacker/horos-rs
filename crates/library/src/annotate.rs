@@ -63,20 +63,20 @@ pub(crate) fn fill_in(db: &Connection, value: &Annotation) -> Result<Filled> {
         }
         Annotation::StudyComment(id, text) => set(
             study(
-                "SELECT comment = '', comment = ?2 FROM study WHERE id = ?1",
+                "SELECT comment = '' OR comment_by = 2, comment = ?2 FROM study WHERE id = ?1",
                 id,
                 text,
             )?,
-            "UPDATE study SET comment = ?2, comment_fold = ?3 WHERE id = ?1",
+            "UPDATE study SET comment = ?2, comment_fold = ?3, comment_by = 1 WHERE id = ?1",
             params![id, text, fold(text)],
         ),
         Annotation::SeriesComment(id, text) => set(
             study(
-                "SELECT comment = '', comment = ?2 FROM series WHERE id = ?1",
+                "SELECT comment = '' OR comment_by = 2, comment = ?2 FROM series WHERE id = ?1",
                 id,
                 text,
             )?,
-            "UPDATE series SET comment = ?2 WHERE id = ?1",
+            "UPDATE series SET comment = ?2, comment_by = 1 WHERE id = ?1",
             params![id, text],
         ),
         Annotation::Lock(id) => set(

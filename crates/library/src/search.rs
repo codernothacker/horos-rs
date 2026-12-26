@@ -14,9 +14,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
 use crate::error::Result;
 use crate::filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
-use crate::merge;
 use crate::model::*;
 use crate::text::{date, fold_words};
+use crate::{merge, person, sound};
 
 /// Of a study `s`, see `StudyRow::date_added`.
 const ADDED: &str = "ifnull(s.original_added, s.date_added)";
@@ -88,13 +88,17 @@ impl Conditions {
         format!("?{}", self.args.len())
     }
 
-    fn words(&mut self, text: &str, columns: &[&str]) {
+    fn words(&mut self, text: &str, columns: &[&str], sounds: Option<&str>) {
         for word in fold_words(text).split(' ').filter(|w| !w.is_empty()) {
             let arg = self.arg(word.to_owned());
-            let any: Vec<_> = columns
+            let mut any: Vec<_> = columns
                 .iter()
                 .map(|c| format!("instr({c}, {arg}) > 0"))
                 .collect();
+            if let (Some(name), Some(code)) = (sounds, sound::code(word)) {
+                let arg = self.arg(code);
+                any.push(format!("sounds_like({name}, {arg})"));
+            }
             self.sql.push(format!("({})", any.join(" OR ")));
         }
     }
@@ -116,12 +120,17 @@ impl Conditions {
         const ACCESSION: &str = "s.accession_fold";
         const DESCRIPTION: &str = "s.description_fold";
         const COMMENT: &str = "s.comment_fold";
-        self.words(&f.text, &[NAME, ID, ACCESSION, DESCRIPTION, COMMENT]);
-        self.words(&f.patient_name, &[NAME]);
-        self.words(&f.patient_id, &[ID]);
-        self.words(&f.accession_number, &[ACCESSION]);
-        self.words(&f.description, &[DESCRIPTION]);
-        self.words(&f.comment, &[COMMENT]);
+        let sounds = f.sounds_alike.then_some(NAME);
+        self.words(
+            &f.text,
+            &[NAME, ID, ACCESSION, DESCRIPTION, COMMENT],
+            sounds,
+        );
+        self.words(&f.patient_name, &[NAME], sounds);
+        self.words(&f.patient_id, &[ID], None);
+        self.words(&f.accession_number, &[ACCESSION], None);
+        self.words(&f.description, &[DESCRIPTION], None);
+        self.words(&f.comment, &[COMMENT], None);
         if !f.modalities.is_empty() {
             let any: Vec<_> = f
                 .modalities
@@ -231,10 +240,11 @@ impl Conditions {
         if self.one_of_each_patient {
             sql = format!(
                 "FROM (SELECT s.id AS latest, row_number() OVER (
-                        PARTITION BY p.id, CASE p.name_fold || p.id_fold WHEN '' THEN s.id END
+                        PARTITION BY {}, CASE p.name_fold || p.id_fold WHEN '' THEN s.id END
                         ORDER BY s.date DESC, s.time DESC, s.id DESC) AS place {sql}) l
                     JOIN study s ON s.id = l.latest AND l.place = 1
-                    JOIN patient p ON p.id = s.patient"
+                    JOIN patient p ON p.id = s.patient",
+                person::GROUP
             );
         }
         sql
@@ -347,7 +357,8 @@ pub(crate) fn of_patient(db: &Connection, study_id: StudyId) -> Result<Vec<Study
     let mut query = db.prepare_cached(
         // Of merged ones what is shown, once.
         "SELECT DISTINCT r.id FROM study t JOIN patient p ON p.id = t.patient
-            JOIN study s ON s.patient = p.id AND (s.id = t.id OR p.name_fold || p.id_fold <> '')
+            JOIN study s ON s.id = t.id OR (p.name_fold || p.id_fold <> '' AND s.patient IN
+                (SELECT q.id FROM patient q WHERE q.id = p.id OR q.person = p.person))
             JOIN study r ON r.id = CASE s.id WHEN t.id THEN t.id ELSE ifnull(s.merged_root, s.id) END
          WHERE t.id = ?1
          ORDER BY r.date DESC, r.time DESC, r.id DESC",
@@ -366,11 +377,17 @@ pub(crate) fn namesakes(db: &Connection, patients: &[PatientId]) -> Result<Vec<P
     let ids: Vec<String> = patients.iter().map(|p| p.0.to_string()).collect();
     let ids = ids.join(",");
     let mut query = db.prepare(&format!(
-        "WITH shared AS (SELECT name_fold FROM patient
-            WHERE name_fold <> ''
-                AND name_fold IN (SELECT name_fold FROM patient WHERE id IN ({ids}))
-            GROUP BY name_fold HAVING count(*) > 1)
-         SELECT id FROM patient WHERE id IN ({ids}) AND name_fold IN shared ORDER BY id"
+        // All names of a person count, and none twice.
+        "WITH named AS (SELECT q.name_fold AS name, {group} AS person
+                FROM patient p JOIN patient q ON q.id = p.id OR q.person = p.person
+                WHERE p.id IN ({ids}) AND q.name_fold <> ''),
+            shared AS (SELECT p.name_fold AS name FROM patient p
+                WHERE p.name_fold IN (SELECT name FROM named)
+                GROUP BY p.name_fold HAVING count(DISTINCT {group}) > 1)
+         SELECT p.id FROM patient p WHERE p.id IN ({ids}) AND {group} IN
+            (SELECT person FROM named WHERE name IN (SELECT name FROM shared))
+         ORDER BY p.id",
+        group = person::GROUP
     ))?;
     let rows = query.query_map([], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -406,7 +423,8 @@ pub(crate) fn other_patient(
         return Ok(None);
     };
     let sql = format!(
-        "SELECT s.id, s.patient {} {}",
+        "SELECT s.id, {} {} {}",
+        person::GROUP,
         c.from(),
         order_of(query, c.merged)
     );
@@ -507,7 +525,7 @@ fn split(modalities: &str) -> impl Iterator<Item = String> {
 static ROW: LazyLock<String> = LazyLock::new(|| {
     let [two, three, four] = MORE_COMMENTS;
     format!(
-        "SELECT s.id, s.uid, p.id, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
+        "SELECT s.id, s.uid, {person}, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
             s.description, s.accession, s.referring, s.institution, s.modalities,
             ifnull(s.original_added, s.date_added),
             s.date_opened, s.status, s.comment, s.locked,
@@ -516,11 +534,13 @@ static ROW: LazyLock<String> = LazyLock::new(|| {
             (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id),
             (SELECT count(*) FROM conflict c JOIN image i ON i.id = c.image WHERE i.study = s.id),
             s.date_added, ifnull(s.performing, ''), ifnull(s.study_id, ''), {ALBUMS},
-            {two}, {three}, {four}
+            {two}, {three}, {four},
+            (SELECT count(*) - 1 FROM patient q WHERE q.person = p.person)
          FROM study s JOIN patient p ON p.id = s.patient,
             (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
              FROM image WHERE study = ?1) c
-         WHERE s.id = ?1"
+         WHERE s.id = ?1",
+        person = person::ID
     )
 });
 
@@ -582,5 +602,7 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         more_comments: [r.get(28)?, r.get(29)?, r.get(30)?],
         merged_count: 0,
         merged_patients: false,
+        // Without a number nothing is counted.
+        other_spellings: r.get::<_, i64>(31)?.max(0) as u32,
     })
 }

@@ -203,6 +203,17 @@ ALTER TABLE study ADD COLUMN merged_at INTEGER;
 CREATE INDEX study_merged_into ON study(merged_into) WHERE merged_into IS NOT NULL;
 CREATE INDEX study_merged_root ON study(merged_root) WHERE merged_root IS NOT NULL;
 ",
+    "
+-- Patients that are one person have the same number, see person.rs.
+ALTER TABLE patient ADD COLUMN person INTEGER;
+CREATE INDEX patient_person ON patient(person) WHERE person IS NOT NULL;
+-- Who wrote the comment: 0 nobody yet, 1 a user, 2 made of the files, see comment.rs. Nobody
+-- knows whether an empty one of before was taken away by somebody, so all are of users.
+ALTER TABLE study ADD COLUMN comment_by INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE series ADD COLUMN comment_by INTEGER NOT NULL DEFAULT 0;
+UPDATE study SET comment_by = 1;
+UPDATE series SET comment_by = 1;
+",
 ];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {
