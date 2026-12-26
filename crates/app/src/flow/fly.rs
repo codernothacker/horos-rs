@@ -125,6 +125,10 @@ pub fn steps() -> Steps {
 pub struct Size(pub f32);
 
 impl Step for Size {
+    fn resizes(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("width-{:.0}", self.0)
     }
