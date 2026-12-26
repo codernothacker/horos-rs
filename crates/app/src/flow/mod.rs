@@ -7,7 +7,7 @@
 mod arrange;
 mod base;
 mod beat3d;
-mod browser;
+pub(crate) mod browser;
 mod combine;
 mod compare;
 mod contours;
