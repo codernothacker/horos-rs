@@ -117,15 +117,20 @@ pub(crate) fn available() -> Result<()> {
 /// How often a film with one picture is written again.
 const AGAIN: usize = 4;
 
+/// What it takes to write a film with one picture again.
+struct Again {
+    path: PathBuf,
+    /// The first picture, as long as there is no other one.
+    alone: Option<Vec<u8>>,
+}
+
 /// The fields are dropped in this order.
 pub(crate) struct Writer {
     writer: IMFSinkWriter,
     stream: u32,
     shape: Shape,
     count: u32,
-    path: PathBuf,
-    /// The first picture, as long as there is no other one.
-    alone: Option<Vec<u8>>,
+    again: Box<Again>,
     functions: Functions,
     _platform: Platform,
     _com: Com,
@@ -207,8 +212,10 @@ impl Writer {
                 stream,
                 shape,
                 count: 0,
-                path: path.to_path_buf(),
-                alone: None,
+                again: Box::new(Again {
+                    path: path.to_path_buf(),
+                    alone: None,
+                }),
                 functions,
                 _platform: platform,
                 _com: com,
@@ -240,7 +247,7 @@ impl Writer {
                 .and_then(|()| self.writer.WriteSample(self.stream, &sample))
                 .map_err(failed)?;
         }
-        self.alone = (self.count == 0).then(|| nv12.to_vec());
+        self.again.alone = (self.count == 0).then(|| nv12.to_vec());
         self.count += 1;
         Ok(())
     }
@@ -256,10 +263,10 @@ impl Writer {
                 Err(e) if e.code() == MF_E_SINK_NO_SAMPLES_PROCESSED => {}
                 done => return done.map_err(failed),
             }
-            let Some(picture) = self.alone.take() else {
+            let Some(picture) = self.again.alone.take() else {
                 return Err(failed(MF_E_SINK_NO_SAMPLES_PROCESSED.into()));
             };
-            let (path, shape) = (std::mem::take(&mut self.path), self.shape);
+            let (path, shape) = (std::mem::take(&mut self.again.path), self.shape);
             // It has the file open.
             drop(self);
             self = Self::create(&path, shape)?;
