@@ -357,6 +357,8 @@ pub static ENTRIES: &[Entry] = &[
     choice!(Rois, "New ROIs get a name", "default label", "",
         &["No", "Their kind and a number", "The one that you have given"],
         [Names::None, Names::Numbered, Names::Own], viewer.rois.names),
+    switch!(Rois, "Each new ROI has another colour", "color rotation turn",
+        "Instead of the one below.", viewer.rois.color_in_turn),
     entry(Section::Rois, "Colour of new ROIs", "color", "",
         What::Color(|s| &mut s.viewer.rois.color)),
     entry(Section::Rois, "Opacity of new ROIs", "transparency", "", What::Number(Number {

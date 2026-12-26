@@ -16,6 +16,24 @@ pub enum Names {
     Own,
 }
 
+/// `colorRotationTable` of Horos, from its green on. Without its dark blue and dark violet, which
+/// can hardly be seen on black.
+const IN_TURN: [[u8; 3]; 8] = [
+    [0, 255, 0],
+    [249, 190, 0],
+    [234, 110, 53],
+    [127, 255, 127],
+    [255, 255, 127],
+    [255, 127, 127],
+    [127, 191, 255],
+    [191, 127, 255],
+];
+
+/// For a new ROI, when there are this many already.
+pub fn color_in_turn(there: usize) -> [f32; 3] {
+    IN_TURN[there % IN_TURN.len()].map(|v| f32::from(v) / 255.0)
+}
+
 /// Remembered between starts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,6 +55,9 @@ pub struct Settings {
     pub brush: f64,
     /// Of new ROIs.
     pub color: [f32; 3],
+    /// Each new ROI has another colour. A choice of a colour that was saved before stays.
+    #[serde(default)]
+    pub color_in_turn: bool,
     pub opacity: f32,
     pub thickness: f32,
     pub smooth: bool,
@@ -60,6 +81,7 @@ impl Default for Settings {
             name: String::new(),
             brush: 5.0,
             color: style.color,
+            color_in_turn: true,
             opacity: style.opacity,
             thickness: style.thickness,
             smooth: style.smooth,
@@ -98,5 +120,23 @@ impl Settings {
             thickness: within(self.thickness, 0.5, 20.0, 2.0),
             smooth: self.smooth,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_colour_that_was_saved_stays() {
+        assert!(Settings::default().color_in_turn);
+        let before = r#"{"color": [1.0, 0.0, 0.0]}"#;
+        let read: Settings = serde_json::from_str(before).unwrap();
+        assert!(!read.color_in_turn);
+        assert_eq!(read.style().color, [1.0, 0.0, 0.0]);
+        // The first one is as it always was, and nine are not all different.
+        assert_eq!(color_in_turn(0), Style::default().color);
+        assert_ne!(color_in_turn(1), color_in_turn(0));
+        assert_eq!(color_in_turn(8), color_in_turn(0));
     }
 }

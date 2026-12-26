@@ -642,6 +642,24 @@ fn marked_images_are_opened_together_from_the_list() {
     assert_eq!(rois(&mut p).on_image(0).len(), 1);
 }
 
+#[test]
+fn two_rois_have_two_colours() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    take(&mut p, Key::L);
+    pull(&mut p, &[(10.0, 10.0), (30.0, 10.0)]);
+    pull_with(&mut p, &[(10.0, 30.0), (30.0, 30.0)], Modifiers::SHIFT);
+    let all = rois(&mut p).on_image(0);
+    assert_eq!(all.len(), 2);
+    assert_ne!(all[0].color, all[1].color);
+    // Without the setting all are as chosen.
+    let own = &mut app(&mut p).settings_mut().viewer.rois;
+    (own.color_in_turn, own.color) = (false, [0.0, 0.0, 1.0]);
+    p.step();
+    pull_with(&mut p, &[(10.0, 50.0), (30.0, 50.0)], Modifiers::SHIFT);
+    assert_eq!(rois(&mut p).on_image(0)[2].color, [0.0, 0.0, 1.0]);
+}
+
 /// Wherever an ROI lies, and however many there are, their values leave the name, the sides, the
 /// other texts and the controls free.
 #[test]

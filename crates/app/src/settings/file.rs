@@ -72,6 +72,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("viewer.rois.name", Own, ""),
     ("viewer.rois.brush", Listed, ""),
     ("viewer.rois.color", Listed, ""),
+    ("viewer.rois.color_in_turn", Listed, ""),
     ("viewer.rois.opacity", Listed, ""),
     ("viewer.rois.thickness", Listed, ""),
     ("viewer.rois.smooth", Listed, ""),

@@ -216,6 +216,17 @@ impl Rois {
     pub fn take_settings(&mut self, settings: &Settings) {
         let own = &mut self.editor.settings;
         own.style = settings.style();
+        if settings.color_in_turn {
+            // Counted only after a change, as there may be many.
+            let now = self.document.revision();
+            if self.counted.is_none_or(|c| c.0 != now) {
+                let document = &self.document;
+                let all = document.images().map(|i| document.rois(i).count()).sum();
+                self.counted = Some((now, all));
+            }
+            let there = self.counted.map_or(0, |c| c.1);
+            own.style.color = super::settings::color_in_turn(there);
+        }
         let radius = settings.brush;
         let radius = if radius.is_finite() { radius } else { 5.0 };
         own.brush = Radius::Pixels(radius.clamp(0.5, 200.0));
