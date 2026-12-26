@@ -2926,6 +2926,13 @@ impl App {
                 view.leave(Leaving::Program);
             }
         }
+        if let Shelf::Open(library) = &self.shelf {
+            self.browser.save_writing(Services {
+                library,
+                tasks: &self.tasks,
+                loader: &self.loader,
+            });
+        }
         // It is to have the ROIs too, however long they took.
         if self.copying.is_none() && !self.is_leaving_rois() {
             self.copying = Some(Instant::now());
@@ -2956,6 +2963,9 @@ impl App {
             busy.push("Saving ROIs and comments");
         }
         if waited < feature {
+            if !changes && self.browser.is_saving_text() {
+                busy.push("Saving a comment");
+            }
             if self.completion.is_running() {
                 busy.push("Reading the files of a study");
             }

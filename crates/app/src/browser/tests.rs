@@ -1922,3 +1922,95 @@ fn names_can_be_hidden_in_the_table() {
     assert!(p.query_all_by_label_contains(&name).next().is_none());
     assert_eq!(p.query_all_by_label_contains("Name hidden, ").count(), 2);
 }
+
+/// The program ends, or another library is opened, while a comment is being written.
+#[test]
+fn a_comment_that_is_being_written_goes_into_its_own_library() {
+    let folder = tempfile::tempdir().unwrap();
+    let second = folder.path().join("second");
+    std::fs::create_dir_all(&second).unwrap();
+    // The same numbers of studies are in both.
+    let mut p = small(&second, 2);
+    app(&mut p).close();
+    drop(p);
+    let second = second.join("library");
+    let mut p = small(folder.path(), 2);
+    // Wide enough for the column with the comments.
+    p.set_size(egui::vec2(2000.0, 900.0));
+    p.run_steps(3);
+    let write = |p: &mut Program, text: &str| {
+        click_row(p, 1, NONE);
+        idle(p);
+        p.key_press(Key::F2);
+        p.run_steps(3);
+        p.event(egui::Event::Text(text.into()));
+        p.run_steps(2);
+        assert!(app(p).browser.in_place.is_writing());
+    };
+    let comments = |root: &Path| {
+        let library = viewer_library::Library::open_within(root, Duration::from_secs(20));
+        let rows = library.unwrap().studies(&Default::default()).unwrap().rows;
+        let mut texts: Vec<_> = rows.into_iter().map(|r| r.comment).collect();
+        texts.sort();
+        texts
+    };
+    write(&mut p, "For the first");
+    let first = app(&mut p).folder().to_owned();
+    app(&mut p).browser_request(super::Request::Databases(Some(second.clone())));
+    until(&mut p, "an answer", |a| a.databases.is_settled());
+    p.run_steps(3);
+    click(&mut p, "Open it");
+    until(&mut p, "the other one", |a| {
+        a.library_open() && a.folder() != first
+    });
+    until(&mut p, "list", |a| a.browser.total() == Some(2));
+    assert_eq!(comments(&first), ["", "For the first"]);
+
+    write(&mut p, "Until the end");
+    app(&mut p).close();
+    drop(p);
+    assert_eq!(comments(&second), ["", "Until the end"]);
+    assert_eq!(comments(&first), ["", "For the first"]);
+}
+
+#[test]
+fn a_comment_with_lines_opens_in_the_dialog() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    p.set_size(egui::vec2(2000.0, 900.0));
+    let id = study(&mut p, 1);
+    library(&mut p).set_study_comment(id, "The first").unwrap();
+    library(&mut p).set_more_comment(id, 3, "One\ntwo").unwrap();
+    app(&mut p).settings_mut().browser.columns = [
+        super::table::Column::Name,
+        super::table::Column::Id,
+        super::table::Column::Comment3,
+    ]
+    .map(super::settings::Shown::from)
+    .to_vec();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    p.run_steps(3);
+    click_row(&mut p, 1, NONE);
+    idle(&mut p);
+    let title = super::table::Column::Comment3.info().title;
+    let at = cell(&mut p, 1, title);
+    click_at(&mut p, at);
+    p.run_steps(40);
+    assert!(app(&mut p).browser.dialog.is_some());
+    idle(&mut p);
+    p.run_steps(3);
+    let field = p.get_by_label("Comments 3").accesskit_node().is_focused();
+    assert!(field, "the comment that was clicked has the keys");
+    p.key_press_modifiers(CTRL, Key::End);
+    p.event(egui::Event::Text(" three".into()));
+    p.run_steps(2);
+    click(&mut p, "Save");
+    until(&mut p, "saved", |a| {
+        let row = a.browser.row(1);
+        row.is_some_and(|r| r.more_comments[1].contains("three"))
+    });
+    let row = app(&mut p).browser.row(1).unwrap().clone();
+    assert_eq!(row.more_comments[1], "One\ntwo three");
+    assert_eq!(row.comment, "The first");
+}

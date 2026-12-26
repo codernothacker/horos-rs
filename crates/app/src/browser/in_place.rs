@@ -1,7 +1,7 @@
 //! Comments and the status, changed where they are in the list.
 
 use super::table::{Column, focus_id};
-use super::{Browser, words};
+use super::{Browser, Services, words};
 use crate::look;
 use eframe::egui::{
     self, Id, Key, Modifiers, Popup, PopupAnchor, PopupKind, Rect, Response, Ui, UiBuilder, pos2,
@@ -36,6 +36,8 @@ struct Second {
 
 #[derive(Default)]
 pub struct InPlace {
+    /// Something was written until the end, and is being saved.
+    last_text: bool,
     edit: Option<Edit>,
     second: Option<Second>,
     /// The list had the keys when this frame began. The click itself takes them for a moment.
@@ -92,7 +94,7 @@ impl Browser {
             .map(|r| comment(r, number).to_owned())
             .filter(|c| !c.contains('\n'))
         else {
-            return self.edit_comment();
+            return self.edit_comment_from(number);
         };
         self.in_place.edit = Some(Edit {
             study,
@@ -172,7 +174,7 @@ impl Browser {
         let Some((_, cell)) = cell else {
             // The column is out of sight at the side.
             match edit.fresh {
-                true => self.edit_comment(),
+                true => self.edit_comment_from(edit.number),
                 false => self.save_edit(edit),
             }
             return;
@@ -210,6 +212,20 @@ impl Browser {
             return;
         }
         self.in_place.edit = Some(edit);
+    }
+
+    /// The program ends, or another library is opened. What is being written goes into the
+    /// library that it was written for, and [`Self::is_saving_text`] says when it is there.
+    pub fn save_writing(&mut self, services: Services) {
+        if let Some(edit) = self.in_place.edit.take() {
+            self.save_edit(edit);
+            self.in_place.last_text = !self.jobs.is_empty();
+            self.start_jobs(services);
+        }
+    }
+
+    pub fn is_saving_text(&self) -> bool {
+        self.in_place.last_text && !self.changes.is_empty()
     }
 
     fn save_edit(&mut self, edit: Edit) {
