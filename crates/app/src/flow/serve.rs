@@ -254,7 +254,7 @@ impl Step for Do {
     }
 }
 
-fn step(
+pub(super) fn step(
     name: &'static str,
     begin: impl FnMut(&mut App) -> Result<(), String> + 'static,
     done: impl FnMut(&mut App) -> Result<bool, String> + 'static,
@@ -670,6 +670,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     let Some(tools) = std::env::var_os("VIEWER_FLOW_DCMTK").map(PathBuf::from) else {
         println!("no DCMTK is given, so nobody asks");
         steps.extend(searching());
+        steps.extend(super::guest::steps());
         return steps;
     };
     let own = tools.clone();
@@ -711,5 +712,6 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     steps.push(Box::new(Narrow(1000.0)));
     steps.push(Box::new(Narrow(1600.0)));
     steps.extend(searching());
+    steps.extend(super::guest::steps());
     steps
 }

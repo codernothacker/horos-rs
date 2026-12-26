@@ -38,7 +38,9 @@ Arm64 are attached to the runs of `installer.yml`.
   (`dicom-viewer://`) and by other programs (XML-RPC) on the same computer. All of it is off by
   default
 - Web server for browsers, and for other programs over DICOMweb, with accounts that can be kept to
-  some albums. It is off by default, and other computers get in only when you allow it, with TLS
+  some albums, or to single studies that you share, that can have a last day, and that can be
+  allowed to bring files. It is off by default, and other computers get in only when you allow it,
+  with TLS
 - E-mail: opens a draft in your mail program and sends nothing itself. The DICOM files in it are
   de-identified unless you choose otherwise; text that is part of the pictures stays
 - Plug-ins: WebAssembly modules in a sandbox, see `plugins/README.md`
@@ -64,7 +66,14 @@ windows.
   are moved only to nodes in the list. Horos answers everybody who reaches it.
 - The file with the list of nodes has no passwords and no paths of certificates in it. Horos writes
   passwords into its own.
-- Nothing can be stored over the web server: STOW-RS is left out.
+- Over the web server only accounts that you allow it bring files, and only with its page: STOW-RS
+  is left out. What they bring is in no album until you put it there, and never replaces or changes
+  a file that is here. Horos can add it to the account's own studies.
+- An account of the web server with a last day stays in the list after it, and nobody can log in
+  with it. Horos deletes such accounts.
+- A study that you share with an account of the web server is the one of that moment: images that
+  come later are not shared until you share it again. There are no links that work without an
+  account.
 
 ## What Horos has and this does not
 
@@ -72,7 +81,6 @@ windows.
 - ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of JPEG, TIFF, PDF and NIfTI; several databases; automatic cleaning
-- Upload over the web server
 - Changing the metadata of files; other languages than English
 - Sharing with Horos over Bonjour: libraries are shared between copies of this program only
 - Plug-ins of Horos, see above

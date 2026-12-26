@@ -196,6 +196,7 @@ const EVERYWHERE: &[Line] = &[
         &[(SHIFT, Key::S)],
     ),
     ("route", "Apply Routing Rule\u{2026}", &[]),
+    ("share_web", "Share with a Web Account\u{2026}", &[]),
     (
         "export",
         "Export to DICOM File(s)\u{2026}",

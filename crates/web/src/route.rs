@@ -18,9 +18,9 @@ use crate::model::{Account, Action};
 use crate::parse::{self, Door, Outcome, Refusal, admit, cookie, segments};
 use crate::site::{FAILED, HIDDEN, NOT_THERE, Site};
 use crate::store::lock;
-use crate::{api, dicomweb};
+use crate::{api, dicomweb, upload};
 
-/// The largest thing that anybody may send.
+/// The largest thing that anybody may send, but for the files of `upload`.
 const BODY: usize = 4096;
 const BODY_TIME: Duration = Duration::from_secs(10);
 /// Every request of a session has it, see `session`.
@@ -189,7 +189,7 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
                     let study: i64 = parse::number(study)?;
                     let own = account.clone();
                     let allowed = move |site: &Site| match own.files {
-                        true => site.study(&own, study).map(|s| s.id),
+                        true => site.study(&own, study).map(|s| s.row.id),
                         false => Err(Refusal(403, "this account cannot take files")),
                     };
                     let allowed = asked.site.on_thread(allowed).await;
@@ -199,6 +199,10 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
                     let ticket = lock(&asked.site.sessions).ticket(&cookie, study, now);
                     let ticket = ticket.map_err(|_| FAILED)?.ok_or(crate::site::BUSY)?;
                     Ok(json(&serde_json::json!({ "ticket": ticket })))
+                }
+                (["upload"], true) => {
+                    let taken = upload::take(asked, &account, body).await;
+                    asked.noted(&account, taken).await
                 }
                 (rest, false) => {
                     let made = api::answer(asked, account.clone(), rest).await;
@@ -314,6 +318,8 @@ async fn log_in(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
         "proof": opened.proof,
         "name": account.name,
         "files": account.files,
+        "upload": account.upload,
+        "all": account.albums.is_none(),
         "ends": asked.ends(&opened.cookie),
     }));
     let age = crate::session::LONGEST.as_secs();

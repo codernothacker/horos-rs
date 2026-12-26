@@ -1441,6 +1441,7 @@ fn sharing(folder: &Path) -> (viewer_web::WebServer, u16) {
         name: "friend".into(),
         albums: None,
         files: true,
+        ..Default::default()
     };
     server.add_account(&account, "seven quiet lamps").unwrap();
     let own = folder.join("shared-certificate");

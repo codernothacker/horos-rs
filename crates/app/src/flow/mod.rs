@@ -13,6 +13,7 @@ mod cpr;
 mod data;
 mod fly;
 mod fused3d;
+mod guest;
 mod handover;
 mod home;
 mod images;

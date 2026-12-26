@@ -54,6 +54,7 @@ jobs:
           # In this step, because the archive ends together with the step that starts it.
           if ("${{ matrix.part }}" -in "pacs", "network", "serve") { . crates/app/ci/pacs.ps1 }
           if ("${{ matrix.part }}" -eq "network") { . crates/app/ci/network.ps1 }
+          if ("${{ matrix.part }}" -eq "serve") { . crates/app/ci/serve.ps1 }
           if ("${{ matrix.part }}" -eq "print") { . crates/app/ci/print.ps1 }
           if ("${{ matrix.part }}" -eq "output") { . crates/app/ci/output.ps1 }
           # For the widest window.

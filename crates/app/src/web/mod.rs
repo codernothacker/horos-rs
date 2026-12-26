@@ -5,6 +5,7 @@
 //! as long as it is open every window says so.
 
 mod page;
+mod share;
 #[cfg(test)]
 mod tests;
 
@@ -13,12 +14,14 @@ use crate::tasks::{Post, Tasks};
 use crate::theme;
 use eframe::egui::Ui;
 pub use page::{AccountForm, Form, Page, addresses, secret};
+pub use share::Share;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
-use viewer_library::{Album, Library};
+use viewer_library::{Album, Library, StudyId};
 use viewer_web::{Access, Account, Announced, WebEvent, WebServer, WebSettings, WebState, WebTls};
 
 /// The only tab.
@@ -44,6 +47,8 @@ pub struct News {
     pub access: Vec<Access>,
     pub sessions: usize,
     pub albums: Vec<Album>,
+    /// What to call the studies that are shared with an account. Those that are gone have none.
+    pub studies: HashMap<StudyId, String>,
 }
 
 pub enum Answer {
@@ -54,6 +59,11 @@ pub enum Answer {
     /// The settings were stored, or why not.
     Saved(Result<(), String>),
     Account(Result<(), String>),
+    Shared(Result<(), String>),
+    /// A study is not shared with an account any more, or why it still is.
+    TakenBack(Result<(), String>),
+    /// Accounts have brought files for these studies.
+    Stored(Vec<StudyId>),
     Certificate(Result<WebTls, String>),
     Picked(Purpose, Option<PathBuf>),
 }
@@ -62,8 +72,8 @@ type Job = Box<dyn FnOnce(&WebServer, &Post<Answer>) + Send>;
 
 enum Work {
     Do(Job),
-    /// Something has happened.
-    Read,
+    /// Something has happened, and files of accounts have come for these studies.
+    Read(BTreeSet<StudyId>),
     Stop,
 }
 
@@ -84,11 +94,15 @@ impl Drop for Ending {
 }
 
 fn news(server: &WebServer, library: &Library) -> Answer {
+    let accounts = server.accounts().unwrap_or_default();
+    let shared = accounts.iter().flat_map(|a| &a.shared).map(|s| s.study);
+    let named = shared.filter_map(|id| Some((id, share::name(library, id)?)));
     Answer::News(Box::new(News {
         settings: server.settings(),
         state: server.state(),
         announced: server.announced(),
-        accounts: server.accounts().unwrap_or_default(),
+        studies: named.collect(),
+        accounts,
         access: server.access(LOG).unwrap_or_default(),
         sessions: server.sessions(),
         albums: library.albums().unwrap_or_default(),
@@ -112,7 +126,10 @@ impl Link {
             for work in list {
                 match work {
                     Work::Do(job) => job(&server, &answers),
-                    Work::Read => {}
+                    Work::Read(stored) if !stored.is_empty() => {
+                        answers.send(Answer::Stored(stored.into_iter().collect()));
+                    }
+                    Work::Read(_) => {}
                     Work::Stop => break,
                 }
                 answers.send(news(&server, &library));
@@ -136,11 +153,18 @@ fn follow(server: &WebServer, work: Sender<Work>) {
     let events = server.events();
     let run = move || {
         while let Ok(event) = events.recv() {
-            if event == WebEvent::Access {
+            let mut stored = BTreeSet::new();
+            let mut note = |event| {
+                if let WebEvent::Stored(study) = event {
+                    stored.insert(study);
+                }
+            };
+            note(event);
+            if event != WebEvent::State {
                 std::thread::sleep(GATHER);
-                while events.try_recv().is_ok() {}
+                events.try_iter().for_each(note);
             }
-            if work.send(Work::Read).is_err() {
+            if work.send(Work::Read(stored)).is_err() {
                 return;
             }
         }
@@ -209,7 +233,15 @@ impl Feature for Web {
         }
     }
 
-    fn command(&mut self, _: Command, cx: &mut FeatureContext) {
+    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        if let Command::ShareStudies(studies) = command {
+            if self.desk.is_none() && self.failed.is_none() {
+                self.begin(cx);
+            }
+            if let Some(desk) = &mut self.desk {
+                desk.page.share = Share::new(cx.services.library, &studies);
+            }
+        }
         cx.services.ask(Request::Show(FeatureTab(Kind::Web, TAB)));
     }
 
@@ -223,6 +255,12 @@ impl Feature for Web {
                 Answer::Ended => {
                     let why = "the web server has ended";
                     self.failed.get_or_insert_with(|| why.into());
+                }
+                Answer::Stored(studies) => {
+                    cx.services.ask(Request::LibraryChanged);
+                    for study in studies {
+                        cx.services.ask(Request::ImagesArrived(study));
+                    }
                 }
                 answer => desk.page.receive(answer),
             }

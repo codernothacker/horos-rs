@@ -33,6 +33,10 @@ header { display: flex; align-items: center; gap: 12px; padding: 10px 20px; back
 
 #list { min-height: 100%; }
 #list header { position: sticky; top: 0; z-index: 1; }
+#adding { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+#adding p { margin: 0; white-space: pre-line; color: var(--text); }
+#adding progress { width: 160px; accent-color: var(--accent); }
+#list.drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 th { color: var(--weak); font-weight: 500; }

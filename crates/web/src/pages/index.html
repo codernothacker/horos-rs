@@ -39,9 +39,16 @@
       </label>
       <button>Search</button>
     </form>
+    <button id="add" hidden title="DICOM files, or drop them on this page">Add Files…</button>
+    <input id="files" type="file" multiple hidden aria-label="DICOM files">
     <span id="who"></span>
     <button id="logout">Log Out</button>
   </header>
+  <div id="adding" class="note" hidden>
+    <p id="adding-text" role="status"></p>
+    <progress id="adding-bar" aria-label="Files stored"></progress>
+    <button id="adding-stop">Stop</button>
+  </div>
   <p id="list-note" class="note" role="status"></p>
   <table>
     <thead><tr><th>Patient</th><th>Patient ID</th><th>Born</th><th>Study</th><th>Date</th><th>Modality</th><th class="number">Images</th></tr></thead>

@@ -7,6 +7,7 @@ mod limits;
 mod pages;
 mod sharing;
 mod tls;
+mod upload;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -295,6 +296,7 @@ impl House {
             name: name.into(),
             albums,
             files,
+            ..AccountConfig::default()
         };
         self.server.add_account(&config, PASSWORD).unwrap()
     }

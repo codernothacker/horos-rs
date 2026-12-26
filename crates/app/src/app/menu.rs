@@ -19,6 +19,7 @@ enum Act {
     Import,
     Send,
     Route,
+    ShareWeb,
     Mail,
     Export,
     Movie,
@@ -42,12 +43,13 @@ enum Act {
 
 impl Act {
     /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
-    const KEYS: [(Self, &str); 21] = [
+    const KEYS: [(Self, &str); 22] = [
         (Self::ShowDatabase, "database"),
         (Self::Import, "import"),
         (Self::Query, "query"),
         (Self::Send, "send"),
         (Self::Route, "route"),
+        (Self::ShareWeb, "share_web"),
         (Self::Export, "export"),
         (Self::Movie, "movie"),
         (Self::Jpeg, "jpeg"),
@@ -367,6 +369,7 @@ impl App {
             Act::Import => open && self.importing.is_none(),
             Act::Send
             | Act::Route
+            | Act::ShareWeb
             | Act::Mail
             | Act::Export
             | Act::Raw
@@ -404,6 +407,7 @@ impl App {
             Act::Import => self.browser_request(Request::PickFiles),
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
             Act::Route => self.ask(to(Kind::Pacs, Command::ApplyRule(studies))),
+            Act::ShareWeb => self.ask(to(Kind::Web, Command::ShareStudies(studies))),
             Act::Mail => {
                 let view = front.view.and_then(|id| self.view_mut(id));
                 let shown = view.and_then(|v| v.images(movie::Format::Jpeg));
@@ -583,6 +587,7 @@ impl App {
         ui.set_min_width(240.0);
         self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
         self.entry(ui, "Apply Routing Rule…", Act::Route, front);
+        self.entry(ui, "Share with a Web Account…", Act::ShareWeb, front);
         ui.separator();
         self.entry(ui, "Query / Retrieve Window…", Act::Query, front);
         if ui.button("DICOM Auto Query/Retrieve…").clicked() {

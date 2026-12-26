@@ -22,7 +22,7 @@ use tokio::sync::watch;
 use tokio::time::{Sleep, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use viewer_library::Library;
+use viewer_library::{Library, StudyId, UnixTime};
 use viewer_nearby::Announcer;
 use viewer_net::{ClientAuth, TlsServer};
 
@@ -31,10 +31,10 @@ use crate::certificate::{fingerprint, is_name, own_address};
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::password::{Stored, check};
-use crate::rights;
 use crate::route::{Line, handle};
 use crate::site::Site;
 use crate::store::{FILE_NAME, Store, lock};
+use crate::{rights, upload};
 
 const CONNECTIONS: usize = 128;
 /// A browser opens six.
@@ -79,6 +79,7 @@ impl WebServer {
             .build()
             .map_err(Error::Start)?;
         let site = Arc::new(Site::new(library, store)?);
+        upload::tidy(&site);
         let (wanted, watched) = watch::channel(settings.clone());
         let out = Self {
             site,
@@ -221,6 +222,32 @@ impl WebServer {
         Ok(())
     }
 
+    /// The account may see these studies too, each for itself, with the images that they have
+    /// now, and until this moment. It stays logged in. Sharing one again takes in what has come
+    /// since.
+    pub fn share(&self, id: AccountId, studies: &[StudyId], until: Option<UnixTime>) -> Result<()> {
+        if until.is_some_and(|until| self.site.clock() >= until) {
+            return Err(Error::Invalid("this day is over"));
+        }
+        let mut all = Vec::new();
+        for study in studies {
+            let files = self.site.library.study_files(*study)?.into_iter();
+            // What is merged into it has a number of its own.
+            let images = files.filter(|f| f.study == *study).map(|f| f.image);
+            all.push((*study, images.collect()));
+        }
+        self.site.store.share(id, &all, until)?;
+        self.site.forget_all();
+        Ok(())
+    }
+
+    /// Takes that back. The study stays in the albums that it is in.
+    pub fn unshare(&self, id: AccountId, study: StudyId) -> Result<()> {
+        self.site.store.unshare(id, study)?;
+        self.site.forget_all();
+        Ok(())
+    }
+
     /// The latest first.
     pub fn access(&self, limit: u32) -> Result<Vec<Access>> {
         self.site.store.access(limit)
@@ -234,6 +261,18 @@ impl WebServer {
     pub fn log_all_out(&self) {
         lock(&self.site.sessions).close_all();
         self.site.forget_all();
+    }
+
+    /// Uploads end before less than this is free on the disk.
+    #[cfg(test)]
+    pub(crate) fn set_reserve(&self, bytes: u64) {
+        self.site.reserve.store(bytes, Ordering::SeqCst);
+    }
+
+    /// What the server takes for the time.
+    #[cfg(test)]
+    pub(crate) fn set_clock(&self, now: UnixTime) {
+        self.site.fixed.store(now, Ordering::SeqCst);
     }
 
     /// Closed to other users of the computer. For the key of a certificate.

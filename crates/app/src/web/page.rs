@@ -1,5 +1,6 @@
 //! The tab: the switch, who may log in, and who has looked at what.
 
+use super::share::{self, Share};
 use super::{Answer, Link, News, Purpose};
 use crate::feature::FeatureContext;
 use crate::pacs::widgets::{
@@ -13,7 +14,9 @@ use eframe::egui::{
 use std::cell::Cell;
 use std::path::PathBuf;
 use viewer_library::AlbumId;
-use viewer_web::{AccountConfig, AccountId, Announced, WebSettings, WebState, WebTls, own_address};
+use viewer_web::{
+    Account, AccountConfig, AccountId, Announced, WebSettings, WebState, WebTls, own_address,
+};
 
 /// The settings as typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +87,9 @@ pub struct AccountForm {
     pub some: bool,
     pub albums: Vec<AlbumId>,
     pub files: bool,
+    pub upload: bool,
+    /// The last day on which it can be used, or nothing.
+    pub last_day: String,
 }
 
 impl AccountForm {
@@ -98,13 +104,12 @@ impl AccountForm {
             let checked = viewer_web::check_password(&self.name, &self.password);
             checked.map_err(|e| format!("Not possible: {e}."))?;
         }
-        if self.some && self.albums.is_empty() {
-            return Err("Choose at least one album.".into());
-        }
         Ok(AccountConfig {
             name: self.name.trim().into(),
             albums: self.some.then(|| self.albums.clone()),
             files: self.files,
+            upload: self.upload,
+            until: share::end_of(&self.last_day)?,
         })
     }
 }
@@ -123,12 +128,14 @@ pub struct Page {
     pub form: Option<Form>,
     stored: Option<Form>,
     pub wrong: Option<String>,
-    saving: bool,
+    pub(super) saving: bool,
     /// The user has to say yes to this before others can connect.
     pub asks: bool,
     pub account: Option<AccountForm>,
     pub account_wrong: Option<String>,
     removes: Option<AccountId>,
+    /// Studies that are to be shared.
+    pub share: Option<Share>,
     pub(super) wants: Cell<Option<Purpose>>,
 }
 
@@ -208,6 +215,21 @@ impl Page {
         });
     }
 
+    /// Puts an account into the form.
+    pub fn edit(&mut self, account: &Account) {
+        self.account_wrong = None;
+        self.account = Some(AccountForm {
+            id: Some(account.id),
+            name: account.name.clone(),
+            some: account.albums.is_some(),
+            albums: account.albums.clone().unwrap_or_default(),
+            files: account.files,
+            upload: account.upload,
+            last_day: account.until.map(share::last_day).unwrap_or_default(),
+            ..AccountForm::default()
+        });
+    }
+
     fn remove(&mut self, id: AccountId, link: &Link) {
         (self.removes, self.saving) = (None, true);
         link.ask(move |server, post| {
@@ -243,6 +265,17 @@ impl Page {
                     Err(e) => self.account_wrong = Some(format!("Not possible: {e}.")),
                 }
             }
+            Answer::Shared(shared) => {
+                self.saving = false;
+                match shared {
+                    Ok(()) => self.share = None,
+                    Err(e) => self.account_wrong = Some(format!("Not shared: {e}.")),
+                }
+            }
+            Answer::TakenBack(done) => {
+                self.saving = false;
+                self.account_wrong = done.err().map(|e| format!("Not possible: {e}."));
+            }
             Answer::Certificate(made) => {
                 self.saving = false;
                 match (made, &mut self.form) {
@@ -264,7 +297,7 @@ impl Page {
                     }
                 }
             }
-            Answer::Picked(_, None) | Answer::Failed(_) | Answer::Ended => {}
+            Answer::Picked(_, None) | Answer::Failed(_) | Answer::Ended | Answer::Stored(_) => {}
         }
     }
 
@@ -295,6 +328,9 @@ impl Page {
                                 content(ui);
                             });
                         };
+                        if self.share.is_some() {
+                            group(ui, &mut |ui| self.share(ui, &news, link));
+                        }
                         group(ui, &mut |ui| self.server(ui, &news, link));
                         group(ui, &mut |ui| self.accounts(ui, &news, link));
                         group(ui, &mut |ui| log(ui, &news, link));
@@ -416,7 +452,8 @@ impl Page {
         hint(
             ui,
             "They are only for the web server. An account can be kept to the studies of some \
-             albums.",
+             albums, and to those that you share with it: with \"Share with a Web Account\" in the \
+             menu Network.",
         );
         for account in &news.accounts {
             ui.horizontal_wrapped(|ui| {
@@ -426,27 +463,43 @@ impl Page {
                     .add(entry.min_size(vec2(140.0, theme::CONTROL)))
                     .clicked()
                 {
-                    self.account_wrong = None;
+                    match on {
+                        true => (self.account, self.account_wrong) = (None, None),
+                        false => self.edit(account),
+                    }
                     self.removes = None;
-                    self.account = (!on).then(|| AccountForm {
-                        id: Some(account.id),
-                        name: account.name.clone(),
-                        some: account.albums.is_some(),
-                        albums: account.albums.clone().unwrap_or_default(),
-                        files: account.files,
-                        ..AccountForm::default()
-                    });
                 }
-                let what = match &account.albums {
+                let shared = account.shared.len();
+                let mut what = match &account.albums {
                     None => "all studies".into(),
+                    Some(albums) if albums.is_empty() && shared > 0 => String::new(),
+                    Some(albums) if albums.is_empty() => "no studies yet".into(),
                     Some(albums) => count(albums.len(), "album", "albums"),
                 };
-                let files = if account.files { ", may download" } else { "" };
+                if account.albums.is_some() && shared > 0 {
+                    let and = if what.is_empty() { "" } else { ", " };
+                    let shared = count(shared, "shared study", "shared studies");
+                    what = format!("{what}{and}{shared}");
+                }
+                let mut files = String::new();
+                if account.files {
+                    files += ", may download";
+                }
+                if account.upload {
+                    files += ", may bring files";
+                }
                 let last = match account.last_login {
                     Some(t) => format!(", last here {}", time(t)),
                     None => ", never here".into(),
                 };
                 ui.colored_label(theme::DIM, format!("{what}{files}{last}"));
+                if let Some(until) = account.until {
+                    let day = share::last_day(until);
+                    match account.has_ended(chrono::Utc::now().timestamp()) {
+                        true => warn(ui, &format!("Ended after {day}")),
+                        false => drop(ui.colored_label(theme::DIM, format!("until {day}"))),
+                    }
+                }
             });
         }
         if self.account.is_none() {
@@ -475,30 +528,35 @@ impl Page {
             let example = if new { "" } else { "as it is" };
             secret(ui, name, &mut f.password, example);
             secret(ui, "Password again", &mut f.again, "");
+            field(ui, "Last day", &mut f.last_day, 120.0, "no end");
         });
         hint(
             ui,
-            "At least 12 characters. It is stored so that nobody can read it.",
+            "The password has at least 12 characters, and is stored so that nobody can read it. \
+             After its last day, as 2026-12-31, nobody can log in with the account; it stays in \
+             this list.",
         );
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut f.some, false, "All studies");
             ui.radio_value(&mut f.some, true, "Only studies in these albums");
         });
         if f.some {
-            if news.albums.is_empty() {
-                warn(ui, "There is no album yet.");
+            if f.albums.is_empty() {
+                hint(ui, "Without an album it sees only what you share with it.");
             }
-            ui.horizontal_wrapped(|ui| {
-                for album in &news.albums {
-                    let mut on = f.albums.contains(&album.id);
-                    if ui.checkbox(&mut on, &album.name).changed() {
-                        f.albums.retain(|a| *a != album.id);
-                        if on {
-                            f.albums.push(album.id);
+            if !news.albums.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for album in &news.albums {
+                        let mut on = f.albums.contains(&album.id);
+                        if ui.checkbox(&mut on, &album.name).changed() {
+                            f.albums.retain(|a| *a != album.id);
+                            if on {
+                                f.albums.push(album.id);
+                            }
                         }
                     }
-                }
-            });
+                });
+            }
         }
         let text = "May take the DICOM files, and not only look at pictures";
         ui.checkbox(&mut f.files, text);
@@ -507,6 +565,18 @@ impl Page {
                 ui,
                 "This also lets other programs in with DICOMweb (QIDO-RS, WADO-RS, WADO-URI).",
             );
+        }
+        ui.checkbox(&mut f.upload, "May bring DICOM files into this library");
+        if f.upload {
+            hint(
+                ui,
+                "They are checked as in every import, and never replace a file that is here. A new study is in no album until you put \
+                 it there, also in none with conditions, and nothing is added to studies that \
+                 the account does not see.",
+            );
+        }
+        if let Some(id) = f.id {
+            self.shared(ui, news, id, link);
         }
         let (mut save, mut close) = (false, false);
         ui.horizontal_wrapped(|ui| {

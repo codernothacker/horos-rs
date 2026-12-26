@@ -93,6 +93,8 @@ pub(crate) async fn answer(
         ["session"] => Ok(json(&serde_json::json!({
             "name": account.name,
             "files": account.files,
+            "upload": account.upload,
+            "all": account.albums.is_none(),
             "ends": asked.ends(&asked.cookie().unwrap_or_default()),
         }))),
         ["studies"] => {
@@ -108,8 +110,8 @@ pub(crate) async fn answer(
             let (study, own) = (number::<i64>(study)?, account.clone());
             let found = site.on_thread(move |s| {
                 let row = s.study(&own, study)?;
-                let series = s.series(row.id)?;
-                Ok((row, series))
+                let series = s.series(&row)?;
+                Ok((row.row, series))
             });
             let (row, series) = found.await?;
             asked.log(&account, Action::Open, Some(row.id)).await;
@@ -124,11 +126,9 @@ pub(crate) async fn answer(
             let own = account.clone();
             let png = site.on_thread(move |s| {
                 let row = s.study(&own, study)?;
-                let mut rows = s.series(row.id)?.into_iter();
-                let row = rows.find(|r| r.id.0 == series).ok_or(NOT_THERE)?;
-                let no_films = |_: &_, _: &_, _| Err(viewer_library::NoPicture::Video);
-                let made = s.library.series_thumbnail(row.id, &no_films);
-                let made = made.map_err(|_| NOT_THERE)?.picture;
+                let mut rows = s.series(&row)?.into_iter();
+                let one = rows.find(|r| r.id.0 == series).ok_or(NOT_THERE)?;
+                let made = s.picture(&row, one.id)?;
                 let rgb = Rgb::of_rgba([made.width, made.height], &made.rgba);
                 rgb.png().ok_or(FAILED)
             });
@@ -144,12 +144,12 @@ pub(crate) async fn answer(
             let own = account.clone();
             let bytes = site.on_thread(move |s| {
                 let mut frames = s.frames(&own, study, series)?;
-                if frames.get(frame).is_some_and(|f| !f.path.exists()) {
+                if frames.get(frame).is_some_and(|f| !f.source.path.exists()) {
                     s.forget_frames(series);
                     frames = s.frames(&own, study, series)?;
                 }
                 let frame = frames.get(frame).ok_or(NOT_THERE)?;
-                let loaded = load(&s.source, frame);
+                let loaded = load(&s.source, &frame.source);
                 let loaded =
                     loaded.ok_or(Refusal(422, "this image cannot be shown in a browser"))?;
                 s.keep(own.id, values(&loaded))
@@ -198,14 +198,21 @@ pub(crate) async fn download(
     let own = account.clone();
     let files = asked.site.on_thread(move |s| {
         let study = s.study(&own, study)?;
-        s.files(study.id)
+        s.files(&study)
     });
     let files = files.await?;
     let permit = asked.site.long(account.id).await?;
     asked
         .log(&account, Action::Download, Some(StudyId(study)))
         .await;
-    let body = pieces(move |out| zip(&files, out), permit);
+    let (site, id) = (asked.site.clone(), account.id);
+    let body = pieces(
+        move |out| {
+            let mut out = site.watched(id, StudyId(study), true, out);
+            zip(&files, &mut out)
+        },
+        permit,
+    );
     let mut out = answer_with("application/zip", body);
     // Without the name of the patient.
     let name = HeaderValue::from_static("attachment; filename=\"study.zip\"");
