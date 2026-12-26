@@ -12,7 +12,8 @@ use crate::browser::formats::FormatsDialog;
 use crate::feature::{Command, FeatureTab, Kind, Request};
 
 use eframe::egui;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use viewer_engine::Command as Move;
 use viewer_formats::PlaceFrom;
 use viewer_library::{SeriesRow, StudyRow};
@@ -26,7 +27,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
     let size = |wide| -> Box<dyn Step> { Box::new(Size(wide)) };
     vec![
-        step("table", table, idle),
+        Box::new(Files(None)),
         Box::new(File("files", open_files, is_settled)),
         size(2752.0),
         size(1600.0),
@@ -76,6 +77,34 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         size(1600.0),
         step("form-for-them", say_whose, is_settled),
     ]
+}
+
+/// The table, while the files are made on another thread: on a disk with much work that takes
+/// seconds, and no frame of the program has to wait for it.
+struct Files(Option<JoinHandle<Result<(), String>>>);
+
+impl Step for Files {
+    fn name(&self) -> String {
+        "table".into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let dir = stage.dir.clone();
+        self.0 = Some(std::thread::spawn(move || {
+            make(&dir).map_err(|e| format!("the files: {e}"))
+        }));
+        table(app)
+    }
+
+    fn done(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<bool, String> {
+        if self.0.as_ref().is_some_and(|made| !made.is_finished()) {
+            return Ok(false);
+        }
+        if let Some(made) = self.0.take() {
+            made.join().map_err(|_| "the files were not made")??;
+        }
+        Ok(idle(app)?.is_some())
+    }
 }
 
 /// A series that was made, in the viewer, and one of its images.
@@ -192,24 +221,45 @@ fn typed(app: &mut App) -> Result<(), String> {
     show(app, "photo 2.jpg", 0)
 }
 
+const FILES: [&str; 6] = [
+    "photo 2.jpg",
+    "photo 10.jpg",
+    "pages.tif",
+    "letter.pdf",
+    "broken.png",
+    "head.nii",
+];
+
+/// All files that this part opens.
+fn make(dir: &Path) -> Result<(), String> {
+    let write = |path: PathBuf, bytes: &[u8]| {
+        let folder = path.parent().unwrap_or(dir);
+        let made = std::fs::create_dir_all(folder);
+        made.and_then(|()| std::fs::write(&path, bytes))
+            .map_err(|e| e.to_string())
+    };
+    let bytes = [
+        photo(640, 420)?,
+        photo(300, 500)?,
+        tiff(3),
+        pdf(),
+        b"no picture".into(),
+        nifti([1.0; 3], false),
+    ];
+    for (name, bytes) in FILES.iter().zip(&bytes) {
+        write(dir.join("formats").join(name), bytes)?;
+        if !["pages.tif", "broken.png"].contains(name) {
+            write(dir.join("folder").join(name), bytes)?;
+        }
+    }
+    let second = dir.join("formats/second.nii");
+    write(second, &nifti([0.9, 1.1, 1.0], true))
+}
+
 fn open_files(app: &mut App, dir: &Path) -> Result<(), String> {
     let folder = dir.join("formats");
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let files: [(&str, Vec<u8>); 6] = [
-        ("photo 2.jpg", photo(640, 420)?),
-        ("photo 10.jpg", photo(300, 500)?),
-        ("pages.tif", tiff(3)),
-        ("letter.pdf", pdf()),
-        ("broken.png", b"no picture".into()),
-        ("head.nii", nifti([1.0; 3], false)),
-    ];
-    let mut paths = Vec::new();
-    for (name, bytes) in files {
-        let path = folder.join(name);
-        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-        paths.push(path);
-    }
-    app.browser.open_formats(paths);
+    let paths = FILES.iter().map(|name| folder.join(name));
+    app.browser.open_formats(paths.collect());
     Ok(())
 }
 
@@ -218,19 +268,13 @@ fn open_second(app: &mut App, dir: &Path) -> Result<(), String> {
     let study = made(app, "Visit (from NIfTI)")?.0.id;
     app.browser.select(0, study);
     let path = dir.join("formats/second.nii");
-    std::fs::write(&path, nifti([0.9, 1.1, 1.0], true)).map_err(|e| e.to_string())?;
     app.browser.open_formats(vec![path]);
     Ok(())
 }
 
 /// A folder with one image that is known already, pictures and a document.
 fn open_folder(app: &mut App, dir: &Path) -> Result<(), String> {
-    let from = dir.join("formats");
     let folder = dir.join("folder");
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    for name in ["photo 2.jpg", "photo 10.jpg", "letter.pdf", "head.nii"] {
-        std::fs::copy(from.join(name), folder.join(name)).map_err(|e| e.to_string())?;
-    }
     app.report = None;
     app.import(vec![folder]);
     Ok(())
