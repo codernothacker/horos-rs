@@ -5,11 +5,11 @@
 //! are divided by the library already; those come together here again for as long as they are
 //! shown.
 
+use super::arranged::is_own;
 use super::cine::{MAX_RATE, Player, clock};
 use super::controls::{Panel, word_button};
 use super::key_images::KeyImages;
 use super::link::Changed;
-use super::marked::Marked;
 use super::{Content, StudyView, Tile, ViewContext, ViewRequest};
 use crate::look::Glyph;
 use crate::look::widgets::plain;
@@ -68,6 +68,10 @@ impl InTime {
     /// The library has a series for each phase.
     pub fn joined(&self) -> bool {
         !self.rows.is_empty()
+    }
+
+    pub fn series(&self) -> impl Iterator<Item = SeriesId> {
+        self.rows.iter().map(|r| r.id)
     }
 
     pub fn has_series(&self, id: SeriesId) -> bool {
@@ -480,7 +484,7 @@ impl Content {
 }
 
 /// So many rows and columns that the images get large in a view of this size.
-fn grid_for(count: usize, size: [f32; 2]) -> [u32; 2] {
+pub(super) fn grid_for(count: usize, size: [f32; 2]) -> [u32; 2] {
     let count = count.clamp(1, MOST_TILES) as u32;
     let side = |[rows, columns]: [u32; 2]| (size[0] / columns as f32).min(size[1] / rows as f32);
     let grids = (1..=8).map(|columns| [count.div_ceil(columns), columns]);
@@ -507,7 +511,7 @@ impl StudyView {
             let look = std::mem::take(&mut content.phases.look);
             content.phases.look = match look {
                 Look::Not if content.one_row || content.key_images.only() => Look::Not,
-                Look::Not if Marked::of(content.row.id).is_some() => Look::Done,
+                Look::Not if is_own(content.row.id) => Look::Done,
                 Look::Not => {
                     let parts = phases_with(&self.series, content.row.id);
                     if parts.len() > 1 {

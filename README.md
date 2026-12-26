@@ -23,6 +23,9 @@ Arm64 are attached to the runs of `installer.yml`.
   the next one; all tiles go to the next series at once
 - All, no or all images with ROIs as key images at once; status and comments of a study without going
   back to the list
+- Several series opened as one, a part of a series, or a series split by time, place or stack, for
+  looking only: files and library stay as they are, images of two patients never come together, and
+  images of different frames of reference say so. A matrix of all images of a series
 - True size in mm on the monitor, from what Windows knows about it or after you have measured it
   with a ruler. Projections and images without a pixel size say that they have none.
   "100 % (pixel by pixel)" is another size: one pixel of the monitor for each of the image

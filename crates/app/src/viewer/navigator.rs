@@ -138,52 +138,123 @@ impl Navigator {
                 });
                 for i in first..last {
                     let at = origin + vec2(i as f32 * step, 0.0);
-                    let place = Rect::from_min_size(at, vec2(SIDE, SIDE));
-                    let response = ui.interact(
-                        place.with_max_y(place.bottom() + WORDS),
-                        ui.scope_id().with(("small", i)),
-                        Sense::click(),
-                    );
-                    let name = format!("Go to image {}", i + 1);
-                    response.widget_info(|| {
-                        WidgetInfo::selected(Role::Button, true, i == current, &name)
-                    });
-                    self.picture(ui, place, i, &shades);
-                    let line = match () {
-                        _ if i == current => Some((2.5, color)),
-                        _ if on.contains(&i) => Some((1.5, color)),
-                        _ if response.hovered() => Some((1.5, DIM)),
-                        _ => None,
-                    };
-                    if let Some((width, color)) = line {
-                        ui.painter().rect_stroke(
-                            place,
-                            look::radius(8.0),
-                            Stroke::new(width, color),
-                            StrokeKind::Inside,
-                        );
-                    }
-                    let key = content.key_images.is_key(i);
-                    let ink = match () {
-                        _ if key => theme::KEY,
-                        _ if i == current => INK,
-                        _ => DIM,
-                    };
-                    let below = place.center_bottom() + vec2(0.0, WORDS / 2.0 + 1.0);
-                    let font = text(SMALL, Weight::Medium);
-                    let words = (i + 1).to_string();
-                    ui.painter()
-                        .text(below, Align2::CENTER_CENTER, words, font, ink);
-                    if response.clicked() {
+                    if self.image(ui, content, at, i, on.contains(&i), &shades, color) {
                         clicked = Some(i);
-                    }
-                    if key {
-                        response.on_hover_text("Key image");
                     }
                 }
             });
         });
         self.forget();
+        clicked
+    }
+
+    /// All images of the series in rows, as many as there is room for. Returns the one that was
+    /// clicked.
+    pub fn matrix(
+        &mut self,
+        ui: &mut Ui,
+        content: &Content,
+        room: egui::Vec2,
+        color: Color32,
+    ) -> Option<usize> {
+        self.pass += 1;
+        let (step, height) = (SIDE + SPACE, SIDE + WORDS + SPACE);
+        let columns = (room.x / step).floor().max(1.0) as usize;
+        let columns = columns.min(self.frames.max(1));
+        let current = content.viewport.state().frame;
+        let on: Vec<usize> = content.frames_on_screen().map(|f| f.1).collect();
+        let shades = Shades::of(&content.viewport);
+        let mut clicked = None;
+        let rows = self.frames.div_ceil(columns);
+        let width = columns as f32 * step + 12.0;
+        let mut area = ScrollArea::vertical()
+            .max_height(room.y.max(height))
+            .max_width(width)
+            .auto_shrink([false, true]);
+        if self.in_sight.is_none() {
+            // It opens with the image that is shown.
+            let row = (current / columns) as f32;
+            area = area.vertical_scroll_offset((row * height - room.y / 2.0).max(0.0));
+        }
+        self.in_sight = Some(current);
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        area.show_viewport(ui, |ui, seen| {
+            ui.set_width(width);
+            ui.set_height(rows as f32 * height);
+            let origin = ui.max_rect().min;
+            let first = (seen.top() / height).floor().max(0.0) as usize * columns;
+            let last = (seen.bottom() / height).ceil() as usize * columns;
+            let last = last.min(self.frames);
+            self.series.set_focus(Focus {
+                first,
+                count: last.saturating_sub(first).max(1),
+                direction: 0,
+                wrap: false,
+            });
+            for i in first..last {
+                let (row, column) = (i / columns, i % columns);
+                let at = origin + vec2(column as f32 * step, row as f32 * height);
+                if self.image(ui, content, at, i, on.contains(&i), &shades, color) {
+                    clicked = Some(i);
+                }
+            }
+        });
+        self.forget();
+        clicked
+    }
+
+    /// One image with its number. `on` when it is on the screen. Returns whether it was
+    /// clicked.
+    #[allow(clippy::too_many_arguments)]
+    fn image(
+        &mut self,
+        ui: &Ui,
+        content: &Content,
+        at: egui::Pos2,
+        i: usize,
+        on: bool,
+        shades: &Shades,
+        color: Color32,
+    ) -> bool {
+        let current = content.viewport.state().frame;
+        let place = Rect::from_min_size(at, vec2(SIDE, SIDE));
+        let response = ui.interact(
+            place.with_max_y(place.bottom() + WORDS),
+            ui.scope_id().with(("small", i)),
+            Sense::click(),
+        );
+        let name = format!("Go to image {}", i + 1);
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, i == current, &name));
+        self.picture(ui, place, i, shades);
+        let line = match () {
+            _ if i == current => Some((2.5, color)),
+            _ if on => Some((1.5, color)),
+            _ if response.hovered() => Some((1.5, DIM)),
+            _ => None,
+        };
+        if let Some((width, color)) = line {
+            ui.painter().rect_stroke(
+                place,
+                look::radius(8.0),
+                Stroke::new(width, color),
+                StrokeKind::Inside,
+            );
+        }
+        let key = content.key_images.is_key(i);
+        let ink = match () {
+            _ if key => theme::KEY,
+            _ if i == current => INK,
+            _ => DIM,
+        };
+        let below = place.center_bottom() + vec2(0.0, WORDS / 2.0 + 1.0);
+        let font = text(SMALL, Weight::Medium);
+        let words = (i + 1).to_string();
+        ui.painter()
+            .text(below, Align2::CENTER_CENTER, words, font, ink);
+        let clicked = response.clicked();
+        if key {
+            response.on_hover_text("Key image");
+        }
         clicked
     }
 

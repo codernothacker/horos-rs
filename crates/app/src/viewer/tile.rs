@@ -1,6 +1,7 @@
 //! One tile: a series, how it is shown, and what the mouse does to it.
 
 use super::Settings;
+use super::arranged::Arranged;
 use super::cell::{Cell, Images};
 use super::changes::{Changes, KeptWindow, Meaning, SavedChanges};
 use super::cine::Player;
@@ -139,6 +140,10 @@ pub struct Content {
     pub held: bool,
     /// See `true_size.rs`.
     pub(super) true_size: Option<super::true_size::Shown>,
+    /// What the series is made of, when it is none of the library, and whether its images have
+    /// different frames of reference, as soon as that is known.
+    pub(super) arranged: Option<Arranged>,
+    pub(super) spaces: Option<bool>,
 }
 
 /// What the image asked for is doing.
@@ -265,6 +270,7 @@ impl Tile {
 impl Content {
     pub fn with(row: SeriesRow, key_images: KeyImages, loader: &FrameLoader) -> Self {
         let frames = key_images.frames();
+        let arranged = Arranged::of(row.id);
         Self {
             viewport: Viewport::new(frames.len(), [1.0; 2]),
             series: loader.open(frames),
@@ -304,6 +310,8 @@ impl Content {
             one_row: false,
             held: false,
             true_size: None,
+            arranged,
+            spaces: None,
         }
     }
 
@@ -947,6 +955,7 @@ impl Content {
         }
         let faults = self.faults(ui, &spots, chip.as_ref().map(|c| c.1.0.height()));
         faults.iter().for_each(|f| placed(f.0, &f.2));
+        self.compare_spaces();
         let more = self.kinds(ui, &spots, &down);
         // Once it is in the pixels, it is not drawn again.
         let is_flat = self.changes.flat.is_some() || self.changes.less.is_some();
@@ -1112,6 +1121,16 @@ impl Content {
                     color: if less { theme::WARN } else { theme::ANNOTATION },
                 }
             });
+            let arranged = shown.and_then(|o| self.arranged_text(&o.frame.header));
+            let arranged = arranged.map(|(text, warns)| Mark {
+                hint: format!("{text}\nOnly the view is like this. The files are not changed."),
+                text,
+                color: if warns {
+                    theme::WARN
+                } else {
+                    theme::ANNOTATION
+                },
+            });
             let changed = shown.is_some_and(|o| o.frame.header.changed).then(|| Mark {
                 text: viewer_engine::CHANGED.into(),
                 hint: "The file is not changed. \u{201c}Set Pixel Values to\u{201d} in the menu \
@@ -1144,7 +1163,11 @@ impl Content {
                     color: theme::ANNOTATION,
                 });
             let preview = cell_shown.preview_mark();
-            let marks = changed.into_iter().chain(preview).chain(slab);
+            let marks = arranged
+                .into_iter()
+                .chain(changed)
+                .chain(preview)
+                .chain(slab);
             let marks = marks.chain(less).chain(edits).chain(crowded);
             for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);

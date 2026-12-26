@@ -140,6 +140,7 @@ impl StudyView {
         ui.separator();
         self.key_entries(ui, active, cx);
         self.note_entries(ui, cx);
+        self.arrange_entries(ui, cx);
         ui.separator();
         self.annotation_menu(ui, cx);
         ui.add_enabled_ui(active, |ui| {

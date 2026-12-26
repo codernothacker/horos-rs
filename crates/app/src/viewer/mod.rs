@@ -1,5 +1,8 @@
 //! An open study: tools, series and image tiles. Lives in a tab or in its own window.
 
+pub mod arranged;
+#[cfg(test)]
+mod arranged_tests;
 mod arrivals;
 mod cell;
 mod changes;
@@ -148,6 +151,7 @@ pub enum Answer {
     Previous(u64, Option<StudyId>),
     Rois(roi::Answer),
     Phases(u64, phases::Answer),
+    Parts(u64, Box<arranged::Parts>),
     /// What a monitor reports about itself.
     Monitor(u64, Option<viewer_engine::Reported>),
 }
@@ -207,6 +211,9 @@ pub struct StudyView {
     comments: Option<notes::Sheet>,
     /// Many key images are to be marked or not.
     marking: Option<key_images::Question>,
+    /// Series are to be put together or divided, see `arranged.rs`.
+    arranging: Option<arranged::Sheet>,
+    parts_asked: Option<u64>,
     /// The series that this request is for begins with its last image.
     from_the_end: Option<u64>,
     /// The small picture of the body.
@@ -334,6 +341,8 @@ impl StudyView {
             true_size: Default::default(),
             comments: None,
             marking: None,
+            arranging: None,
+            parts_asked: None,
             from_the_end: None,
             scout: None,
             last_panel: None,
@@ -432,6 +441,7 @@ impl StudyView {
             Answer::Rois(answer) => self.rois.receive(answer),
             Answer::Monitor(request, report) => self.monitor_reported(request, report),
             Answer::Phases(request, answer) => self.phases_arrived(request, answer, services),
+            Answer::Parts(request, parts) => self.parts_arrived(request, *parts, services),
         }
     }
 
@@ -455,7 +465,7 @@ impl StudyView {
                     return;
                 }
                 let known = |id: &SeriesId| {
-                    marked::Marked::of(*id).is_some() || self.series.iter().any(|s| s.id == *id)
+                    arranged::is_own(*id) || self.series.iter().any(|s| s.id == *id)
                 };
                 if let Some(first) = self.start.take().filter(known) {
                     self.show_series(0, first, services);
@@ -542,7 +552,7 @@ impl StudyView {
                             (content.one_row, content.held) = (kept.one_row, kept.held);
                         }
                         content.set_smooth(self.smooth);
-                        if marked::Marked::of(content.row.id).is_some() {
+                        if arranged::is_mixed(content.row.id) {
                             // They are of many kinds.
                             content.viewport.apply_unrecorded(Command::SetWindow(
                                 viewer_engine::WindowChoice::PerFrame,
@@ -852,6 +862,7 @@ impl StudyView {
     /// Everything that can be shown is on screen.
     pub fn settled(&self) -> bool {
         let read = self.row.is_some() && self.reading.or(self.following).is_none();
+        let read = read && self.parts_asked.is_none();
         let mut visible = self.tiles.iter().enumerate();
         let done =
             visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
@@ -942,6 +953,8 @@ impl StudyView {
         self.measuring(ui, cx);
         self.comment_sheet(ui, cx);
         self.marking_question(ui, cx.services);
+        self.arrange_sheet(ui, cx.services);
+        self.matrix(ui, cx);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
         }

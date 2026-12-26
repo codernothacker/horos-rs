@@ -7,6 +7,7 @@
 //! it is understood: unknown fields are ignored, and missing or damaged ones are the default.
 //! Raise [`VERSION`] only when an old field gets another meaning.
 
+use super::arranged::Arranged;
 use super::changes::SavedChanges;
 use super::fusion::SavedOver;
 use super::order::SavedOrder;
@@ -121,6 +122,10 @@ struct SavedTile {
     /// Another order than that of the library. The places of images count by it.
     #[serde(deserialize_with = "lenient")]
     sorted: Option<SavedOrder>,
+    /// What it is made of, when it is no series of the library. Then `series` is the first of
+    /// those that it is made of.
+    #[serde(deserialize_with = "lenient")]
+    arranged: Option<Arranged>,
     /// Name of the colour table.
     #[serde(deserialize_with = "lenient")]
     colors: Option<String>,
@@ -230,7 +235,7 @@ impl SavedView {
         let all = self.tiles.iter().enumerate();
         let shown = all.filter(|(i, _)| !self.enlarged || *i == self.active);
         let picture = |tile: &SavedTile| SavedPicture {
-            series: SeriesId(tile.series),
+            series: tile.shown_series(),
             viewport: tile.on_screen(),
             points: tile.points(),
             seen: tile.seen.fixed(),
@@ -281,8 +286,11 @@ pub struct SavedPicture {
 impl SavedTile {
     fn new(series: SeriesId, kept: &Kept) -> Self {
         let state = kept.viewport.state();
+        let arranged = Arranged::of(series);
+        let base = arranged.as_ref().and_then(Arranged::base);
         Self {
-            series: series.0,
+            series: base.unwrap_or(series).0,
+            arranged,
             image: kept.phase.as_ref().map_or(state.frame, |p| p.image),
             window: SavedWindow::new(state.window),
             seen: kept.viewport.windowing().map_or(SavedWindow::Default, |w| {
@@ -344,6 +352,11 @@ impl SavedTile {
 }
 
 impl SavedTile {
+    fn shown_series(&self) -> SeriesId {
+        let own = self.arranged.as_ref().and_then(Arranged::id);
+        own.unwrap_or(SeriesId(self.series))
+    }
+
     /// The image, and the first one of those side by side, among the images that are shown.
     fn place(&self) -> [usize; 2] {
         match &self.phase {
@@ -473,7 +486,10 @@ impl StudyView {
             let Some(tile) = tile else {
                 continue;
             };
-            self.show_series(i, SeriesId(tile.series), services);
+            match &tile.arranged {
+                Some(arranged) => self.arrange(i, arranged, services),
+                None => self.show_series(i, SeriesId(tile.series), services),
+            }
             if let Tile::Waiting(request, _) = self.tiles[i] {
                 let [rows, columns] = tile.images.map(|n| n.clamp(1, MOST));
                 let kept = Kept {

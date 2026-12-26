@@ -182,6 +182,36 @@ fn the_wheel_does_not_go_on_to_another_patient() {
     assert_eq!(v.series_after(0, true, true), None);
 }
 
+#[test]
+fn series_of_two_patients_are_never_shown_as_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = merged(folder.path());
+    open(&mut p, "EX-4002");
+    let [own, later] = ["With contrast", "Later"].map(|n| named(&mut p, n));
+    let [theirs, too] = ["Of another", "Of another too"].map(|n| named(&mut p, n));
+    show(&mut p, own);
+    let id = study(&mut p).id;
+    app(&mut p).with_view(id, |v, s| v.show_as_one(&[own, theirs], s));
+    p.run_steps(3);
+    let said = "Images of two patients are never shown as one series";
+    let written = texts(&p, p.ctx.content_rect()).join("\n");
+    assert!(written.contains(said), "{written}");
+    assert_eq!(study(&mut p).front().unwrap().0, own);
+    for one in [[own, later], [theirs, too]] {
+        app(&mut p).with_view(id, |v, s| v.show_as_one(&one, s));
+        settle(&mut p);
+        assert!(super::arranged::is_mixed(study(&mut p).front().unwrap().0));
+    }
+    // Also when the view does not know better, the library is asked.
+    for row in &mut study(&mut p).series {
+        row.merged_from = None;
+    }
+    app(&mut p).with_view(id, |v, s| v.show_as_one(&[own, theirs], s));
+    until(&mut p, "an answer", |a| {
+        matches!(view(a).unwrap().tiles()[0], super::Tile::Failed(..))
+    });
+}
+
 /// Whatever the view has let through.
 #[test]
 fn a_new_file_is_never_made_of_two_patients() {

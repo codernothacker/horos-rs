@@ -309,9 +309,9 @@ impl Content {
         self.viewport.frame_count() > 1 && !color && !self.is_collected()
     }
 
-    /// From several series, which can be of several patients. None of them is taken off another.
+    /// From several series. None of them is taken off another.
     fn is_collected(&self) -> bool {
-        super::marked::Marked::of(self.row.id).is_some()
+        super::arranged::is_mixed(self.row.id)
     }
 
     /// The current image, or the second one of the series at first, as in Horos.

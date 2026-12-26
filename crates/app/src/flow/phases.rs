@@ -10,7 +10,7 @@ use crate::app::App;
 use crate::viewer::{Content, Many, StudyView, SyncBy, ViewId};
 use eframe::egui;
 use std::collections::BTreeSet;
-use viewer_engine::{Command, Zoom};
+use viewer_engine::{Command, PartsBy, Zoom};
 use viewer_library::StudyStatus;
 
 /// As in `make_test_data`.
@@ -258,7 +258,78 @@ fn side_by_side() -> Vec<Box<dyn Step>> {
             },
             |v| !v.edits_comments(),
         )),
-        Box::new(CloseStudy { then_all: false }),
+    ]);
+    steps.extend(arranged());
+    steps.push(Box::new(CloseStudy { then_all: false }));
+    steps
+}
+
+/// Series as one, a part of one, one that is divided, and all images in small.
+fn arranged() -> Vec<Box<dyn Step>> {
+    let mut steps: Vec<Box<dyn Step>> = vec![
+        Box::new(Until(
+            "choose-series",
+            |v, app, _| app.with_view(v, |v, _| v.ask_to_join()),
+            StudyView::asks_to_arrange,
+        )),
+        Box::new(Until(
+            "several-series-as-one",
+            |v, app, ctx| {
+                super::send_events(ctx, vec![press(egui::Key::Escape)]);
+                app.with_view(v, |v, s| {
+                    let all: Vec<_> = v.series_rows().iter().map(|r| r.id).collect();
+                    v.show_as_one(&all[..2], s);
+                });
+            },
+            |v| counts(v) == [18] && !v.asks_to_arrange(),
+        )),
+        Box::new(Until(
+            "from-the-other-series",
+            |v, app, _| app.with_view(v, |v, _| v.apply(Command::GoTo(14))),
+            |v| images(v) == [14],
+        )),
+    ];
+    steps.extend(widths(false));
+    steps.extend([Box::new(Until(
+        "matrix",
+        |v, app, _| app.with_view(v, |v, _| v.toggle_matrix()),
+        StudyView::shows_matrix,
+    )) as Box<dyn Step>]);
+    steps.extend(widths(false));
+    steps.extend([
+        Box::new(Until(
+            "parts-by-stack",
+            |v, app, _| {
+                app.with_view(v, |v, s| {
+                    v.toggle_matrix();
+                    v.split(PartsBy::Stack, s);
+                });
+            },
+            |v| v.parts_found() == Some(Ok(2)) && !v.shows_matrix(),
+        )) as Box<dyn Step>,
+        Box::new(Until(
+            "parts-side-by-side",
+            |v, app, _| app.with_view(v, |v, s| v.open_all_parts(s)),
+            |v| counts(v) == [12, 6],
+        )),
+        Box::new(Until(
+            "whole-series-again",
+            |v, app, _| app.with_view(v, |v, s| v.show_whole_series(s)),
+            |v| counts(v) == [12, 6],
+        )),
+        Box::new(Until(
+            "choose-images",
+            |v, app, _| app.with_view(v, |v, _| v.ask_for_part()),
+            StudyView::asks_to_arrange,
+        )),
+        Box::new(Until(
+            "part-of-a-series",
+            |v, app, ctx| {
+                super::send_events(ctx, vec![press(egui::Key::Escape)]);
+                app.with_view(v, |v, s| v.show_part([2, 11, 3], s));
+            },
+            |v| counts(v) == [4, 6] && !v.asks_to_arrange(),
+        )),
     ]);
     steps
 }

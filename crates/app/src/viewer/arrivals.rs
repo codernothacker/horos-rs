@@ -1,6 +1,6 @@
 //! Images that arrive while their study is open.
 
-use super::marked::Marked;
+use super::arranged::is_own;
 use super::{Answer, StudyView, Tile};
 use crate::tasks::{Bus, Message, Services};
 use std::collections::HashSet;
@@ -24,8 +24,9 @@ impl StudyView {
         self.requests += 1;
         self.following = Some(self.requests);
         let open = self.tiles.iter().filter_map(Tile::content);
-        // Marked images stay as they are: none is to vanish because its mark was removed.
-        let open = open.filter(|c| Marked::of(c.row.id).is_none());
+        // Marked images and parts of series stay as they are: none is to vanish because its
+        // mark was removed.
+        let open = open.filter(|c| !is_own(c.row.id));
         let open = open.map(|c| (c.row.id, c.key_images.images().collect()));
         let open: Vec<(SeriesId, HashSet<ImageId>)> = open.collect();
         let library = services.library.clone();
@@ -61,7 +62,7 @@ impl StudyView {
         self.series = arrived.series;
         for i in 0..self.tiles.len() {
             match &mut self.tiles[i] {
-                Tile::Open(content) if Marked::of(content.row.id).is_some() => {}
+                Tile::Open(content) if is_own(content.row.id) => {}
                 Tile::Open(content) => {
                     let id = content.row.id;
                     let shown = content.key_images.entry(content.viewport.state().frame);

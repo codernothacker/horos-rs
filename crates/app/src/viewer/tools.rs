@@ -36,6 +36,8 @@ pub struct Tools {
     pub(super) magnifier: bool,
     pub(super) navigator_on: bool,
     navigator: Option<Navigator>,
+    matrix_on: bool,
+    matrix: Option<Navigator>,
     pub(super) position_on: bool,
     /// The room that they had last at the right edge.
     aside: f32,
@@ -93,7 +95,9 @@ impl Tools {
 
     pub fn settled(&self) -> bool {
         let navigator = self.navigator.as_ref().filter(|_| self.navigator_on);
-        self.finding.is_none() && navigator.is_none_or(Navigator::settled)
+        let matrix = self.matrix.as_ref().filter(|_| self.matrix_on);
+        let mut small = navigator.into_iter().chain(matrix);
+        self.finding.is_none() && small.all(Navigator::settled)
     }
 }
 
@@ -162,7 +166,7 @@ impl StudyView {
         let content = self.active()?;
         let ready = content.is_changed() || content.slab().is_some();
         // Images of several series have no frame of reference together.
-        let one = super::marked::Marked::of(content.row.id).is_none();
+        let one = !super::arranged::is_mixed(content.row.id);
         (ready && content.shown().is_some()).then_some(one)
     }
 
@@ -962,6 +966,51 @@ impl StudyView {
         let float = self.float("navigator", at, Align2::CENTER_BOTTOM);
         let clicked = float.show(ui, |ui| shown.ui(ui, content, width, color));
         self.tools.navigator = Some(shown);
+        if let Some(image) = clicked {
+            self.apply(Command::GoTo(image));
+        }
+    }
+
+    pub fn toggle_matrix(&mut self) {
+        let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+        self.tools.matrix_on = several && !self.tools.matrix_on;
+    }
+
+    pub fn shows_matrix(&self) -> bool {
+        self.tools.matrix_on
+    }
+
+    /// All images of the series in small, over everything. A click goes to one of them.
+    pub(super) fn matrix(&mut self, ui: &Ui, cx: &ViewContext) {
+        if !self.tools.matrix_on {
+            self.tools.matrix = None;
+            return;
+        }
+        let mut matrix = self.tools.matrix.take();
+        let Some(content) = self.active() else {
+            self.tools.matrix_on = false;
+            return;
+        };
+        Navigator::follow(&mut matrix, content, cx.services.loader);
+        let Some(mut shown) = matrix else {
+            return;
+        };
+        let room = ui.ctx().content_rect().size() - vec2(80.0, 140.0);
+        let color = look::of_study(cx.place);
+        let id = ui.scope_id().with("matrix");
+        let modal = egui::Modal::new(id).show(ui.ctx(), |ui| {
+            let images = content.viewport.frame_count();
+            ui.heading(format!("{images} images"));
+            ui.colored_label(theme::DIM, content.row.description.as_str());
+            ui.add_space(6.0);
+            let clicked = shown.matrix(ui, content, room, color);
+            ui.add_space(8.0);
+            (clicked, ui.button("Close").clicked())
+        });
+        let (clicked, close) = modal.inner;
+        let done = close || clicked.is_some() || modal.should_close();
+        self.tools.matrix_on = !done;
+        self.tools.matrix = Some(shown);
         if let Some(image) = clicked {
             self.apply(Command::GoTo(image));
         }

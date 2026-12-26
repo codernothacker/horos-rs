@@ -307,6 +307,17 @@ const IMAGES: &[Line] = &[
     ("status.dictated", "Study: dictated", &[]),
     ("status.validated", "Study: validated", &[]),
     ("comments", "Comments\u{2026}", &[(SHIFT, Key::C)]),
+    ("series.join", "Open several series as one\u{2026}", &[]),
+    ("series.part", "Open a part of the series\u{2026}", &[]),
+    ("series.whole", "Back to the whole series", &[]),
+    (
+        "split.time",
+        "Split series by time, echo or b-value\u{2026}",
+        &[],
+    ),
+    ("split.place", "Split series by place\u{2026}", &[]),
+    ("split.stack", "Split series by stack\u{2026}", &[]),
+    ("matrix", "Matrix of all images of the series\u{2026}", &[]),
 ];
 
 const VIEW: &[Line] = &[

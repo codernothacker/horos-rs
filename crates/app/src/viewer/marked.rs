@@ -4,7 +4,7 @@
 //! To a tile they are a series like any other. It has a number that no series of the library
 //! can have, so it also comes back with a view that was saved.
 
-use super::{Answer, StudyView, ViewId};
+use super::{Answer, StudyView, ViewId, arranged};
 use crate::roi;
 use crate::tasks::{Bus, Message, Services};
 use std::collections::HashSet;
@@ -112,13 +112,16 @@ pub fn frame_entries(
 ) -> Result<Vec<FrameEntry>, String> {
     match Marked::of(id) {
         Some((marked, within)) => marked.find(library, study, within, None),
+        None if arranged::is_own(id) => arranged::frame_entries(library, study, id),
         None => library.frame_entries(id).map_err(|e| e.to_string()),
     }
 }
 
-/// What a tile with marked images calls its series. `None` for a series of the library.
+/// What a tile with marked images, or with an arrangement, calls its series. `None` for a series of the library.
 pub fn row_of(study: StudyId, id: SeriesId) -> Option<SeriesRow> {
-    let (marked, _) = Marked::of(id)?;
+    let Some((marked, _)) = Marked::of(id) else {
+        return arranged::row(id).filter(|r| r.study == study);
+    };
     Some(SeriesRow {
         id,
         study,
@@ -142,10 +145,17 @@ pub fn row_of(study: StudyId, id: SeriesId) -> Option<SeriesRow> {
 
 impl StudyView {
     pub(super) fn read_marked(&self, id: SeriesId, request: u64, services: Services) -> bool {
-        let Some((marked, within)) = Marked::of(id) else {
-            return false;
-        };
         let (view, study): (ViewId, _) = (self.id, self.study);
+        let Some((marked, within)) = Marked::of(id) else {
+            if arranged::is_own(id) {
+                let library = services.library.clone();
+                services.tasks.query(move |bus: &Bus| {
+                    let found = arranged::frame_entries(&library, study, id);
+                    bus.send(Message::View(view, Answer::Frames(request, found)));
+                });
+            }
+            return arranged::is_own(id);
+        };
         let (library, drawn) = (services.library.clone(), self.rois.drawn_on());
         services.tasks.query(move |bus: &Bus| {
             let found = marked.find(&library, study, within, drawn);

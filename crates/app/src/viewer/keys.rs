@@ -9,7 +9,7 @@ use crate::theme;
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 use std::f64::consts::FRAC_PI_2;
 use viewer_engine::{
-    Command, DisplayUnit, WindowChoice, WindowPreset, Zoom, own_windows, usual_presets,
+    Command, DisplayUnit, PartsBy, WindowChoice, WindowPreset, Zoom, own_windows, usual_presets,
 };
 use viewer_library::StudyStatus;
 use viewer_roi_tools::Tool;
@@ -59,6 +59,12 @@ enum Act {
     AllSeries(bool),
     SyncBy(SyncBy),
     MarkMany(Many),
+    /// Several series as one.
+    Join,
+    Part,
+    Split(PartsBy),
+    WholeSeries,
+    Matrix,
     Status(StudyStatus),
     Comments,
     Switch(Switch),
@@ -104,6 +110,13 @@ fn act_of(id: &str) -> Option<Act> {
         "status.dictated" => Act::Status(StudyStatus::Dictated),
         "status.validated" => Act::Status(StudyStatus::Validated),
         "comments" => Act::Comments,
+        "series.join" => Act::Join,
+        "series.part" => Act::Part,
+        "series.whole" => Act::WholeSeries,
+        "split.time" => Act::Split(PartsBy::Time),
+        "split.place" => Act::Split(PartsBy::Place),
+        "split.stack" => Act::Split(PartsBy::Stack),
+        "matrix" => Act::Matrix,
         "key_image.before" => Act::NextKey(false),
         "key_image.next" => Act::NextKey(true),
         "fit" => Act::Image(Command::SetZoom(Zoom::Fit)),
@@ -265,6 +278,11 @@ impl StudyView {
                 self.sync_by(*by, cx.settings);
                 cx.requests.push(ViewRequest::SaveSettings);
             }
+            Act::Join => self.ask_to_join(),
+            Act::Part => self.ask_for_part(),
+            Act::Split(by) => self.split(*by, cx.services),
+            Act::WholeSeries => self.show_whole_series(cx.services),
+            Act::Matrix => self.toggle_matrix(),
             Act::MarkMany(which) => self.mark_many(*which, cx.services),
             Act::Status(status) => self.set_status(*status, cx.services),
             Act::Comments => self.edit_comments(cx.services),

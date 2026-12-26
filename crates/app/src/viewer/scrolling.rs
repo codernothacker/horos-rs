@@ -1,5 +1,6 @@
 //! Beyond the ends of a series, and to other series.
 
+use super::arranged::Arranged;
 use super::mouse::Scrolling;
 use super::{Content, StudyView, Tile, is_shown};
 use crate::tasks::Services;
@@ -78,6 +79,9 @@ impl StudyView {
     ) -> Option<SeriesId> {
         let shown: Vec<&SeriesRow> = self.series.iter().filter(|s| is_shown(s)).collect();
         let now = self.tile_series(tile)?;
+        // A part of a series, or several as one, stand where their series are.
+        let own = Arranged::of(now).and_then(|a| a.end(forward));
+        let now = own.unwrap_or(now);
         let at = shown.iter().position(|s| s.id == now)?;
         let time = self.tiles[tile].content().and_then(|c| c.key_images.time());
         let phase = |s: &&&SeriesRow| time.is_some_and(|t| t.has_series(s.id));

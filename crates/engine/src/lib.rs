@@ -29,6 +29,7 @@ mod loader;
 mod order;
 mod own;
 mod pair;
+mod parts;
 mod phases;
 mod protocol;
 mod reference;
@@ -71,6 +72,7 @@ pub use own::{
     own_windows,
 };
 pub use pair::{HandMatch, PairSettings, Place, Relation, check_size, follow_pair, pair_lines};
+pub use parts::{Part, PartsBy, PartsError, parts};
 pub use phases::{PhaseError, Phases, split_repeated};
 pub use protocol::{
     Hanging, HangingProtocol, LayoutRule, MOST_ROWS, MOST_SERIES, OpeningWindow, Placement,
