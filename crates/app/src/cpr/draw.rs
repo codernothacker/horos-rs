@@ -2,6 +2,7 @@
 
 use super::curve::{Curve, FIELD_MM, Grab, Length, Measure, NAMES, Tool, ZOOM, words};
 use super::work::{Kind, Made, Part, Sheet};
+use crate::length::{self, Unit, short};
 use crate::mpr::draw::{self as planes, Drag, Input, Place, image_text};
 use crate::mpr::gpu::{Gfx, Paint, Placed};
 use crate::mpr::look::reading;
@@ -748,7 +749,7 @@ pub fn curved(
         Kind::Stretched => "Stretched",
     };
     let made = curve.curved.made.as_ref();
-    let at = format!("At {:.1} of {:.1} mm", curve.arc, curve.length_mm());
+    let at = format!("At {} of {}", short(curve.arc), short(curve.length_mm()));
     let at = if rect.width() < 500.0 {
         at
     } else {
@@ -917,6 +918,12 @@ fn along(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
     let step = steps.into_iter().find(|s| s * points_per_mm >= 7.0);
     let step = step.unwrap_or(1000.0);
     let count = (length / step).floor() as u32;
+    // Fives have a number at each ten of them, so that it is a round one in cm, too.
+    let numbered = if [5.0, 50.0, 500.0].contains(&step) {
+        10
+    } else {
+        5
+    };
     for i in 0..=count.min(2000) {
         let arc = f64::from(i) * step;
         let p = at(arc);
@@ -929,8 +936,13 @@ fn along(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
         let half = if large { 5.0 } else { 2.5 };
         let ends = [p - side * half, p + side * half];
         painter.line_segment(ends, Stroke::new(1.0, planes::SCALE.gamma_multiply(0.8)));
-        if large && step * points_per_mm >= 7.0 {
-            let text = format!("{arc:.0}");
+        if i % numbered == 0 && step * points_per_mm >= 7.0 {
+            // With the unit, as the lengths beside it can have another one than before.
+            let text = match length::unit() {
+                _ if i == 0 => "0".into(),
+                Unit::Cm => format!("{} cm", arc / 10.0),
+                Unit::Mm => format!("{arc:.0} mm"),
+            };
             let beside = p - side * 8.0;
             let align = match side {
                 s if s.y.abs() > s.x.abs() && s.y > 0.0 => Align2::CENTER_BOTTOM,
@@ -1006,7 +1018,7 @@ fn crosshair(painter: &Painter, scene: &Scene, made: &Made, map: &Map) {
         for d in [vec2(3.0, 3.0), vec2(3.0, -3.0)] {
             painter.line_segment([at - d, at + d], Stroke::new(1.0, color));
         }
-        let text = format!("{:.0} mm off this surface", there.depth_mm.abs());
+        let text = format!("{} off this surface", short(there.depth_mm.abs()));
         let beside = at + vec2(7.0, 0.0);
         image_text(painter, beside, Align2::LEFT_CENTER, &text, 10.0, color);
     }
@@ -1126,13 +1138,13 @@ fn measure(
     let text = if is_true {
         length.text()
     } else {
-        "Not true here"
+        "Not true here".to_owned()
     };
     // Beside the lower end, inside the picture, and on no letter and no other text.
     let rect = painter.clip_rect().shrink(4.0);
     let end = if a.y > b.y { a } else { b };
     let size = painter
-        .layout_no_wrap(text.to_owned(), theme::font(12.0), color)
+        .layout_no_wrap(text.clone(), theme::font(12.0), color)
         .size();
     let x = (end.x + 8.0).min(rect.right() - size.x).max(rect.left());
     let y = (end.y + 5.0).min(rect.bottom() - size.y).max(rect.top());
@@ -1140,7 +1152,7 @@ fn measure(
     let behind = clear_of(behind, painter.clip_rect(), taken);
     painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(170));
     let at = behind.shrink(2.0).min;
-    image_text(painter, at, Align2::LEFT_TOP, text, 12.0, color);
+    image_text(painter, at, Align2::LEFT_TOP, &text, 12.0, color);
     taken.push(behind);
 }
 
@@ -1386,7 +1398,7 @@ pub fn section(
     let painter = ui.painter_at(rect);
     let name = NAMES[which];
     let arc = curve.sections()[which];
-    let title = arc.map_or(name.into(), |arc| format!("{name}  {arc:.1} mm"));
+    let title = arc.map_or(name.into(), |arc| format!("{name}  {}", short(arc)));
     response.widget_info(|| {
         let text = format!("Cross section {title}");
         WidgetInfo::labeled(Role::Image, true, text)
@@ -1449,10 +1461,9 @@ pub fn section(
         };
         let title = [(title, SECTION)];
         let corner = (Align2::LEFT_TOP, 10.5);
-        planes::write(&painter, rect, &title, corner.0, corner.1, &mut taken);
+        let title = planes::write(&painter, rect, &title, corner.0, corner.1, &mut taken);
         if let Some(who) = input.patient {
-            // From below the letter above to the letter at the side.
-            let free = sides[0].top() - sides[2].bottom();
+            let free = free_for_who(&sides, title);
             let lines = section_who(&painter, who, rect.width() - 2.0 * planes::MARGIN, free);
             let lines: Vec<_> = lines.into_iter().map(|w| (w, theme::ANNOTATION)).collect();
             planes::write(&painter, rect, &lines, corner.0, corner.1, &mut taken);
@@ -1505,6 +1516,12 @@ fn section_letters(
         there
     });
     [places[0], places[1], places[2]]
+}
+
+/// The height that is free for a text at the left, from below the letter above and the title to
+/// the letter at the side, with the gaps that a text keeps to others.
+fn free_for_who(sides: &[Rect; 3], title: Rect) -> f32 {
+    sides[0].top() - sides[2].bottom().max(title.bottom()) - 6.0
 }
 
 /// Whose cross section it is, in the lines that are free. The whole name goes before all else.
@@ -1573,6 +1590,39 @@ mod tests {
             // One line is enough for the usual one.
             let lines = section_who(painter, &who("Example, Curved"), 140.0, 15.0);
             assert_eq!(lines, ["Example, Curved"]);
+        });
+    }
+
+    #[test]
+    fn names_in_small_cross_sections_lie_on_no_letter() {
+        egui::__run_test_ui(|ui| {
+            for height in [70.0, 90.0, 108.0, 118.0, 150.0, 220.0] {
+                let rect = Rect::from_min_size(pos2(600.0, 300.0), vec2(110.0, height));
+                let painter = ui.painter_at(rect);
+                let [left, right, top, bottom] = ["HAL", "FPR", "HRP", "FLA"].map(str::to_owned);
+                let labels = EdgeLabels {
+                    left,
+                    right,
+                    top,
+                    bottom,
+                };
+                let mut taken = Vec::new();
+                let sides = section_letters(&painter, &labels, rect, &mut taken);
+                let title = [("B".to_owned(), SECTION)];
+                let (at, size) = (Align2::LEFT_TOP, 10.5);
+                let title = planes::write(&painter, rect, &title, at, size, &mut taken);
+                let who = ["Example, Curved", "EX-5000", "6 Jun 1960, O"].map(str::to_owned);
+                let free = free_for_who(&sides, title);
+                let lines = section_who(&painter, &who, 110.0 - 2.0 * planes::MARGIN, free);
+                assert_eq!(lines.is_empty(), height < 95.0, "{height}: {lines:?}");
+                let lines: Vec<_> = lines.into_iter().map(|w| (w, SECTION)).collect();
+                planes::write(&painter, rect, &lines, at, size, &mut taken);
+                for (i, a) in taken.iter().enumerate() {
+                    for b in &taken[i + 1..] {
+                        assert!(!a.shrink(0.6).intersects(*b), "{height}: {a:?} {b:?}");
+                    }
+                }
+            }
         });
     }
 

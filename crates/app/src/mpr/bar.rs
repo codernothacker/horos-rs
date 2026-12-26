@@ -1095,7 +1095,7 @@ fn on_top(ui: &mut Ui, scene: &mut Scene) {
         ui.horizontal(|ui| {
             // Only as long as the pairs are those that were used.
             let error = each.as_ref().filter(|e| e.len() == over.pairs.len());
-            let error = error.map(|e| format!(", off by {:.1} mm", e[i]));
+            let error = error.map(|e| format!(", off by {}", crate::length::short(e[i])));
             ui.label(format!("Pair {}{}", i + 1, error.unwrap_or_default()));
             let hint = format!("Remove pair {}", i + 1);
             if theme::tool(ui, theme::Close, false, &hint).clicked() {

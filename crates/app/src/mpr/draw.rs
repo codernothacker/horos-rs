@@ -728,7 +728,7 @@ fn rulers_of(rect: Rect, per_mm: [Option<f64>; 2], share: f64) -> [Option<Ruler>
         };
         Some(Ruler {
             ends: [at[i] - half, at[i] + half],
-            label: bar.label.clone(),
+            label: crate::length::bar(&bar),
         })
     })
 }
@@ -1217,8 +1217,9 @@ pub fn bar(
     }
     let at = end - vec2(0.0, 7.0);
     let align = Align2::RIGHT_BOTTOM;
-    image_text(painter, at, align, &bar.label, size, theme::ANNOTATION);
-    let words = painter.layout_no_wrap(bar.label, font(size), theme::ANNOTATION);
+    let label = crate::length::bar(&bar);
+    image_text(painter, at, align, &label, size, theme::ANNOTATION);
+    let words = painter.layout_no_wrap(label, font(size), theme::ANNOTATION);
     let words = align.anchor_size(at, words.size());
     Some(words.union(Rect::from_two_pos(start, end)))
 }

@@ -143,8 +143,11 @@ fn points_are_set_moved_put_between_and_removed() {
     p.step();
     let length = curve(&mut p, tab).length_mm();
     assert!(
-        p.query_by_label(&format!("{length:.1} mm along the centreline"))
-            .is_some()
+        p.query_by_label(&format!(
+            "{} along the centreline",
+            crate::length::short(length)
+        ))
+        .is_some()
     );
     // The crosshair is where the last point was set.
     let scene = window(&mut p, tab).scene().unwrap();
@@ -284,19 +287,19 @@ fn only_true_lengths_are_measured() {
     };
     let (count, length, why) = measure(&mut p, [0.0, data::BEYOND], [0.4, end]);
     assert_eq!((count, why), (1, None));
-    let Some(Length::True { mm, text }) = length else {
+    let Some(Length::True { mm, what }) = length else {
         panic!("{length:?}");
     };
     assert!((mm - data::length()).abs() < 0.8, "{mm}");
-    assert!(text.ends_with("mm along the centreline"), "{text}");
+    assert!(what == "along the centreline", "{what}");
 
     let (count, length, why) = measure(&mut p, [-6.0, 60.0], [6.0, 60.3]);
     assert_eq!((count, why), (2, None));
-    let Some(Length::True { mm, text }) = length else {
+    let Some(Length::True { mm, what }) = length else {
         panic!("{length:?}");
     };
     assert!((mm - data::LUMEN).abs() < 0.8, "{mm}");
-    assert!(text.ends_with("mm across"), "{text}");
+    assert!(what == "across", "{what}");
 
     // Oblique across the bend.
     let (count, _, why) = measure(&mut p, [-15.0, 40.0], [15.0, 90.0]);
