@@ -51,7 +51,8 @@ struct Entry {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 enum Do {
-    /// Rows and columns of the layout, and a series for each tile.
+    /// Rows and columns of the layout, and a series for each tile. Without series it is laid out
+    /// as for a user.
     Open {
         study: String,
         series: Vec<String>,
@@ -257,11 +258,17 @@ impl Step for Work {
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         stage.input();
         match &self.entry.action {
-            Do::Open { study, layout, .. } => {
+            Do::Open {
+                study,
+                layout,
+                series,
+            } => {
                 leave(stage, app);
                 let study = find_study(app, study)?;
                 let view = app.open(study, None).ok_or("the study did not open")?;
-                app.set_layout(view, layout[0], layout[1]);
+                if !series.is_empty() {
+                    app.set_layout(view, layout[0], layout[1]);
+                }
                 stage.view = Some(view);
             }
             Do::Beside { study, .. } => {
@@ -766,6 +773,7 @@ fn tile(c: &Content) -> Value {
         "lines": lines.map(|(_, l, now)| json!({ "from": l.from, "to": l.to, "current": now }))
             .collect::<Vec<_>>(),
         "refused": c.marks.refused,
+        "over": c.over().map(|o| o.name()),
         "state": format!("{:?}", c.state()),
     })
 }
