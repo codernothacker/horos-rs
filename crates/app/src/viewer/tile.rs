@@ -105,6 +105,8 @@ pub struct Content {
     pub(super) has_rois: bool,
     /// Images with more ROIs than values can be shown.
     pub(super) crowded: Vec<(Place, usize)>,
+    /// An image in sight could not be read.
+    pub(super) failed: bool,
     /// What must be read about the images, painted after the ROIs.
     above: Vec<Notice>,
     cells: Vec<Cell>,
@@ -296,6 +298,7 @@ impl Content {
             middle_soon: false,
             has_rois: false,
             crowded: Vec::new(),
+            failed: false,
             above: Vec::new(),
             cells: vec![Cell::default()],
             focus: None,
@@ -1032,7 +1035,7 @@ impl Content {
             }
         }
         self.position_mark(ui, rect);
-        self.status(ui, &places, response);
+        self.status(ui, &places);
         if let Some((text, place)) = chip {
             let hint = if short { text } else { "" };
             self.above.push(refusal(ui, "refusal", text, place, hint));
@@ -1435,7 +1438,7 @@ impl Content {
         ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
     }
 
-    fn status(&mut self, ui: &mut Ui, places: &[(Rect, Area)], response: &Response) {
+    fn status(&mut self, ui: &mut Ui, places: &[(Rect, Area)]) {
         let count = self.viewport.frame_count();
         let mut failed = false;
         for (index, cell) in self.wanted() {
@@ -1477,14 +1480,7 @@ impl Content {
                 }
             }
         }
-        if failed {
-            response.context_menu(|ui| {
-                if ui.button("Try again").clicked() {
-                    self.retry();
-                    ui.close();
-                }
-            });
-        }
+        self.failed = failed;
     }
 }
 

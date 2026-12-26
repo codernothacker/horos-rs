@@ -214,6 +214,10 @@ pub struct Rois {
     editor: Editor,
     /// None leaves the mouse to the viewer.
     tool: Option<Tool>,
+    /// The ROI that the menu of the right button is about.
+    pointed: Option<RoiId>,
+    /// The state after something was done to ROIs without a tool, which the next "Undo" is about.
+    loose: Option<u64>,
     images: Images,
     store: Store,
     worker: Option<Worker>,
@@ -359,6 +363,8 @@ impl Rois {
             document: Document::new(Limits::default()),
             editor: Editor::default(),
             tool: None,
+            pointed: None,
+            loose: None,
             images: Images::default(),
             store,
             worker: worker.ok(),

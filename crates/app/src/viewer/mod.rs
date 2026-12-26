@@ -8,6 +8,9 @@ mod cell;
 mod changes;
 mod check;
 mod cine;
+mod context;
+#[cfg(test)]
+mod context_tests;
 mod controls;
 mod flat;
 pub mod fusion;
@@ -743,7 +746,7 @@ impl StudyView {
 
     /// Of the ROIs while one of their tools is active, else of the view.
     fn undo(&mut self, back: bool) {
-        if self.rois.tool().is_some() {
+        if self.rois.tool().is_some() || (back && self.rois.undoes()) {
             self.rois.undo(back);
             return;
         }
@@ -1296,6 +1299,7 @@ impl StudyView {
         let other = cx.pair.as_ref().filter(|_| partner.is_some());
         title.other = other.map_or(0.0, |p| p.view.title_needs);
         let mut turned = 0.0;
+        let responses: Vec<_> = drawn.iter().map(|d| (d.0, d.2.clone())).collect();
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);
@@ -1346,6 +1350,7 @@ impl StudyView {
                 dropped = Some((i, d.1, ui.input(|i| i.pointer.interact_pos())));
             }
         }
+        self.right_button(ui, responses, cx);
         Self::turn_magnifier(ui, turned, cx);
         self.check_status(ui, cx);
         self.rois.end_paint(ui.ctx());

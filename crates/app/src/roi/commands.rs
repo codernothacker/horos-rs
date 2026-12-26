@@ -20,7 +20,7 @@ use viewer_roi_store::CsvOptions;
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::{
     Applied, Clipboard, Document, ImageInfo, ImageKey, Pasted, Placement, Radius, Refusal, RoiId,
-    edit, propagate,
+    Tool, edit, propagate,
 };
 
 /// Where "Calibrate Resolution" was last in a menu, for the flow that clicks there.
@@ -374,8 +374,66 @@ impl Rois {
         ui.data_mut(|d| d.insert_temp(id, calibrate.rect.center()));
     }
 
+    /// With the right button on an ROI: what it is, its properties and its end. False when the
+    /// button was pressed beside all of them.
+    pub fn pointed_entries(&mut self, ui: &mut Ui, settings: &mut Settings) -> bool {
+        let pointed = self.pointed;
+        let Some((id, roi)) = pointed.and_then(|id| Some((id, self.document.get(id)?.clone())))
+        else {
+            return false;
+        };
+        let name = match roi.name.as_str() {
+            "" => "without a name",
+            name => name,
+        };
+        ui.add(egui::Label::new(egui::RichText::new(format!("ROI: {name}")).strong()).truncate());
+        for line in self.texts.get(&id).iter().flat_map(|t| &t.1).take(6) {
+            ui.weak(line);
+        }
+        if ui.button("ROI Info\u{2026}").clicked() {
+            self.set_tool(Some(Tool::Select));
+            self.editor.select([id]);
+            settings.list = true;
+        }
+        let write = self.can_edit() && !roi.locked;
+        let entry = Button::new("Name\u{2026}");
+        if ui.add_enabled(write, entry).clicked() {
+            self.set_tool(Some(Tool::Select));
+            self.editor.select([id]);
+            self.form.write();
+        }
+        let entry = Button::new("Delete");
+        let why = "It is locked, or the ROIs of this study cannot be changed now.";
+        let delete = ui.add_enabled(write, entry).on_disabled_hover_text(why);
+        if delete.clicked() {
+            self.remove_and_tell(ui, &[id], "The ROI is deleted.");
+        }
+        true
+    }
+
+    /// Without a tool nobody sees another way back, so it is said.
+    pub(super) fn remove_and_tell(&mut self, ui: &Ui, ids: &[RoiId], done: &str) {
+        self.finish_form();
+        match edit::remove(&mut self.document, ids) {
+            Ok(applied) if !applied.undoable => {
+                self.tell(ui, format!("{done} This step is too large to be undone."));
+            }
+            Ok(_) => {
+                self.loose = Some(self.document.revision());
+                let key = search::key("Ctrl+Z");
+                self.tell(ui, format!("{done} {key} brings it back."));
+            }
+            Err(why) => self.tell(ui, why.to_string()),
+        }
+    }
+
+    /// Whether "Undo" takes back a step on ROIs, also while the mouse belongs to the viewer.
+    pub fn undoes(&self) -> bool {
+        self.tool.is_some() || self.loose == Some(self.document.revision())
+    }
+
     /// With the right button on an image while a tool for ROIs is used.
-    pub(super) fn context_entries(&mut self, ui: &mut Ui) {
+    pub fn context_entries(&mut self, ui: &mut Ui) {
         let edits = self.can_edit();
         let some = !self.editor.selection().is_empty();
         if ui.add_enabled(some, Button::new("Copy ROIs")).clicked() {

@@ -460,6 +460,35 @@ impl Editor {
         edge.or(inside)
     }
 
+    /// What lies under the pointer for somebody who draws: a line, or a handle that is drawn or
+    /// at the end of a line. The inside is free for another ROI. Handles of selected ROIs come
+    /// first, then the ROI on top.
+    pub fn grip(&self, document: &Document, view: View<'_>, at: Point) -> Option<(RoiId, Hit)> {
+        let params = self.params(view)?;
+        let reach = [params.scale_x, params.scale_y].map(|s| params.radius / s);
+        let mut found = None;
+        let mut tested = 0;
+        for (id, roi) in document.near(view.image.key, at, reach).rev() {
+            let selected = self.selection.contains(&id);
+            if !roi.selectable || (!selected && (found.is_some() || tested >= MAX_TESTED)) {
+                continue;
+            }
+            tested += 1;
+            match roi.hit_test(at, params) {
+                Some(hit @ Hit::Handle(_)) if selected => return Some((id, hit)),
+                Some(hit @ Hit::Handle(_)) => {
+                    let alone = matches!(roi.shape, Shape::Point(_) | Shape::Text { .. });
+                    if alone || roi.is_on_outline(at, params) {
+                        found = found.or(Some((id, hit)));
+                    }
+                }
+                Some(hit @ Hit::Edge(_)) => found = found.or(Some((id, hit))),
+                _ => {}
+            }
+        }
+        found
+    }
+
     pub fn handle(&mut self, document: &mut Document, view: View<'_>, event: Event) -> Outcome {
         self.selection.retain(|id| document.get(*id).is_some());
         match event {

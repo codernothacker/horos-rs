@@ -53,6 +53,10 @@ impl Rois {
     /// Takes the pointer events of a frame in their order. Returns whether the main button is
     /// for the tools now, so that the viewer must not use it.
     pub fn input(&mut self, ui: &Ui, tiles: &[Under]) -> bool {
+        if let Some(under) = tiles.iter().find(|u| u.response.secondary_clicked()) {
+            let pos = under.response.interact_pointer_pos();
+            self.pointed = pos.and_then(|pos| self.at_pointer(under, pos));
+        }
         let Some(tool) = self.tool else {
             self.grab = None;
             return false;
@@ -101,9 +105,6 @@ impl Rois {
                     now,
                 );
             }
-        }
-        for under in tiles {
-            under.response.context_menu(|ui| self.context_entries(ui));
         }
         self.cursor(ui, tool, tiles);
         taken
@@ -201,6 +202,27 @@ impl Rois {
             }
         }
         true
+    }
+
+    /// The ROI whose line, handle, painted pixels or values are there, with or without a tool.
+    fn at_pointer(&self, under: &Under, pos: Pos2) -> Option<RoiId> {
+        let mut labels = self.labels.iter().rev();
+        let label = labels.find(|l| l.tile == under.tile && l.rect.contains(pos));
+        if let Some(id) = label.and_then(|l| l.id) {
+            return Some(id);
+        }
+        let canvas = under.canvases.iter().find(|c| c.rect.contains(pos))?;
+        let view = View {
+            image: &self.images.facts(canvas.key)?.info,
+            scale: canvas.scale(),
+        };
+        let at = canvas.to_image(pos);
+        if let Some((id, _)) = self.editor.grip(&self.document, view, at) {
+            return Some(id);
+        }
+        let (id, _) = self.editor.hit(&self.document, view, at)?;
+        let brush = |roi: &std::sync::Arc<Roi>| matches!(roi.shape, viewer_roi::Shape::Brush(_));
+        self.document.get(id).is_some_and(brush).then_some(id)
     }
 
     fn on_label(&self, tile: usize, pos: Pos2) -> bool {
