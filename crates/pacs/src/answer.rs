@@ -247,16 +247,21 @@ impl Answers {
 impl Archive for Answers {
     fn knows(&self, caller: &Caller) -> bool {
         let known = self.node(caller).is_some();
+        // Otherwise it may be one that sends, see `turned_away`.
         if !known && !self.receives {
-            // Its title is whatever it says, so it is not written down.
-            let counts = ActivityCounts {
-                failed: 1,
-                ..ActivityCounts::default()
-            };
-            let reason = Some(Reason::UnknownNode);
-            self.shared.log(None, ActivityKind::Answer, counts, reason);
+            self.turned_away(caller);
         }
         known
+    }
+
+    fn turned_away(&self, _: &Caller) {
+        // Its title is whatever it says, so it is not written down.
+        let counts = ActivityCounts {
+            failed: 1,
+            ..ActivityCounts::default()
+        };
+        let reason = Some(Reason::UnknownNode);
+        self.shared.log(None, ActivityKind::Answer, counts, reason);
     }
 
     fn find(

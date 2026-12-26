@@ -13,6 +13,7 @@ use crate::tls::TlsServer;
 use crate::uid;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -102,6 +103,8 @@ struct Admission<'a> {
     stores: bool,
     /// Search and retrieve.
     serves: bool,
+    /// It wanted to search or retrieve, and may not.
+    turned_away: AtomicBool,
 }
 
 impl Policy for Admission<'_> {
@@ -133,6 +136,9 @@ impl Policy for Admission<'_> {
     }
 
     fn supports(&self, abstract_syntax: &str, sends: bool) -> bool {
+        if !self.serves && serve::is_model(abstract_syntax) {
+            self.turned_away.store(true, Ordering::Relaxed);
+        }
         let object = || {
             uid::is_standard_storage_class(abstract_syntax)
                 || self
@@ -389,6 +395,7 @@ impl<H: StoreHandler> Service<H> {
             peer: peer_address,
             stores: false,
             serves: false,
+            turned_away: AtomicBool::new(false),
         };
         let accepted =
             Association::accept(io, peer_address, &mut admission, busy, limits, &self.stop).await;
@@ -404,10 +411,21 @@ impl<H: StoreHandler> Service<H> {
         };
         let opened = event(assoc.peer_ae().to_owned(), AssociationEventKind::Opened);
         let mut open = Open::new(handler, opened);
-        match self
+        let ended = self
             .messages(&mut assoc, &admission, &mut open.objects)
-            .await
+            .await;
+        // Some that only send propose everything they know.
+        if let Some(answering) = &self.answering
+            && admission.turned_away.into_inner()
+            && open.objects == 0
         {
+            let caller = Caller {
+                ae_title: assoc.peer_ae().to_owned(),
+                address: peer_address,
+            };
+            answering.turned_away(caller);
+        }
+        match ended {
             Ok(()) => {
                 open.end = AssociationEnd::Released;
                 assoc.confirm_release().await?;

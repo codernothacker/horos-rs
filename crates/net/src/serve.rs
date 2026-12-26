@@ -299,6 +299,10 @@ pub trait Archive: Send + Sync + 'static {
         ae_title: &str,
     ) -> std::result::Result<DicomClient, Status>;
 
+    /// A peer that is not answered got in because it may send, asked for a search or a retrieve,
+    /// and has sent nothing. Told once, when its association has ended.
+    fn turned_away(&self, _caller: &Caller) {}
+
     /// For peers that do not take the files as they are.
     fn transcoder(&self) -> Option<Arc<dyn Transcoder>> {
         None
@@ -460,6 +464,12 @@ impl Answering {
             retrieves: Semaphore::new(limits.retrieves),
             limits,
         }
+    }
+
+    pub fn turned_away(&self, caller: Caller) {
+        let archive = self.archive.clone();
+        // Writing it down may block.
+        drop(spawn_blocking(move || archive.turned_away(&caller)));
     }
 
     /// Answer a request for which [`asks`] is true. After an error the association must be

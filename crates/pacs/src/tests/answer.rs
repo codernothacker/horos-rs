@@ -382,6 +382,73 @@ fn only_nodes_get_an_answer() {
     assert!(ask(port, "ASKER").is_err());
 }
 
+/// While it receives as well, strangers get in, and may only send.
+#[test]
+fn a_refused_search_is_in_the_log_and_sending_is_not() {
+    let side = filled();
+    side.node("asker", free_port(), "ASKER");
+    side.listen("OURS");
+    let port = side.answer("OURS");
+    let dir = tempfile::tempdir().unwrap();
+    let files = write_study(dir.path(), 9, 2);
+    assert_eq!(statuses(&store(port, "SENDER", &files)), [0, 0]);
+    let echo = client(port, "SENDER");
+    let token = CancellationToken::new();
+    runtime().block_on(echo.echo(&token)).unwrap();
+    let refused = runtime().block_on(client(port, "SECRETNAME").find(&Query::studies(), &token));
+    let refused = refused.unwrap_err();
+    assert!(matches!(refused, viewer_net::Error::NoAcceptedContext));
+    let ours = || side.activity(ActivityKind::Answer);
+    wait_for("the line", || !ours().is_empty());
+    let found = runtime().block_on(client(port, "ASKER").find(&Query::studies(), &token));
+    assert!(!found.unwrap().matches.is_empty());
+    wait_for("the answer", || ours().len() == 2);
+    let log = ours();
+    let refused = log.iter().find(|a| a.node.is_none()).unwrap();
+    assert_eq!(refused.reason, Some(Reason::UnknownNode));
+    // Neither the sender nor the test of the connection.
+    assert_eq!((refused.counts.failed, refused.counts.ok), (1, 0));
+    assert!(!format!("{:?}", side.service.activity(100)).contains("SECRETNAME"));
+}
+
+/// The certificate opens the connection, and the list says who is answered on it.
+#[test]
+fn answers_over_tls_need_the_certificate_and_the_list() {
+    let (side, dir) = (filled(), tempfile::tempdir().unwrap());
+    let (ca, identity) = super::tls::certificates(dir.path());
+    let mut settings = side.service.settings();
+    settings.listener.tls = Some(ListenerTls {
+        identity: identity.clone(),
+        client_roots: Some(ca.clone()),
+    });
+    side.service.set_settings(&settings).unwrap();
+    side.node("asker", free_port(), "ASKER");
+    let port = side.answer("OURS");
+    let ask = |ae: &str, identity: Option<&TlsIdentity>| {
+        let mut node = NodeConfig::new("us", "127.0.0.1", port, "OURS");
+        node.tls = Some(NodeTls {
+            roots: Some(ca.clone()),
+            identity: identity.cloned(),
+            server_name: None,
+        });
+        let client = crate::net::client(ae, &node).unwrap();
+        let token = CancellationToken::new();
+        let query = Query::studies();
+        runtime().block_on(client.find(&query, &token))
+    };
+    assert_eq!(ask("ASKER", Some(&identity)).unwrap().matches.len(), 3);
+    let failed = |e: viewer_net::Error| Reason::of(&e);
+    assert_eq!(failed(ask("ASKER", None).unwrap_err()), Reason::TlsRefused);
+    // The certificate alone does not do.
+    let stranger = ask("STRANGER", Some(&identity)).unwrap_err();
+    let expected = viewer_net::Rejection::CallingAeNotRecognized;
+    assert!(matches!(stranger, viewer_net::Error::Rejected(r) if r == expected));
+    // Without encryption nobody gets anything.
+    let token = CancellationToken::new();
+    let plain = runtime().block_on(client(port, "ASKER").find(&Query::studies(), &token));
+    assert!(plain.is_err());
+}
+
 #[test]
 fn a_node_is_known_by_the_name_of_its_computer() {
     let side = Side::new();
