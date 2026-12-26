@@ -700,11 +700,16 @@ impl App {
     /// Ends this one, and gives the one for the next library.
     pub fn change(mut self, ctx: &egui::Context) -> std::io::Result<Self> {
         let next = self.next.take();
+        let former = self.library().map(|l| l.root().to_owned());
         self.close();
         let before = std::mem::take(&mut self.folder);
         let gpu = self.gpu.take();
         let list = self.databases.keep();
         let dialogs = (self.folder_dialog, self.files_dialog);
+        // Work that took too long is still there and must not write for it any more.
+        if let Some(former) = former {
+            roi::Book::end(&former);
+        }
         // The images, threads and pages of the former library go first, and then its lock.
         drop(self);
         films::films().close();
@@ -725,7 +730,7 @@ impl App {
         app.databases.go_on(list, &before);
         app.notice = Some(format!("\"{}\" is open now.", app.databases.name()));
         app.set_desk(Desk::wait(&folder));
-        roi::Book::open(library.root());
+        roi::Book::begin(library.root());
         app.tasks.bus.send(Message::Library(Ok(library)));
         Ok(app)
     }
@@ -816,7 +821,7 @@ impl App {
             }
             let library = open(folder, LIBRARY_WAIT);
             if let Ok(library) = &library {
-                roi::Book::open(library.root());
+                roi::Book::begin(library.root());
             }
             if let Err(e @ (E::NoRoomForCopy { .. } | E::NoCopy(_))) = &library {
                 bus.send(Message::NoCopy(e.to_string()));

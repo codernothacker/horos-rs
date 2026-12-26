@@ -495,6 +495,70 @@ fn rois_are_saved_in_the_database_that_they_belong_to() {
     assert_eq!(crate::roi::tests::rois(&mut p).on_image(0).len(), 1);
 }
 
+/// Another copy of the program can have a database while this one shows another.
+#[test]
+fn sizes_by_hand_are_read_again_with_their_database() {
+    let folder = tempfile::tempdir().unwrap();
+    let second = empty(&folder.path().join("Second"));
+    let mut p = crate::roi::tests::program(folder.path());
+    let first = app(&mut p).folder().to_owned();
+    let root = app(&mut p).library().unwrap().root().to_owned();
+    crate::roi::tests::take(&mut p, egui::Key::L);
+    crate::roi::tests::pull(&mut p, &[(30.0, 50.0), (70.0, 50.0)]);
+    let study = {
+        let library = app(&mut p).library().unwrap();
+        library.studies(&StudyQuery::default()).unwrap().rows[0].id
+    };
+    let library = app(&mut p).library().unwrap().clone();
+    let series = library.series(study).unwrap()[0].id;
+    let entries = library.frame_entries(series).unwrap();
+    drop(library);
+    let key = |entry: &viewer_library::FrameEntry| {
+        let file = viewer_dicom_core::DicomFile::open(&entry.source.path).unwrap();
+        let uid = file.metadata().sop_instance_uid.clone();
+        (uid.unwrap(), entry.source.frame)
+    };
+    let keys: Vec<_> = entries.iter().map(key).collect();
+    let size = |mm: f64| -> Vec<_> {
+        let is = std::sync::Arc::new(crate::roi::Calibration {
+            spacing: [mm, mm],
+            at_detector: false,
+            line: None,
+            when: "2026-12-25 10:00".into(),
+        });
+        let all = keys.iter().cloned();
+        all.map(|key| (key, Some(is.clone()))).collect()
+    };
+    crate::roi::Book::open(&root).calibrate(size(0.5)).unwrap();
+    change(&mut p, &second);
+    assert!(crate::roi::Book::open(&root).calibrate(size(0.6)).is_err());
+
+    let path = root.join("calibrations.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("0.5"));
+    std::fs::write(&path, text.replace("0.5", "0.75")).unwrap();
+    change(&mut p, &first);
+    until(&mut p, "list", |a| a.browser.total() == Some(1));
+    open(&mut p, "Regions");
+    p.step();
+    // 40 pixels of 0.75 mm.
+    let wanted = "Length 3.000 cm calibrated by hand";
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let lines = crate::roi::tests::lines(&mut p);
+        if lines.iter().any(|l| l.contains(wanted)) {
+            break;
+        }
+        assert!(Instant::now() < end, "{lines:?}");
+        p.step();
+    }
+    // And it stays with the next change.
+    let other = vec![(("1.2.3".to_owned(), 0), size(0.6)[0].1.clone())];
+    crate::roi::Book::open(&root).calibrate(other).unwrap();
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert!(kept.contains("0.75"));
+}
+
 #[test]
 fn a_new_database_has_the_look_but_not_the_connections() {
     let folder = tempfile::tempdir().unwrap();
