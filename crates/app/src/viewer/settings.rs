@@ -78,8 +78,9 @@ impl Default for Settings {
             graphic_only: false,
             sync_position: true,
             sync_by: SyncBy::default(),
-            sync_window: false,
-            sync_zoom: false,
+            // As in Horos, see `link.rs` for the exceptions.
+            sync_window: true,
+            sync_zoom: true,
             pair_scroll: true,
             pair_window: false,
             pair_zoom: false,

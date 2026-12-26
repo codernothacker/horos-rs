@@ -407,6 +407,7 @@ fn reference_lines_and_refusals() {
     }
     let settings = &mut app(&mut p).settings_mut().viewer;
     (settings.sync_position, settings.reference_ends) = (false, true);
+    settings.sync_zoom = false;
     p.step();
     // The planes of the first and the last slice too; no reason to say anything there.
     assert_eq!(
