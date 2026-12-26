@@ -1814,6 +1814,43 @@ fn no_file_is_replaced_without_a_question() {
     assert_eq!(std::fs::read(&there).unwrap(), b"mine");
 }
 
+/// A film and a file are written while the window goes on to other pictures.
+#[test]
+fn a_picture_that_is_being_saved_stays_as_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    scene(&mut p, tab).mode = Mode::Volume;
+    for how in [super::stereo::How::Off, super::stereo::How::SideBySide] {
+        scene(&mut p, tab).stereo.how = how;
+        let mut waiting = Vec::new();
+        for from in [
+            ViewFrom::Left,
+            ViewFrom::Anterior,
+            ViewFrom::Head,
+            ViewFrom::Right,
+            ViewFrom::Posterior,
+        ] {
+            scene(&mut p, tab).look_from(from);
+            p.step();
+            until(&mut p, "the picture", settled);
+            let drawing = scene(&mut p, tab).drawing(&gfx, 1.0, None).unwrap();
+            // For a page that writes the text itself, and with the text.
+            let now = [drawing.bare(), drawing.pixels(&gfx)].map(|p| p.unwrap().rgb);
+            waiting.push((from, drawing, now));
+        }
+        assert!(waiting[0].2 != waiting[1].2);
+        for (from, drawing, then) in waiting {
+            let late = [drawing.bare(), drawing.pixels(&gfx)].map(|p| p.unwrap().rgb);
+            assert!(late == then, "{from:?}, {how:?}");
+        }
+    }
+}
+
 #[test]
 fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
     let folder = tempfile::tempdir().unwrap();
@@ -2005,6 +2042,7 @@ fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
         let done = app(p).with_features(|f, cx| {
             let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
             scene.turning.count = 8;
+            scene.turning.slow = Duration::from_millis(100);
             scene.film(
                 (Goal::File(to.clone(), Format::Png), Route::Turn),
                 1.0,
@@ -2046,6 +2084,21 @@ fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
     for i in 1..8 {
         assert!(all[i] != all[i - 1], "picture {i} is turned");
     }
+    // Each is the one of its angle, with its text, although the disk was slower than the window.
+    let mut held = eye;
+    held.hold(&scene(&mut p, tab).body, first.size);
+    for (i, film) in all.iter().enumerate() {
+        let s = scene(&mut p, tab);
+        s.eye = held;
+        s.eye
+            .turn_by(i as f64 / 8.0 * std::f64::consts::TAU, &s.body);
+        until(&mut p, "the picture", settled);
+        let drawing = scene(&mut p, tab).drawing(&gfx, 1.0, None).unwrap();
+        let wanted = super::turning::even(drawing.pixels(&gfx).unwrap());
+        assert!(*film == wanted.rgb, "picture {i} is another one");
+    }
+    scene(&mut p, tab).eye = eye;
+    until(&mut p, "the picture", settled);
     if let Some(folder) = std::env::var_os("VIEWER_3D_SAVED") {
         for n in [1, 2, 3, 5] {
             let name = format!("{n:04}.png");
