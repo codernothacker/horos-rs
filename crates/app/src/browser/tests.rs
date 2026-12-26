@@ -450,6 +450,96 @@ fn keys_in_a_text_are_for_the_text() {
     assert_eq!(app(&mut p).browser.selection.focus().unwrap().0, 2);
 }
 
+/// Studies with a view, in the order in which they were opened.
+fn opened(p: &mut Program) -> Vec<StudyId> {
+    let a = app(p);
+    let ids = (1..40).map(crate::viewer::ViewId);
+    ids.filter_map(|n| a.view(n)).map(|v| v.study).collect()
+}
+
+#[test]
+fn enter_opens_every_selected_study() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 8);
+    let ids: Vec<StudyId> = (0..8).map(|i| study(&mut p, i)).collect();
+    click_row(&mut p, 4, NONE);
+    click_row(&mut p, 1, CTRL);
+    click_row(&mut p, 2, CTRL);
+    key(&mut p, NONE, Key::Enter);
+    // In the order of the list, and the one that was clicked last is in front.
+    assert_eq!(opened(&mut p), [ids[1], ids[2], ids[4]]);
+    let front = (1..4).map(crate::viewer::ViewId);
+    let a = app(&mut p);
+    let front: Vec<_> = front.filter(|v| a.is_in_front(*v)).collect();
+    assert_eq!(front, [crate::viewer::ViewId(2)]);
+}
+
+#[test]
+fn many_studies_are_opened_after_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 8);
+    click_row(&mut p, 0, NONE);
+    click_row(&mut p, 4, Modifiers::SHIFT);
+    key(&mut p, NONE, Key::Enter);
+    p.get_by_label("Open 5 studies?");
+    assert!(opened(&mut p).is_empty());
+    // "Cancel" has the focus.
+    key(&mut p, NONE, Key::Enter);
+    assert!(opened(&mut p).is_empty() && !app(&mut p).browser.asks());
+    assert_eq!(app(&mut p).browser.selected().len(), 5);
+    click(&mut p, "Actions");
+    // With the name of its key.
+    p.get_by_label_contains("Open 5 studies").click();
+    p.run_steps(4);
+    p.get_by_label("Open 5 studies?");
+    click(&mut p, "Open 5 studies");
+    assert_eq!(opened(&mut p).len(), 5);
+}
+
+#[test]
+fn enter_waits_for_the_answer_to_what_was_typed() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let (first, last) = (study(&mut p, 0), study(&mut p, 4));
+    select(&mut p, &[0, 4]);
+    let id = row_label(&mut p, 4);
+    app(&mut p).browser.search(&id);
+    app(&mut p).browser.open_selection();
+    assert!(opened(&mut p).is_empty());
+    idle(&mut p);
+    p.run_steps(2);
+    assert_eq!(
+        opened(&mut p),
+        [last],
+        "not {first:?}, which is not in the list"
+    );
+}
+
+#[test]
+fn two_studies_are_compared_from_the_menu() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let menu = |p: &mut Program| {
+        let id = row_label(p, 1);
+        p.get_by_label_contains(&id).click_secondary();
+        p.run_steps(2);
+    };
+    click_row(&mut p, 1, NONE);
+    menu(&mut p);
+    assert!(!enabled(&p, "Compare"), "with one study");
+    key(&mut p, NONE, Key::Escape);
+    click_row(&mut p, 3, CTRL);
+    let date = |p: &mut Program, i| app(p).browser.row(i).unwrap().study_date.clone();
+    let (a, b) = ((date(&mut p, 1), 1), (date(&mut p, 3), 3));
+    let (new, old) = if a.0 >= b.0 { (a.1, b.1) } else { (b.1, a.1) };
+    let wanted = [study(&mut p, new), study(&mut p, old)];
+    menu(&mut p);
+    click(&mut p, "Compare");
+    assert_eq!(opened(&mut p), wanted, "the newer one first");
+    let first = crate::viewer::ViewId(1);
+    assert!(app(&mut p).pair_of(first).is_some());
+}
+
 // Albums
 
 #[test]

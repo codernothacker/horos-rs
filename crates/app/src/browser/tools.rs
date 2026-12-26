@@ -150,7 +150,6 @@ impl Browser {
 
     fn tool(&mut self, ui: &mut Ui, tool: Tool, cx: &mut BrowserContext) {
         let some = !self.selected().is_empty();
-        let one = self.selection.focus().is_some() && some;
         let (name, icon, enabled, hint) = match tool {
             Tool::Interval => return self.interval_tool(ui),
             Tool::Modality => return self.modality_tool(ui),
@@ -210,7 +209,12 @@ impl Browser {
                 !cx.open_studies.is_empty(),
                 "Bring Viewers windows to the front",
             ),
-            Tool::Viewer => ("2D Viewer", Icon::Viewer, one, "View selected study/series"),
+            Tool::Viewer => (
+                "2D Viewer",
+                Icon::Viewer,
+                some,
+                "View selected study/series",
+            ),
             Tool::Report => (
                 "Report",
                 Icon::Report,
@@ -247,7 +251,7 @@ impl Browser {
             Tool::Burn => self.burn(cx),
             Tool::Delete => self.delete_selection(),
             Tool::Viewers => cx.requests.push(Request::ShowViewers),
-            Tool::Viewer => self.open_selection(cx),
+            Tool::Viewer => self.open_selection(),
             Tool::Report => {
                 if let [study] = self.selected()[..] {
                     let command = Command::Reports(study);
@@ -352,12 +356,6 @@ impl Browser {
         match self.on_series {
             Some(_) => self.ask_delete_series(),
             None => self.ask_delete(),
-        }
-    }
-
-    pub(super) fn open_selection(&mut self, cx: &mut BrowserContext) {
-        if let Some((_, study)) = self.selection.focus() {
-            self.open(study, self.on_series, &mut cx.requests);
         }
     }
 

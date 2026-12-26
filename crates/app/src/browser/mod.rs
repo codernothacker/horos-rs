@@ -23,6 +23,7 @@ mod lower;
 mod menus;
 mod merge;
 mod names;
+mod opening;
 mod outline;
 mod pack;
 mod page;
@@ -238,6 +239,8 @@ pub struct Browser {
     columns: Vec<settings::Shown>,
     /// The new places of selected studies are not known yet, or not whether they are there.
     locating: bool,
+    /// What is selected is to be opened as soon as that is known.
+    opens: bool,
     go_to: Option<(u32, Reach)>,
     preview: Option<(StudyId, Result<Vec<SeriesRow>, String>)>,
     papers: Option<(StudyId, Papers)>,
@@ -324,6 +327,7 @@ impl Browser {
             selection: Selection::default(),
             columns: Vec::new(),
             locating: false,
+            opens: false,
             go_to: None,
             preview: None,
             papers: None,
@@ -566,6 +570,7 @@ impl Browser {
             && self.packing.is_none()
             && self.incoming.is_none()
             && !self.locating
+            && !self.opens
             && self.go_to.is_none()
             && !self.preview_due
             && !self.preview_waits
@@ -863,6 +868,7 @@ impl Browser {
         }
         self.follow_faces(services);
         self.go_on_finding();
+        self.go_on_opening();
         self.follow_large(services);
         if self.overview_due && !self.overview_waits {
             (self.overview_due, self.overview_waits) = (false, true);
@@ -919,6 +925,7 @@ impl Browser {
         }
         // What was clicked in this frame starts now, not with the next one.
         self.update(cx.services);
+        cx.requests.append(&mut self.outbox);
     }
 
     /// As in Horos: albums, sources and activity at the left, the list and beside it the

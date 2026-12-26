@@ -183,12 +183,7 @@ impl Browser {
             ui.label("Nothing selected");
             return;
         }
-        if let Some((_, study)) = self.selection.focus() {
-            let open = egui::Button::new("Open").shortcut_text(search::key("Enter"));
-            if ui.add(open).clicked() {
-                self.open(study, None, &mut cx.requests);
-            }
-        }
+        self.open_entries(ui, &studies);
         self.marked_entries(ui, cx);
         feature::study_entries(ui, cx.services, &studies);
         search::sub(ui, "Status", |ui| {

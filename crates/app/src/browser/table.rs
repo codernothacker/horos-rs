@@ -1014,10 +1014,8 @@ impl Browser {
         let page = (body.height() / row).max(2.0) as u32 - 1;
         self.move_keys(ui, total, page, typing);
         let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
-        if let Some((_, study)) = self.selection.focus()
-            && pressed(Modifiers::NONE, Key::Enter)
-        {
-            self.open(study, self.on_series, &mut cx.requests);
+        if (self.selection.focus().is_some() || typing) && pressed(Modifiers::NONE, Key::Enter) {
+            self.open_selection();
         }
         if typing {
             return;
