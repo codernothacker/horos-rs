@@ -1,6 +1,6 @@
 //! Which images are on which page, what is written around them, and the pages as dots.
 
-use crate::cell::{LINE, Picture, Style, Writer, compose, missing, scale, unseen, value};
+use crate::cell::{LINE, Picture, Style, Writer, compose, missing, scale, seen, unseen, value};
 use crate::draw::{Op, Target};
 use crate::marks::Unseen;
 use crate::paper::{Paper, Rect, Surface};
@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, CancelToken, FrameSource, Grid, Identity, LoadError, LoadedFrame,
+    ViewTransform,
 };
 
 /// Font size of the lines around the images, mm.
@@ -208,6 +209,13 @@ impl Film {
     pub fn on_page(&self, page: usize) -> impl Iterator<Item = (&Picture, Rect)> {
         let range = self.pages.get(page).cloned().unwrap_or_default();
         self.pictures[range].iter().zip(self.cells.iter().copied())
+    }
+
+    /// How the only image of a page lies in its place, with a millimetre of paper as the unit of
+    /// the screen. For what is written about a picture beside its pixels.
+    pub fn seen(&self, page: usize) -> Option<(Rect, ViewTransform)> {
+        let (picture, rect) = self.on_page(page).next()?;
+        Some((rect, seen(rect, picture, &self.layout)?))
     }
 
     /// What the sizes on a page mean.

@@ -445,6 +445,7 @@ fn key_images(
         same_part: false,
         shutter: true,
         smooth: true,
+        made: None,
     };
     let collected = collect(
         library,

@@ -23,6 +23,8 @@ trait System {
     fn execute(&self, verb: Option<&str>, file: &Path) -> Result<(), u32>;
     /// The window in which the user chooses a program.
     fn choose(&self, file: &Path) -> Result<(), u32>;
+    /// Its folder, with the file selected.
+    fn select(&self, file: &Path) -> Result<(), u32>;
 }
 
 /// As the file manager opens it.
@@ -55,6 +57,29 @@ fn folder_with(system: &impl System, folder: &Path) -> Result<(), String> {
     done.map_err(|code| format!("The folder could not be shown. {}", words(code)))
 }
 
+/// The file is only shown, whatever its name is.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn selected_with(system: &impl System, file: &Path) -> Result<(), String> {
+    if !file.is_file() {
+        return Err("The file of this image is not there any more.".into());
+    }
+    let done = system.select(&as_explorer_wants(file));
+    done.map_err(|code| format!("The folder could not be shown. {}", words(code)))
+}
+
+/// The shell knows no paths that begin with `\\?\`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn as_explorer_wants(file: &Path) -> std::borrow::Cow<'_, Path> {
+    let rest = file.to_str().and_then(|f| f.strip_prefix(r"\\?\"));
+    match rest {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => Path::new(&format!(r"\\{share}")).to_owned().into(),
+            None => Path::new(rest).into(),
+        },
+        None => file.into(),
+    }
+}
+
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn words(code: u32) -> String {
     let known = match code {
@@ -75,7 +100,7 @@ fn words(code: u32) -> String {
 }
 
 #[cfg(windows)]
-pub use windows::{open_file, open_folder};
+pub use windows::{open_file, open_folder, show_file};
 
 #[cfg(windows)]
 mod windows {
@@ -89,9 +114,9 @@ mod windows {
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use windows_sys::Win32::UI::Shell::{
-        ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW, OAIF_ALLOW_REGISTRATION, OAIF_EXEC,
-        OPENASINFO, SE_ERR_NOASSOC, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenWithDialog,
-        ShellExecuteExW,
+        ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW, ILCreateFromPathW, ILFree,
+        OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SE_ERR_NOASSOC, SEE_MASK_NOASYNC,
+        SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems, SHOpenWithDialog, ShellExecuteExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -172,6 +197,27 @@ mod windows {
                 error => Err(error.cast_unsigned() & 0xffff),
             }
         }
+
+        fn select(&self, file: &Path) -> Result<(), u32> {
+            let file = wide(file.as_os_str());
+            // SAFETY: the name ends with 0. Without a list of items the first argument is what
+            // is to be selected; it belongs to this function and is given back once.
+            unsafe {
+                let item = ILCreateFromPathW(file.as_ptr());
+                if item.is_null() {
+                    return Err(match GetLastError() {
+                        0 => 2,
+                        code => code,
+                    });
+                }
+                let done = SHOpenFolderAndSelectItems(item, 0, null(), 0);
+                ILFree(item);
+                match done {
+                    0.. => Ok(()),
+                    error => Err(error.cast_unsigned() & 0xffff),
+                }
+            }
+        }
     }
 
     enum Said {
@@ -218,6 +264,11 @@ mod windows {
         let folder = folder.to_owned();
         apart(asks, move |_| super::folder_with(&Real, &folder))
     }
+
+    pub fn show_file(file: &Path) -> Result<(), String> {
+        let file = file.to_owned();
+        apart(&mut || {}, move |_| super::selected_with(&Real, &file))
+    }
 }
 
 #[cfg(not(windows))]
@@ -239,6 +290,14 @@ pub fn open_folder(folder: &Path, _: &mut dyn FnMut()) -> Result<(), String> {
         Ok(status) if status.success() => Ok(()),
         _ => Err("The folder could not be shown.".into()),
     }
+}
+
+#[cfg(not(windows))]
+pub fn show_file(file: &Path) -> Result<(), String> {
+    if !file.is_file() {
+        return Err("The file of this image is not there any more.".into());
+    }
+    open_folder(file, &mut || {})
 }
 
 #[cfg(test)]
@@ -268,6 +327,12 @@ mod tests {
         fn choose(&self, _: &Path) -> Result<(), u32> {
             self.calls.borrow_mut().push("choose".into());
             self.choose
+        }
+
+        fn select(&self, file: &Path) -> Result<(), u32> {
+            let call = format!("select {}", file.display());
+            self.calls.borrow_mut().push(call);
+            self.execute
         }
     }
 
@@ -329,6 +394,41 @@ mod tests {
         assert!(folder_with(&fake, folder).unwrap_err().contains("folder"));
         let wanted = format!("Some(\"explore\") {}", folder.join("").display());
         assert_eq!(fake.calls.into_inner(), [wanted]);
+    }
+
+    #[test]
+    fn a_file_is_selected_and_never_opened() {
+        let folder = tempfile::tempdir().unwrap();
+        // Everything that a command line would take for something else.
+        let file = folder.path().join("a & b ^ %PATH% ,select 'c'.exe");
+        let fake = |execute| Fake {
+            known: true,
+            execute,
+            choose: Ok(()),
+            calls: RefCell::default(),
+        };
+        let system = fake(Ok(()));
+        let gone = selected_with(&system, &file).unwrap_err();
+        assert!(gone.contains("not there any more"), "{gone}");
+        assert_eq!(system.calls.borrow().len(), 0);
+        std::fs::write(&file, "x").unwrap();
+        selected_with(&system, &file).unwrap();
+        let wanted = format!("select {}", file.display());
+        assert_eq!(system.calls.into_inner(), [wanted]);
+        let refused = selected_with(&fake(Err(5)), &file).unwrap_err();
+        assert!(refused.contains("(error 5)") && !refused.contains("PATH"));
+    }
+
+    #[test]
+    fn long_forms_of_paths_become_those_of_the_shell() {
+        for (long, short) in [
+            (r"\\?\D:\data\1.dcm", r"D:\data\1.dcm"),
+            (r"\\?\UNC\server\share\1.dcm", r"\\server\share\1.dcm"),
+            (r"D:\data\1.dcm", r"D:\data\1.dcm"),
+            ("/data/1.dcm", "/data/1.dcm"),
+        ] {
+            assert_eq!(&*as_explorer_wants(Path::new(long)), Path::new(short));
+        }
     }
 
     #[cfg(windows)]

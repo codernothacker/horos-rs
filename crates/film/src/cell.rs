@@ -10,8 +10,8 @@ use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, COVERED, COVERED_BY_FILE,
     Clut, Corner, Covering, FitLine, Fitted, FrameHeader, FrameMaker, Identity, ImageInfo,
-    Interpolation, LoadedFrame, Rect as Area, ViewTransform, Viewport, Zoom, annotation_lines,
-    color_table, fit_text, header_edge_labels, scale_bar,
+    Interpolation, JoinedHow, LoadedFrame, Rect as Area, ViewTransform, Viewport, Zoom,
+    annotation_lines, color_table, fit_text, header_edge_labels, scale_bar,
 };
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
@@ -250,16 +250,8 @@ pub(crate) fn compose(
     true
 }
 
-/// What will be missing of the drawings of the user. The image is not read for this.
-pub(crate) fn unseen(
-    texts: &mut Typesetter,
-    rect: Rect,
-    picture: &Picture,
-    layout: &Layout,
-) -> Unseen {
-    if picture.marks.is_empty() {
-        return Unseen::default();
-    }
+/// The viewport with what the header says of the image.
+fn with_header(picture: &Picture) -> Viewport {
     let header = &*picture.header;
     let info = ImageInfo {
         size: [header.width, header.height],
@@ -271,9 +263,30 @@ pub(crate) fn unseen(
         usual: None,
         fractional: false,
     };
-    let viewport = picture
-        .viewport
-        .showing(picture.viewport.state().frame, info);
+    let frame = picture.viewport.state().frame;
+    picture.viewport.showing(frame, info)
+}
+
+/// As [`compose`] places the image. It is not read for this.
+pub(crate) fn seen(rect: Rect, picture: &Picture, layout: &Layout) -> Option<ViewTransform> {
+    let header = &*picture.header;
+    let scale = scale(header, layout.scaling);
+    let size = [rect.width, rect.height];
+    view(&with_header(picture), header, scale, size)
+}
+
+/// What will be missing of the drawings of the user. The image is not read for this.
+pub(crate) fn unseen(
+    texts: &mut Typesetter,
+    rect: Rect,
+    picture: &Picture,
+    layout: &Layout,
+) -> Unseen {
+    if picture.marks.is_empty() {
+        return Unseen::default();
+    }
+    let header = &*picture.header;
+    let viewport = with_header(picture);
     let scale = scale(header, layout.scaling);
     let Some(view) = view(&viewport, header, scale, [rect.width, rect.height]) else {
         return Unseen {
@@ -334,7 +347,9 @@ fn notes(
         out(*x, rect.width) || out(*y, rect.height)
     });
     let mut notes: Vec<Cow<'static, str>> = Vec::new();
+    let computed = header.joined.as_ref().map(|j| j.how) == Some(JoinedHow::Computed);
     match scale {
+        Scale::Unknown if computed => notes.push("Not to scale: no single scale in it".into()),
         Scale::Unknown => notes.push("Not to scale: size of the pixels unknown".into()),
         Scale::TrueAtDetector => {
             notes.push("True size at the detector, not in the patient".into());
@@ -349,7 +364,7 @@ fn notes(
     }
     notes.extend(header.done_to_it().into_iter().map(Cow::Owned));
     let edits = header.edits.as_ref().is_some_and(|e| e.changes_pixels());
-    if marks && (edits || header.joined.is_some()) {
+    if marks && (edits || header.joined.is_some() && !computed) {
         notes.push("ROIs measure the values before these changes".into());
     }
     if let Some(by_hand) = covered {

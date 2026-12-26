@@ -218,6 +218,19 @@ fn click_print(p: &mut Program) {
     tool(p, "Print or save as PDF");
 }
 
+/// What the page says while it is drawn must not change the size of the page.
+#[test]
+fn the_preview_comes_in_a_narrow_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), None);
+    for width in [560.0, 600.0, 640.0, 680.0] {
+        p.set_size(eframe::egui::vec2(width, 560.0));
+        let study = study(&mut p, "EX-6000");
+        ask(&mut p, study, None);
+        assert_eq!(page(app(&mut p)).trouble(), None, "{width}");
+    }
+}
+
 #[test]
 fn a_study_is_printed_as_the_preview_shows_it() {
     let folder = tempfile::tempdir().unwrap();

@@ -161,6 +161,7 @@ fn only_named_settings_are_written() {
         ".browser.clean.free_gigabytes",
         ".browser.clean.older_than_days",
         ".browser.clean.unopened_for_days",
+        ".captures.height",
         ".images.format",
         ".images.height",
         ".keys",

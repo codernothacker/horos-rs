@@ -16,6 +16,7 @@ use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::films;
 use crate::flow::{Flow, Outcome};
+use crate::handout::Handout;
 use crate::handover::{self, Desk, Paths, Start};
 use crate::hero::Heroes;
 use crate::look::{self, search::Search};
@@ -595,6 +596,7 @@ pub struct App {
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
+    pub handout: Handout,
     pub backups: Backups,
     completion: Completion,
     /// Since when the program waits for work before it ends.
@@ -683,6 +685,7 @@ impl App {
             stage: None,
             full_screen: None,
             features: Features::default(),
+            handout: Handout::default(),
             backups: Backups::default(),
             completion: Completion::default(),
             closing: None,
@@ -1759,6 +1762,20 @@ impl App {
                 features.get_mut(*kind).logic(cx);
             }
         });
+        match self.features.movie.copied.take() {
+            Some(Ok(copied)) => {
+                // What was said about the former one is not true for long.
+                (self.notice, self.trouble) = (None, None);
+                self.handout.copy(copied);
+            }
+            Some(Err(why)) => (self.notice, self.trouble) = (None, Some(why)),
+            None => {}
+        }
+        match self.handout.logic(&self.tasks) {
+            Some(Ok(text)) => (self.notice, self.trouble) = (Some(text), None),
+            Some(Err(why)) => (self.notice, self.trouble) = (None, Some(why)),
+            None => {}
+        }
         if let Shelf::Open(library) = &self.shelf
             && self.closing.is_none()
         {
@@ -2382,6 +2399,7 @@ impl App {
                 }
             }
             ViewRequest::LibraryChanged => self.browser.refresh(),
+            ViewRequest::Copy => self.copy_image(id, false),
             ViewRequest::SaveSettings => self.save_settings(),
             ViewRequest::Search => self.search_from(id),
             ViewRequest::MenuBar => self.toggle_menu_bar(self.window_of(Tab::View(id))),
@@ -2461,7 +2479,9 @@ impl App {
                 };
                 if let Command::Print { study, .. }
                 | Command::Movie { study, .. }
-                | Command::Images { study, .. } = inner
+                | Command::Images { study, .. }
+                | Command::Capture { study, .. }
+                | Command::Copy { study, .. } = inner
                 {
                     // As they are now, not as they were saved last.
                     let view = self.views.values().find(|v| v.study == *study);

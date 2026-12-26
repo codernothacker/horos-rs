@@ -57,6 +57,43 @@ fn pair(p: Point) -> [f64; 2] {
 }
 
 impl Drawing {
+    /// A measurement that was not made on an image but in a volume, in pixels of the picture.
+    /// `dashed` when it lies beside the plane.
+    pub fn in_volume(
+        points: Vec<[f64; 2]>,
+        dashed: bool,
+        values: Vec<String>,
+        color: [u8; 3],
+    ) -> Self {
+        let (width, alpha) = (1.6, 1.0);
+        let outline = match points[..] {
+            [at] => Mark::Ring {
+                at,
+                width,
+                color,
+                alpha,
+            },
+            _ => Mark::Line {
+                points: points.clone(),
+                closed: false,
+                ends: Ends::Plain,
+                dashed,
+                width,
+                color,
+                alpha,
+            },
+        };
+        Self {
+            outline: vec![outline],
+            around: points,
+            name: None,
+            values,
+            color,
+            moved: None,
+            is_text: false,
+        }
+    }
+
     /// `to_image` turns a way in points on the screen into one on the image.
     fn new(
         entry: &Entry,

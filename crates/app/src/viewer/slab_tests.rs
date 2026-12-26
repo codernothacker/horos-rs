@@ -211,6 +211,7 @@ fn a_slab_comes_back_and_is_printed_as_a_slab() {
             same_part: true,
             shutter: true,
             smooth: true,
+            made: None,
         };
         crate::print::collect::collect(
             &library,

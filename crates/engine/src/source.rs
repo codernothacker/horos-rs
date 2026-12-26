@@ -150,6 +150,9 @@ pub enum JoinedHow {
     Times,
     /// It is one of the three colours of the image.
     Colour,
+    /// The image itself was computed, as a plane through a volume or a picture of one. The
+    /// words say what it is, and there may be one series in it or two.
+    Computed,
 }
 
 impl Default for FrameHeader {
@@ -422,6 +425,52 @@ impl DicomSource {
             .map(|(factor, _)| factor)
     }
 
+    /// The first frame of a file that is not on the disk.
+    pub fn decode_bytes(&self, bytes: Vec<u8>) -> Result<LoadedFrame, LoadError> {
+        let file = DicomFile::from_bytes(bytes).map_err(LoadError::decode)?;
+        self.load(&OpenFile::new(file), 0, &CancelToken::default())
+    }
+
+    fn load(
+        &self,
+        open: &OpenFile,
+        frame: u32,
+        cancel: &CancelToken,
+    ) -> Result<LoadedFrame, LoadError> {
+        let header = self.frame_header(open, frame)?;
+        cancel.check()?;
+        let mut decoded = open.file.decode_frame(frame).map_err(LoadError::decode)?;
+        cancel.check()?;
+        if let (Some(factor), Pixels::Gray(values)) = (self.conversion(open), &decoded.pixels) {
+            if factor != 1.0 {
+                let scale = |v: &f32| (f64::from(*v) * factor) as f32;
+                decoded.pixels = Pixels::Gray(values.iter().map(scale).collect());
+            }
+            decoded.default_window = decoded
+                .default_window
+                .map(|w| suv_window(w, decoded.voi_function, factor).window);
+            decoded.voi_function = VoiFunction::LinearExact;
+            // Its input is the stored unit, not SUV.
+            decoded.voi_lut = None;
+        }
+        let mut loaded = LoadedFrame::new(decoded, Arc::new(header));
+        match open.file.overlays(frame) {
+            Ok(mut overlays) => {
+                let shutter = loaded.header.shutter.as_ref();
+                let shapes = shutter.map_or(&[][..], |s| &s.shapes);
+                // This one is no drawing.
+                let is_shutter = |o: &Overlay| {
+                    let same = |s: &_| matches!(s, ShutterShape::Bitmap(b) if b.group == o.group);
+                    shapes.iter().any(same)
+                };
+                overlays.retain(|o| !is_shutter(o));
+                loaded.overlays = overlays;
+            }
+            Err(e) => loaded.overlay_error = Some(e.to_string()),
+        }
+        Ok(loaded)
+    }
+
     fn frame_header(&self, open: &OpenFile, frame: u32) -> Result<FrameHeader, LoadError> {
         let info = open.file.frame_info(frame).map_err(LoadError::decode)?;
         let image = open.file.image().map_err(LoadError::decode)?;
@@ -511,42 +560,12 @@ impl FrameSource for DicomSource {
     fn decode(&self, frame: &FrameRef, cancel: &CancelToken) -> Result<LoadedFrame, LoadError> {
         cancel.check()?;
         let open = self.open(&frame.path)?;
-        let header = self.frame_header(&open, frame.frame)?;
-        cancel.check()?;
-        let mut decoded = open.file.decode_frame(frame.frame).map_err(|e| {
+        let loaded = self.load(&open, frame.frame, cancel);
+        if matches!(loaded, Err(LoadError::Decode(_))) {
             // The file may have been replaced since its header was read.
             self.forget(&frame.path);
-            LoadError::decode(e)
-        })?;
-        cancel.check()?;
-        if let (Some(factor), Pixels::Gray(values)) = (self.conversion(&open), &decoded.pixels) {
-            if factor != 1.0 {
-                let scale = |v: &f32| (f64::from(*v) * factor) as f32;
-                decoded.pixels = Pixels::Gray(values.iter().map(scale).collect());
-            }
-            decoded.default_window = decoded
-                .default_window
-                .map(|w| suv_window(w, decoded.voi_function, factor).window);
-            decoded.voi_function = VoiFunction::LinearExact;
-            // Its input is the stored unit, not SUV.
-            decoded.voi_lut = None;
         }
-        let mut loaded = LoadedFrame::new(decoded, Arc::new(header));
-        match open.file.overlays(frame.frame) {
-            Ok(mut overlays) => {
-                let shutter = loaded.header.shutter.as_ref();
-                let shapes = shutter.map_or(&[][..], |s| &s.shapes);
-                // This one is no drawing.
-                let is_shutter = |o: &Overlay| {
-                    let same = |s: &_| matches!(s, ShutterShape::Bitmap(b) if b.group == o.group);
-                    shapes.iter().any(same)
-                };
-                overlays.retain(|o| !is_shutter(o));
-                loaded.overlays = overlays;
-            }
-            Err(e) => loaded.overlay_error = Some(e.to_string()),
-        }
-        Ok(loaded)
+        loaded
     }
 }
 

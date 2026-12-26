@@ -665,6 +665,16 @@ fn refusals_folds_and_the_edge_of_the_volume_are_shown() {
     assert!((edge - data::RADIUS).abs() < 1.0, "{edge}");
     assert!(p.query_by_label_contains("Bend too tight").is_some());
     assert!(p.query_by_label_contains("outside the volume").is_some());
+    // A picture for elsewhere has neither stripes nor colours, and does not speak of them.
+    let window = window(&mut p, tab);
+    let scene = window.planes.scene().unwrap();
+    let marks = super::save::curved(scene, &window.curve).unwrap().marks;
+    let words = marks.join("\n");
+    assert!(
+        !words.contains("striped") && !words.contains("Blue"),
+        "{words}"
+    );
+    assert!(words.contains("Black parts are outside the volume, or there the path bends too much"));
 }
 
 /// The path comes back with the session, and the volume of an MPR window is used again.
@@ -987,4 +997,52 @@ fn a_path_is_kept_in_a_file() {
     testing::open_menu(&mut p, "Path File");
     assert!(p.query_by_label("Save curved path...").is_some());
     assert!(p.query_by_label("Open curved path...").is_some());
+}
+
+/// Both have a page for the paper. Only the cross sections have one scale.
+#[test]
+fn a_curved_view_is_never_printed_in_true_size() {
+    use crate::made::To;
+    use viewer_film::Scale;
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    app(&mut p).settings_mut().print.true_size = true;
+    let sections = curve(&mut p, tab).sections().iter().flatten().count();
+    app(&mut p).request(Request::To(
+        FeatureKind::Cpr,
+        Command::HandOn(tab, To::Paper),
+    ));
+    let mut scales = Vec::new();
+    for page in 0..2 {
+        until(&mut p, "the pages", |a| {
+            let pages = &a.features.print.pages;
+            pages.len() == page + 1 && pages.values().all(|p| p.settled())
+        });
+        let pages = &app(&mut p).features.print.pages;
+        let last = pages.values().last().unwrap();
+        assert_eq!(last.trouble(), None);
+        let film = last.film().unwrap();
+        let all = (0..film.pages()).flat_map(|p| film.scales(p));
+        scales.push(all.collect::<Vec<_>>());
+        if page == 0 {
+            p.run_steps(2);
+            p.get_by_label_contains("no single scale");
+            use egui_kittest::kittest::NodeT;
+            // Nothing is offered that would do nothing, and other images keep the choice.
+            assert!(p.get_by_label("True size").accesskit_node().is_disabled());
+            assert!(p.query_by_label("Measurements").is_none());
+            let page = app(&mut p).features.print.pages.values().last().unwrap();
+            assert!(page.form.true_size);
+            let window = window(&mut p, tab);
+            let scene = window.planes.scene().unwrap();
+            let made = super::save::sections_picture(scene, &window.curve).unwrap();
+            app(&mut p).with_features(|_, cx| crate::made::hand_on(made, To::Paper, cx.services));
+            p.run_steps(2);
+        }
+    }
+    assert_eq!(scales[0], [Scale::Fitted]);
+    assert_eq!(scales[1], vec![Scale::True; sections]);
+    assert!(sections > 1);
 }
