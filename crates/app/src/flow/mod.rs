@@ -12,6 +12,7 @@ mod compare;
 mod cpr;
 mod data;
 mod fly;
+mod formats;
 mod fused3d;
 mod handover;
 mod home;
@@ -517,6 +518,7 @@ impl Flow {
             FlowPart::Images => images::steps(),
             FlowPart::Home => home::steps(),
             FlowPart::Data => data::steps(),
+            FlowPart::Formats => formats::steps(),
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
             FlowPart::Arrange => arrange::steps(),

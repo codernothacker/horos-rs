@@ -185,6 +185,8 @@ pub struct Nifti {
     /// From volume to volume, ms, when the file says it.
     pub interval: Option<f64>,
     pub scale: Option<Scale>,
+    /// Least and greatest value to be shown, when the file says it.
+    pub shown: Option<[f64; 2]>,
     pub unit: Unit,
     /// Those that the file has, the one of the scanner first. Never empty.
     pub places: Vec<Placed>,
@@ -269,6 +271,7 @@ struct Fields {
     offset: f64,
     slope: f64,
     intercept: f64,
+    shown: [f64; 2],
     units: i64,
     qform: i64,
     sform: i64,
@@ -299,6 +302,7 @@ impl Fields {
                 offset: h.f32(108),
                 slope: h.f32(112),
                 intercept: h.f32(116),
+                shown: [h.f32(128), h.f32(124)],
                 units: h.bytes.get(123).copied().unwrap_or(0).into(),
                 qform: h.i16(252),
                 sform: h.i16(254),
@@ -321,6 +325,7 @@ impl Fields {
                 offset: h.i64(168) as f64,
                 slope: h.f64(176),
                 intercept: h.f64(184),
+                shown: [h.f64(200), h.f64(192)],
                 units: h.i32(500),
                 qform: h.i32(344),
                 sform: h.i32(348),
@@ -477,18 +482,17 @@ fn partner(path: &Path, ending: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The header that belongs to a file with values alone.
+pub fn header_of(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let is_values = name.ends_with(".img") || name.ends_with(".img.gz");
+    is_values.then(|| partner(path, "hdr"))?
+}
+
 impl Nifti {
     /// Also gives the file with the header, when `path` is the other one of a pair.
     pub fn open(path: &Path) -> Result<(PathBuf, Self)> {
-        let is_values = |p: &Path| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            let name = name.to_ascii_lowercase();
-            name.ends_with(".img") || name.ends_with(".img.gz")
-        };
-        let path = match is_values(path) {
-            true => partner(path, "hdr").ok_or(Error::NoHeader)?,
-            false => path.to_owned(),
-        };
+        let path = header_of(path).unwrap_or(path.to_owned());
         let packed = is_packed(&path)?;
         let mut bytes = Vec::new();
         reader(&path, packed)?
@@ -629,6 +633,7 @@ impl Nifti {
             times,
             interval,
             scale: (scaled && !plain && !colour).then_some(scale),
+            shown: Some(f.shown).filter(|[a, b]| a.is_finite() && b.is_finite() && a < b),
             unit,
             places,
             stored,
@@ -757,9 +762,43 @@ impl Nifti {
         })
     }
 
-    /// As it will be stored, in the usual place.
-    pub fn picture(&self, image: u64, cancel: &AtomicBool) -> Result<Picture> {
-        let turned = self.usual().grid.map_or([false; 2], |g| g.turned);
+    /// The one that was chosen, or the usual one.
+    pub fn place(&self, chosen: Option<PlaceFrom>) -> &Placed {
+        chosen.map_or(self.usual(), |from| self.placed(from))
+    }
+
+    /// Least and greatest value to be shown: those of the file, or those of three images of the
+    /// first volume. The first image is often empty, and would give no window for the others.
+    pub(crate) fn window(&self, cancel: &AtomicBool) -> Result<Option<[f64; 2]>> {
+        if self.shown.is_some() || self.kind() == ValueKind::Rgb8 {
+            return Ok(self.shown.filter(|_| self.kind() != ValueKind::Rgb8));
+        }
+        let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+        let mut images = [1, 2, 3].map(|n| u64::from(self.slices) * n / 4).to_vec();
+        images.dedup();
+        for image in images {
+            let picture = self.from(image, cancel)?.next([false; 2])?;
+            let values = picture.bytes.chunks_exact(self.kind().sample());
+            for value in values.map(|b| picture::value(self.kind(), b)) {
+                if value.is_finite() {
+                    range = [range[0].min(value), range[1].max(value)];
+                }
+            }
+        }
+        let scale = self.scale.filter(|_| self.keeps_scale());
+        let [a, b] = range.map(|v| scale.map_or(v, |s| v * s.slope + s.intercept));
+        let range = [a.min(b), a.max(b)];
+        Ok(Some(range).filter(|[a, b]| (b - a).is_finite() && a < b))
+    }
+
+    /// As it will be stored.
+    pub fn picture(
+        &self,
+        image: u64,
+        place: Option<PlaceFrom>,
+        cancel: &AtomicBool,
+    ) -> Result<Picture> {
+        let turned = self.place(place).grid.map_or([false; 2], |g| g.turned);
         self.from(image, cancel)?.next(turned)
     }
 }
@@ -804,7 +843,7 @@ impl Values<'_> {
         let scale = n.scale.filter(|_| !n.keeps_scale());
         let scaled = |v: f64| scale.map_or(v, |s| v * s.slope + s.intercept);
         let bytes = match (n.stored, scale) {
-            (Stored::Rgba, _) => picture::on_white::<4>(bytes, &mut changes),
+            (Stored::Rgba, _) => picture::on_white::<4>(bytes, false, &mut changes),
             (Stored::I64, _) => exact(bytes, |b| i64::from_le_bytes(b).into())?
                 .flat_map(|v| scaled(v).to_le_bytes())
                 .collect(),

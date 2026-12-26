@@ -215,6 +215,43 @@ fn what_a_volume_says_beside_its_values() {
     assert_eq!(spacing, [900.0, 1100.0]);
 }
 
+/// All images of a volume get the same window, also when the first ones are empty.
+#[test]
+fn a_volume_has_one_window() {
+    let window = |source: &Source| {
+        let files = make(&[(source, None)], &about()).unwrap();
+        let all = files
+            .iter()
+            .map(|f| f.frame_info(0).unwrap().window.unwrap());
+        let all: Vec<_> = all.map(|w| [w.center, w.width]).collect();
+        assert!(all.iter().all(|w| *w == all[0]));
+        [all[0][0] - all[0][1] / 2.0, all[0][0] + all[0][1] / 2.0]
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| (0..2).all(|i| (a[i] - b[i]).abs() < 1e-5);
+    let folder = tempfile::tempdir().unwrap();
+    // 60 values, from -20 in steps of 3, and from 1 in steps of 0.37.
+    let scaled = |n: f64| (n * 3.0 - 20.0) * 0.0123_f32 as f64 - 7.5;
+    let axial = Source::open(&data("axial.nii")).unwrap();
+    assert!(
+        near(window(&axial), [scaled(0.0), scaled(59.0)]),
+        "{:?}",
+        window(&axial)
+    );
+    let floats = Source::open(&data("oblique.nii.gz")).unwrap();
+    assert!(
+        near(window(&floats), [1.0, 1.0 + 59.0 * 0.37]),
+        "{:?}",
+        window(&floats)
+    );
+    // What the file says goes before.
+    let mut bytes = std::fs::read(data("axial.nii")).unwrap();
+    bytes[124..128].copy_from_slice(&50_f32.to_le_bytes());
+    bytes[128..132].copy_from_slice(&(-10_f32).to_le_bytes());
+    let path = folder.path().join("a.nii");
+    std::fs::write(&path, bytes).unwrap();
+    assert!(near(window(&Source::open(&path).unwrap()), [-10.0, 50.0]));
+}
+
 #[test]
 fn pictures_have_the_values_that_another_program_reads() {
     for (name, pages) in expected("pictures") {
@@ -230,7 +267,7 @@ fn pictures_have_the_values_that_another_program_reads() {
                 shape[..2],
                 "{name}"
             );
-            let picture = source.picture(i as u64, &no()).unwrap();
+            let picture = source.picture(i as u64, None, &no()).unwrap();
             assert_eq!(
                 [picture.height, picture.width].map(f64::from)[..],
                 shape[..2],
@@ -419,7 +456,10 @@ fn what_is_no_file_for_this() {
     let packed = std::fs::read(data("oblique.nii.gz")).unwrap();
     std::fs::write(&path, &packed[..packed.len() - 40]).unwrap();
     if let Ok(source) = Source::open(&path) {
-        assert!(matches!(source.picture(2, &no()), Err(Error::Damaged)));
+        assert!(matches!(
+            source.picture(2, None, &no()),
+            Err(Error::Damaged)
+        ));
         assert!(matches!(
             make(&[(&source, None)], &about()),
             Err(Error::Damaged)
@@ -441,7 +481,7 @@ fn damaged_files_end_in_errors() {
             std::fs::write(&path, bytes).unwrap();
             if let Ok(source) = Source::open(&path) {
                 assert!(source.images() <= MAX_IMAGES);
-                let _ = source.picture(source.images().saturating_sub(1), &no());
+                let _ = source.picture(source.images().saturating_sub(1), None, &no());
             }
         };
         for end in (0..good.len()).step_by(good.len() / 23 + 1) {
@@ -480,4 +520,51 @@ fn numbers_fit_into_16_letters() {
         assert!((back - n).abs() <= n.abs() * 1e-8, "{n}: {text}");
     }
     assert_eq!(object::decimal(-0.0), "0");
+}
+
+/// The other files of a study have their own words for it, also in another character set.
+#[test]
+fn files_are_added_to_a_study_with_its_own_words() {
+    let source = Source::open(&data("grey.png")).unwrap();
+    let mut first = about();
+    first.patient.name = "Müller^Zoë".into();
+    first.patient.issuer = "Here".into();
+    first.study.accession = "A 7".into();
+    first.study.time = "0815".into();
+    let there = make(&[(&source, None)], &first).unwrap();
+    let (patient, study) = known(&there[0]).unwrap();
+    assert_eq!(patient, first.patient);
+    let mut next = About {
+        patient,
+        study,
+        ..about()
+    };
+    let uid = next.study.uid.take();
+    assert_eq!(next.study, first.study);
+    next.study.uid = uid.clone();
+    let more = make(&[(&source, None)], &next).unwrap();
+    assert_eq!(known(&more[0]), known(&there[0]));
+    assert_eq!(of(&more[0], tags::STUDY_INSTANCE_UID), uid.unwrap());
+}
+
+#[test]
+fn files_of_this_kind_are_known_by_their_names() {
+    let folder = tempfile::tempdir().unwrap();
+    let place = |name: &str| folder.path().join(name);
+    for (name, kind) in [
+        ("a.JPG", Some(Kind::Jpeg)),
+        ("a.b.tiff", Some(Kind::Tiff)),
+        ("a.nii.gz", Some(Kind::Nifti)),
+        ("a.gz", None),
+        ("a.dcm", None),
+        ("a.img", None),
+        ("nii", None),
+    ] {
+        assert_eq!(Kind::of_file(&place(name)), kind, "{name}");
+    }
+    std::fs::write(place("a.hdr"), "").unwrap();
+    assert_eq!(Kind::of_file(&place("a.img")), Some(Kind::Nifti));
+    let dicom = [&[0; 128][..], b"DICM", &[0; 9]].concat();
+    std::fs::write(place("b.jpg"), dicom).unwrap();
+    assert!(matches!(Source::open(&place("b.jpg")), Err(Error::IsDicom)));
 }

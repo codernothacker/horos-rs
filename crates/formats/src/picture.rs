@@ -104,15 +104,15 @@ pub fn read(path: &Path, kind: Kind) -> Result<Picture> {
         ColorType::L8 => (ValueKind::U8, bytes),
         ColorType::L16 => (ValueKind::U16, gray(&wide(bytes))),
         ColorType::Rgb8 => (ValueKind::Rgb8, bytes),
-        ColorType::La8 => (ValueKind::U8, on_white::<2>(&bytes, &mut changes)),
-        ColorType::Rgba8 => (ValueKind::Rgb8, on_white::<4>(&bytes, &mut changes)),
+        ColorType::La8 => (ValueKind::U8, on_white::<2>(&bytes, false, &mut changes)),
+        ColorType::Rgba8 => (ValueKind::Rgb8, on_white::<4>(&bytes, false, &mut changes)),
         ColorType::La16 => {
-            let all = on_white_wide::<2>(&wide(bytes), &mut changes);
+            let all = on_white_wide::<2>(&wide(bytes), false, &mut changes);
             (ValueKind::U16, gray(&all))
         }
         ColorType::Rgb16 => (ValueKind::Rgb8, narrow(&wide(bytes), &mut changes)),
         ColorType::Rgba16 => {
-            let all = on_white_wide::<4>(&wide(bytes), &mut changes);
+            let all = on_white_wide::<4>(&wide(bytes), false, &mut changes);
             (ValueKind::Rgb8, narrow(&all, &mut changes))
         }
         _ => return Err(Error::Unsupported("the kind of its colours")),
@@ -134,32 +134,44 @@ pub fn read(path: &Path, kind: Kind) -> Result<Picture> {
 }
 
 /// What is seen of a value before white, rounded.
-fn over(value: u32, alpha: u32, most: u32) -> u32 {
+fn over(value: u32, alpha: u32, most: u32, mixed: bool) -> u32 {
+    if mixed {
+        return (value + most - alpha).min(most);
+    }
     let [value, alpha, most] = [value, alpha, most].map(u64::from);
     ((value * alpha + most * (most - alpha) + most / 2) / most) as u32
 }
 
-/// Without the last of `N` values, which says how much is seen of the pixel.
-pub fn on_white<const N: usize>(bytes: &[u8], changes: &mut Vec<&'static str>) -> Vec<u8> {
+/// Without the last of `N` values, which says how much is seen of the pixel:
+/// colours in front of white. With `mixed` they were multiplied with how much is seen of them.
+pub fn on_white<const N: usize>(
+    bytes: &[u8],
+    mixed: bool,
+    changes: &mut Vec<&'static str>,
+) -> Vec<u8> {
     let pixels = bytes.as_chunks::<N>().0;
     if pixels.iter().any(|p| p[N - 1] < 255) {
         changes.push(ON_WHITE);
     }
     let one = |p: &[u8; N]| {
         let p = *p;
-        (0..N - 1).map(move |i| over(p[i].into(), p[N - 1].into(), 255) as u8)
+        (0..N - 1).map(move |i| over(p[i].into(), p[N - 1].into(), 255, mixed) as u8)
     };
     pixels.iter().flat_map(one).collect()
 }
 
-pub fn on_white_wide<const N: usize>(all: &[u16], changes: &mut Vec<&'static str>) -> Vec<u16> {
+pub fn on_white_wide<const N: usize>(
+    all: &[u16],
+    mixed: bool,
+    changes: &mut Vec<&'static str>,
+) -> Vec<u16> {
     let pixels = all.as_chunks::<N>().0;
     if pixels.iter().any(|p| p[N - 1] < u16::MAX) {
         changes.push(ON_WHITE);
     }
     let one = |p: &[u16; N]| {
         let p = *p;
-        (0..N - 1).map(move |i| over(p[i].into(), p[N - 1].into(), 65_535) as u16)
+        (0..N - 1).map(move |i| over(p[i].into(), p[N - 1].into(), 65_535, mixed) as u16)
     };
     pixels.iter().flat_map(one).collect()
 }

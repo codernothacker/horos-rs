@@ -45,7 +45,7 @@ const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Entries of the menu bar without a key in this program: the menus that they are in, and
 /// their name there. Only words of the program, as names of studies are in menus as well.
-pub const FUNCTIONS: [(&str, &[&str], &str); 22] = [
+pub const FUNCTIONS: [(&str, &[&str], &str); 23] = [
     ("menu.patient.next", &["2D Viewer"], "Next Patient"),
     ("menu.patient.before", &["2D Viewer"], "Previous Patient"),
     ("menu.mpr", &["3D Viewer"], "3D MPR"),
@@ -77,6 +77,11 @@ pub const FUNCTIONS: [(&str, &[&str], &str); 22] = [
         "menu.import.folder",
         &["File", "Import"],
         "Import Folder\u{2026}",
+    ),
+    (
+        "menu.import.formats",
+        &["File", "Import"],
+        "Import Pictures, PDF or NIfTI\u{2026}",
     ),
     (
         "menu.auto_query",

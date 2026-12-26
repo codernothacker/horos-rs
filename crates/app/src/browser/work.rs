@@ -112,6 +112,14 @@ pub enum Done {
     ListSaved(Option<std::result::Result<usize, String>>),
     /// To be imported as raw data.
     RawFile(Option<PathBuf>),
+    /// To be imported as files that are no DICOM files.
+    FormatsFiles(Vec<PathBuf>),
+    /// How many were asked for, and what is in them.
+    FormatsOpened(usize, super::formats::Opened),
+    /// What the files of the selected study say about it.
+    FormatsStudy(StudyId, Box<super::formats::Said>),
+    /// `None` when another one is wanted meanwhile.
+    FormatsPicture(Option<std::result::Result<RawPreview, String>>),
     RawPicture(std::result::Result<RawPreview, String>),
     /// See [`super::incoming`].
     CameIn(Option<std::result::Result<PathBuf, String>>),
@@ -372,6 +380,10 @@ impl Browser {
                 );
             }
             Done::RawPicture(picture) => self.raw_picture = Some(picture),
+            Done::FormatsFiles(paths) => self.open_formats(paths),
+            Done::FormatsOpened(asked, opened) => self.formats_opened(asked, opened),
+            Done::FormatsStudy(study, said) => self.formats_study(study, *said),
+            Done::FormatsPicture(picture) => self.formats_picture = Some(picture),
             Done::CameIn(result) => self.came_in(result),
             Done::Paper(None) => {}
             Done::PaperAsked => self.say(crate::shell::ASKS, false),

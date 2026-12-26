@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 pub use nifti::{Grid, Nifti, PlaceFrom, Placed, Scale, Unit};
-pub use object::{About, Patient, Study, write};
+pub use object::{About, Patient, Study, known, write};
 pub use viewer_dicom_core::{RawKind as ValueKind, RawPreview as Preview};
 
 /// Largest TIFF file, which may have many pages. BigTIFF files can be larger, but nobody waits
@@ -64,6 +64,8 @@ pub enum Error {
     Page(usize, Box<Error>),
     #[error("the position of the images cannot be used: {0}")]
     Place(&'static str),
+    #[error("it is a DICOM file already")]
+    IsDicom,
     #[error("the file changed while it was read")]
     Changed,
     #[error("cancelled")]
@@ -121,6 +123,11 @@ impl Kind {
             _ if ends(&[".nii", ".nii.gz", ".hdr", ".hdr.gz"]) => Self::Nifti,
             _ => return None,
         })
+    }
+
+    /// As [`Self::of_name`]. An `.img` can be anything, so there has to be a header beside it.
+    pub fn of_file(path: &Path) -> Option<Self> {
+        Self::of_name(path).or_else(|| nifti::header_of(path).map(|_| Self::Nifti))
     }
 
     fn of_start(start: &[u8]) -> Option<Self> {
@@ -212,8 +219,11 @@ impl Source {
             return Err(Error::Unknown);
         }
         let mut start = Vec::new();
-        file.by_ref().take(16).read_to_end(&mut start)?;
+        file.by_ref().take(132).read_to_end(&mut start)?;
         drop(file);
+        if start.get(128..) == Some(b"DICM") {
+            return Err(Error::IsDicom);
+        }
         let (mut path, mut stamp) = (path.to_owned(), Stamp::of(&about));
         let mut notes = Vec::new();
         let kind = Kind::of_start(&start).unwrap_or(Kind::Nifti);
@@ -290,8 +300,13 @@ impl Source {
         }
     }
 
-    /// An image from 0, as [`write`] will store it.
-    pub fn picture(&self, image: u64, cancel: &AtomicBool) -> Result<Picture> {
+    /// An image from 0, as [`write`] will store it with this place.
+    pub fn picture(
+        &self,
+        image: u64,
+        place: Option<PlaceFrom>,
+        cancel: &AtomicBool,
+    ) -> Result<Picture> {
         let missing = Error::Unsupported("it has no such image");
         match &self.content {
             Content::Pictures(pages) => {
@@ -302,12 +317,17 @@ impl Source {
                     _ => picture::read(&self.path, self.kind),
                 })
             }
-            Content::Nifti(n) if image < n.images() => n.picture(image, cancel),
+            Content::Nifti(n) if image < n.images() => n.picture(image, place, cancel),
             _ => Err(missing),
         }
     }
 
-    pub fn preview(&self, image: u64, cancel: &AtomicBool) -> Result<Preview> {
-        Ok(picture::small(&self.picture(image, cancel)?))
+    pub fn preview(
+        &self,
+        image: u64,
+        place: Option<PlaceFrom>,
+        cancel: &AtomicBool,
+    ) -> Result<Preview> {
+        Ok(picture::small(&self.picture(image, place, cancel)?))
     }
 }

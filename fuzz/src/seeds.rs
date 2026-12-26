@@ -62,6 +62,7 @@ fn main() {
     albums(&mut out);
     fetched(&mut out);
     plugins(&mut out);
+    other_formats(&mut out);
     out.choice(
         "deid",
         0x80,
@@ -781,6 +782,21 @@ fn fetched(out: &mut Out) {
 }
 
 /// The manifests of the examples, a package, a module that uses every function, and results.
+/// The files that the tests of `viewer-formats` read.
+fn other_formats(out: &mut Out) {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/formats/tests/data");
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("nii" | "gz") => out.put("nifti", &bytes),
+            Some("jpg" | "png" | "tif") => out.put("pictures", &bytes),
+            _ => {}
+        }
+    }
+    out.put("pictures", b"%PDF-1.4\n%%EOF\n");
+}
+
 fn plugins(out: &mut Out) {
     let manifests: [&[u8]; 3] = [
         include_bytes!("../../plugins/median-filter/plugin.json"),

@@ -13,6 +13,7 @@ mod decide;
 mod delete;
 pub mod dialog;
 pub mod filter;
+pub mod formats;
 mod history;
 mod icons;
 mod importing;
@@ -259,6 +260,9 @@ pub struct Browser {
     incoming: Option<incoming::Incoming>,
     /// For the open dialog.
     raw_picture: Option<Result<viewer_dicom_core::RawPreview, String>>,
+    formats_picture: Option<Option<Result<viewer_dicom_core::RawPreview, String>>>,
+    /// Files that are no DICOM files, until the open question is answered.
+    formats_wait: Vec<PathBuf>,
     jobs: Vec<Job>,
     changes: Changes,
     running: usize,
@@ -333,6 +337,8 @@ impl Browser {
             packing: None,
             incoming: None,
             raw_picture: None,
+            formats_picture: None,
+            formats_wait: Vec::new(),
             jobs: Vec::new(),
             changes: Changes::default(),
             running: 0,

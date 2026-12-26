@@ -299,7 +299,7 @@ impl FilterForm {
 }
 
 /// `YYYYMMDD` from this or from `YYYY-MM-DD`.
-fn day(text: &str) -> Result<Option<String>, String> {
+pub fn day(text: &str) -> Result<Option<String>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);

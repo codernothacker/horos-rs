@@ -52,7 +52,6 @@ fn number(tiff: &mut Tiff, tag: Tag) -> Result<Option<u32>> {
 fn samples(color: ColorType) -> Option<u64> {
     Some(match color {
         ColorType::Gray(1 | 2 | 4 | 8 | 16 | 32 | 64) => 1,
-        ColorType::GrayA(8 | 16) => 2,
         ColorType::RGB(8 | 16) | ColorType::YCbCr(8) => 3,
         ColorType::RGBA(8 | 16) | ColorType::CMYK(8) => 4,
         _ => return None,
@@ -162,6 +161,11 @@ pub fn read(path: &Path, index: usize) -> Result<Picture> {
         let photometric = number(&mut tiff, Tag::PhotometricInterpretation)?;
         [photometric, number(&mut tiff, Tag::Compression)?]
     };
+    // Associated alpha.
+    let extra: Option<Vec<u16>> = tiff
+        .find_tag_unsigned_vec(Tag::ExtraSamples)
+        .map_err(failed)?;
+    let multiplied = extra.is_some_and(|e| e.first() == Some(&1));
     let jpeg = compression == Some(CompressionMethod::ModernJPEG.to_u16().into());
     let mut data = DecodingResult::U8(Vec::new());
     let layout = tiff.read_image_to_buffer(&mut data).map_err(failed)?;
@@ -196,16 +200,13 @@ pub fn read(path: &Path, index: usize) -> Result<Picture> {
         }
         (ColorType::Gray(_), D::F32(v)) => (K::F32, bytes!(v)),
         (ColorType::Gray(_), D::F64(v)) => (K::F64, bytes!(v)),
-        (ColorType::GrayA(8), D::U8(v)) => (K::U8, on_white::<2>(&mixed(v, planes), c)),
-        (ColorType::GrayA(16), D::U16(v)) => {
-            let all = on_white_wide::<2>(&mixed(v, planes), c);
-            (K::U16, bytes!(all))
-        }
         (ColorType::RGB(8), D::U8(v)) => (K::Rgb8, mixed(v, planes)),
         (ColorType::RGB(16), D::U16(v)) => (K::Rgb8, narrow(&mixed(v, planes), c)),
-        (ColorType::RGBA(8), D::U8(v)) => (K::Rgb8, on_white::<4>(&mixed(v, planes), c)),
+        (ColorType::RGBA(8), D::U8(v)) => {
+            (K::Rgb8, on_white::<4>(&mixed(v, planes), multiplied, c))
+        }
         (ColorType::RGBA(16), D::U16(v)) => {
-            let all = on_white_wide::<4>(&mixed(v, planes), c);
+            let all = on_white_wide::<4>(&mixed(v, planes), multiplied, c);
             (K::Rgb8, narrow(&all, c))
         }
         (ColorType::CMYK(8), D::U8(v)) => {

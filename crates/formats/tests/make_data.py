@@ -181,4 +181,11 @@ picture("small-version.tif", arrays=[grey])
 tifffile.imwrite(here / "lying.tif", grey, metadata=None, extratags=[(274, "H", 1, 6, True)])
 picture("lying.tif", arrays=[np.rot90(grey, -1)])
 
+for name, extra, seen in (("unassociated", "unassalpha", colour), ("associated", "assocalpha", colour), ("extra", "unspecified", None)):
+    a = (y * 15).astype("u1")[..., None]
+    stored = colour if seen is None or name == "unassociated" else (colour * (a / 255)).round().astype("u1")
+    tifffile.imwrite(here / f"{name}.tif", np.concatenate([stored, a], -1), photometric="rgb", extrasamples=[extra], metadata=None)
+    white = colour if seen is None else (colour * (a / 255) + 255 - a).round()
+    picture(f"{name}.tif", arrays=[white], near=1)
+
 (here / "expected.json").write_text(json.dumps(expected, separators=(",", ":")))

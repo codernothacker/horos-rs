@@ -8,7 +8,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use viewer_dicom_core::dicom_object::{FileDicomObject, FileMetaTableBuilder, InMemDicomObject};
-use viewer_dicom_core::{FloatImage, SIDES_UNKNOWN, put_parametric_map};
+use viewer_dicom_core::{DicomFile, FloatImage, SIDES_UNKNOWN, put_parametric_map};
 use viewer_report::{ENCAPSULATED_PDF, MAX_PDF, check_pdf};
 
 use crate::nifti::{Grid, PlaceFrom};
@@ -89,6 +89,36 @@ impl About {
             _ => Ok(()),
         }
     }
+}
+
+/// What a file of a study says about its patient and itself, so that others can be added to
+/// it. `None` when it does not say which study it is.
+pub fn known(file: &DicomFile) -> Option<(Patient, Study)> {
+    let get = |tag: Tag| {
+        let value = file.data_set().get(tag).and_then(|e| e.to_str().ok());
+        value.map_or(String::new(), |v| {
+            v.trim_end_matches(['\0', ' ']).to_owned()
+        })
+    };
+    let uid = get(tags::STUDY_INSTANCE_UID);
+    let patient = Patient {
+        name: get(tags::PATIENT_NAME),
+        id: get(tags::PATIENT_ID),
+        issuer: get(tags::ISSUER_OF_PATIENT_ID),
+        birth_date: get(tags::PATIENT_BIRTH_DATE),
+        sex: get(tags::PATIENT_SEX),
+    };
+    let study = Study {
+        description: get(tags::STUDY_DESCRIPTION),
+        date: get(tags::STUDY_DATE),
+        time: get(tags::STUDY_TIME),
+        accession: get(tags::ACCESSION_NUMBER),
+        id: get(tags::STUDY_ID),
+        referring: get(tags::REFERRING_PHYSICIAN_NAME),
+        uid: Some(uid),
+    };
+    let is_there = study.uid.as_ref().is_some_and(|u| !u.is_empty());
+    is_there.then_some((patient, study))
 }
 
 fn text(text: &str, most: usize) -> String {
@@ -251,6 +281,8 @@ struct InVolume<'a> {
     from: PlaceFrom,
     slice: u32,
     time: u32,
+    /// Least and greatest value to be shown.
+    shown: Option<[f64; 2]>,
 }
 
 fn image(
@@ -299,6 +331,9 @@ fn image(
         ]
     });
     let distance = volume.as_ref().and_then(|v| v.grid.distance()).map(decimal);
+    // The first value that is black, and the first one that is white.
+    let shown = volume.as_ref().and_then(|v| v.shown);
+    let window = shown.map(|[a, b]| [a / 2.0 + b / 2.0, (b - a).max(1e-15)].map(decimal));
     if let Some(v) = &volume {
         put(
             o,
@@ -339,6 +374,7 @@ fn image(
             double: kind == ValueKind::F64,
             label: ["IMPORTED", "VALUES"],
             explanation: "Values of the file",
+            window: window.as_ref().map(|w| w.each_ref().map(String::as_str)),
         };
         put_parametric_map(o, &map);
     } else {
@@ -364,6 +400,10 @@ fn image(
             put(o, tags::RESCALE_SLOPE, VR::DS, decimal(scale.slope));
             put(o, tags::RESCALE_INTERCEPT, VR::DS, decimal(scale.intercept));
             put(o, tags::RESCALE_TYPE, VR::LO, "US");
+        }
+        if let Some([centre, width]) = &window {
+            put(o, tags::WINDOW_CENTER, VR::DS, centre.as_str());
+            put(o, tags::WINDOW_WIDTH, VR::DS, width.as_str());
         }
     }
     if let Some(ratio) = picture.lossy {
@@ -464,7 +504,7 @@ pub fn write(
                 let series = pictures.as_ref().ok_or(Error::Dicom)?;
                 for page in 0..pages.len() as u64 {
                     go_on(cancel)?;
-                    let picture = source.picture(page, cancel)?;
+                    let picture = source.picture(page, None, cancel)?;
                     picture_number += 1;
                     let instance = uid()?;
                     let one = One {
@@ -499,11 +539,12 @@ pub fn write(
                 done(made);
             }
             Content::Nifti(nifti) => {
-                let place = chosen.map_or(nifti.usual(), |from| nifti.placed(from));
+                let place = nifti.place(*chosen);
                 let grid = place.grid.as_ref().map_err(|why| Error::Place(why))?;
                 let guess = place.from == PlaceFrom::Nothing;
                 let series = &series(uid, "NIfTI", if guess { ", sides unknown" } else { "" })?;
                 let derivation = derivation + &place_words(place.from, place.about);
+                let shown = nifti.window(cancel)?;
                 let mut values = nifti.from(0, cancel)?;
                 for index in 0..nifti.images() {
                     go_on(cancel)?;
@@ -524,6 +565,7 @@ pub fn write(
                         from: place.from,
                         slice: (index % slices) as u32,
                         time: (index / slices) as u32,
+                        shown,
                     };
                     let path = folder.join(format!("v{}-{index:07}.dcm", series.number));
                     image(about, &study, one, &picture, Some(within), &path)?;

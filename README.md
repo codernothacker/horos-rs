@@ -7,8 +7,9 @@ Arm64 are attached to the runs of `installer.yml`.
 ## What it does
 
 - Study list with patients, a table, albums, smart albums, history, comments and recent studies;
-  import from folders and discs, of raw pixel data and from a web address; albums saved to a file
-  and read from one, also those of Horos; merging of studies, which can be undone; compressing and
+  import from folders and discs, of raw pixel data and from a web address; JPEG, PNG, TIFF, PDF and
+  NIfTI files become new DICOM files of a patient that you state; albums saved to a file and read
+  from one, also those of Horos; merging of studies, which can be undone; compressing and
   decompressing of files without loss; takes over a Horos database; saves the list as text for a
   spreadsheet
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
@@ -54,6 +55,9 @@ windows.
   patient. When the patients seem to differ, you have to confirm that they belong together.
 - Images made of raw data do not say which side of the body is which, so the sides are a guess.
   Without the distance of the slices there is no MPR and no 3D.
+- Pictures, PDF and NIfTI files say nothing reliable about the patient, so you state or choose the
+  patient and the study; Horos takes the name of the file. Volumes keep the position in the patient
+  that the file gives, and pictures get no size in mm.
 - The import from a web address takes one DICOM file or one zip file, and asks before it uses an
   address without https.
 - Nothing can be stored over the web server: STOW-RS is left out.
@@ -63,7 +67,7 @@ windows.
 - Viewer: true size in mm on the monitor, series in time, shutters, merging and splitting of series
 - ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
-- Import of JPEG, TIFF, PDF and NIfTI; several databases; automatic cleaning
+- Import of GIF, JPEG 2000, PICT and Analyze files; several databases; automatic cleaning
 - Answering the searches and retrieves of other DICOM nodes; upload over the web server
 - Changing the metadata of files; other languages than English
 - Sharing with Horos over Bonjour: libraries are shared between copies of this program only
@@ -85,6 +89,7 @@ windows.
 - `mpr`, `cpr`, `flight`: planes, curved planes, paths through hollow organs
 - `roi`, `roi-tools`, `roi-store`: ROI model, tools and storage
 - `net`, `pacs`: DICOM networking, nodes and rules
+- `formats`: DICOM files made of JPEG, PNG, TIFF, PDF and NIfTI
 - `web`, `fetch`: web server; import from a web address
 - `nearby`, `control`: finding shared libraries on the local network; links and calls of other
   programs

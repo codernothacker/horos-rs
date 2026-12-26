@@ -479,6 +479,7 @@ fn header(
         double: format.kind == RawKind::F64,
         label: ["RAW_DATA", "RAW"],
         explanation: "Values of the raw file",
+        window: None,
     };
     put_parametric_map(o, &map);
     obj
@@ -501,6 +502,8 @@ pub struct FloatImage<'a> {
     /// Content Label and LUT Label.
     pub label: [&'a str; 2],
     pub explanation: &'a str,
+    /// Centre and width of the window.
+    pub window: Option<[&'a str; 2]>,
 }
 
 /// Everything that belongs to a Parametric Map (PS3.3 A.75) but not to a Secondary Capture.
@@ -580,6 +583,12 @@ pub fn put_parametric_map(o: &mut InMemDicomObject, map: &FloatImage) {
     }
     if map.spacing.is_some() || map.distance.is_some() {
         sequence(&mut shared, tags::PIXEL_MEASURES_SEQUENCE, vec![measures]);
+    }
+    if let Some([centre, width]) = map.window {
+        let mut item = InMemDicomObject::new_empty();
+        put(&mut item, tags::WINDOW_CENTER, VR::DS, centre);
+        put(&mut item, tags::WINDOW_WIDTH, VR::DS, width);
+        sequence(&mut shared, tags::FRAME_VOILUT_SEQUENCE, vec![item]);
     }
     if map.position.is_some() {
         let mut item = InMemDicomObject::new_empty();

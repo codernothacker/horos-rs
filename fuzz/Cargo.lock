@@ -4620,6 +4620,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-formats"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "flate2",
+ "image",
+ "thiserror 2.0.24",
+ "tiff",
+ "viewer-dicom-core",
+ "viewer-report",
+]
+
+[[package]]
 name = "viewer-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -4647,6 +4661,7 @@ dependencies = [
  "viewer-deid",
  "viewer-dicom-core",
  "viewer-fetch",
+ "viewer-formats",
  "viewer-library",
  "viewer-media",
  "viewer-migrate",

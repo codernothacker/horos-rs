@@ -64,7 +64,7 @@ fn kind_name(kind: RawKind) -> &'static str {
     }
 }
 
-fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
+pub fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
     ui.horizontal(|ui| {
         let size = vec2(LABELS, theme::CONTROL);
         let label = ui.allocate_ui_with_layout(
@@ -77,6 +77,31 @@ fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
         );
         add(ui).labelled_by(label.inner.id);
     });
+}
+
+/// The picture in a square, as large as it can be with these sides, or words instead of it.
+/// Gives its place.
+pub fn paint_preview(
+    ui: &mut Ui,
+    side: f32,
+    texture: Option<&TextureHandle>,
+    size: egui::Vec2,
+    instead: Option<&str>,
+) -> egui::Rect {
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+    ui.painter().rect_filled(rect, theme::RADIUS, theme::WELL);
+    let size = (size * (side / size.max_elem())).max(vec2(1.0, 1.0));
+    let place = egui::Rect::from_center_size(rect.center(), size);
+    if let Some(texture) = texture {
+        egui::Image::new(texture).paint_at(ui, place);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Preview"));
+    } else if let Some(words) = instead {
+        let font = egui::FontId::proportional(theme::BODY);
+        let middle = egui::Align2::CENTER_CENTER;
+        ui.painter()
+            .text(rect.center(), middle, words, font, theme::DIM);
+    }
+    place
 }
 
 fn number<T: egui::emath::Numeric>(
@@ -330,33 +355,19 @@ impl RawDialog {
 
     fn picture_ui(&mut self, ui: &mut Ui) {
         self.frame = self.frame.min(self.format.frames - 1);
-        let square = vec2(PICTURE, PICTURE);
-        let (rect, response) = ui.allocate_exact_size(square, egui::Sense::hover());
-        ui.painter().rect_filled(rect, theme::RADIUS, theme::WELL);
-        match &self.picture {
-            Some(Ok((texture, _))) => {
-                // As large as the pixels are in the patient.
-                let f = &self.format;
-                let spacing = f.spacing.unwrap_or([1.0, 1.0]);
-                let size = vec2(
-                    f.width as f32 * spacing[0] as f32,
-                    f.height as f32 * spacing[1] as f32,
-                );
-                let size = (size * (PICTURE / size.max_elem())).max(vec2(1.0, 1.0));
-                let place = egui::Rect::from_center_size(rect.center(), size);
-                egui::Image::new(texture).paint_at(ui, place);
-                response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Preview"));
-            }
-            Some(Err(_)) => {
-                let font = egui::FontId::proportional(theme::BODY);
-                let words = "No picture with these sizes";
-                let at = rect.center();
-                ui.painter()
-                    .text(at, egui::Align2::CENTER_CENTER, words, font, theme::DIM);
-            }
-            None => {}
-        }
+        // As large as the pixels are in the patient.
+        let f = &self.format;
+        let [width, height] = f.spacing.unwrap_or([1.0, 1.0]);
+        let size = vec2(
+            f.width as f32 * width as f32,
+            f.height as f32 * height as f32,
+        );
+        let (texture, instead) = match &self.picture {
+            Some(Ok((texture, _))) => (Some(texture), None),
+            Some(Err(_)) => (None, Some("No picture with these sizes")),
+            None => (None, None),
+        };
+        paint_preview(ui, PICTURE, texture, size, instead);
         if self.format.frames > 1 {
             let mut shown = self.frame + 1;
             ui.spacing_mut().slider_width = PICTURE - 120.0;
@@ -493,7 +504,7 @@ fn described(path: PathBuf) -> (PathBuf, Option<Result<RawDescription, String>>)
     }
 }
 
-fn short(value: f64) -> String {
+pub fn short(value: f64) -> String {
     match value.abs() {
         a if a != 0.0 && !(1e-3..1e7).contains(&a) => format!("{value:.3e}"),
         _ => ((value * 1000.0).round() / 1000.0).to_string(),

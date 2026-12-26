@@ -1516,7 +1516,16 @@ impl App {
         }
         if self.library_open() && !self.media_next.is_empty() {
             let paths = std::mem::take(&mut self.media_next);
-            self.request(feature::Request::To(Kind::Media, Command::ReadMedia(paths)));
+            let (others, paths): (Vec<_>, Vec<_>) = paths
+                .into_iter()
+                .partition(|p| crate::browser::formats::is_other_format(p));
+            if !others.is_empty() {
+                self.show_studies();
+                self.browser.open_formats(others);
+            }
+            if !paths.is_empty() {
+                self.request(feature::Request::To(Kind::Media, Command::ReadMedia(paths)));
+            }
         }
         let views = &self.views;
         let rois = |study| {

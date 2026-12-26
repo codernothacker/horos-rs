@@ -19,6 +19,7 @@ libfuzzer-sys = "=0.4.13"
 viewer-deid = { path = "../crates/deid" }
 viewer-dicom-core = { path = "../crates/dicom-core" }
 viewer-fetch = { path = "../crates/fetch", features = ["fuzzing"] }
+viewer-formats = { path = "../crates/formats" }
 viewer-library = { path = "../crates/library" }
 viewer-migrate = { path = "../crates/migrate", features = ["fuzzing"] }
 viewer-net = { path = "../crates/net" }
@@ -150,6 +151,16 @@ test = false
 [[bin]]
 name = "web"
 path = "targets/web.rs"
+test = false
+
+[[bin]]
+name = "nifti"
+path = "targets/nifti.rs"
+test = false
+
+[[bin]]
+name = "pictures"
+path = "targets/pictures.rs"
 test = false
 
 [[bin]]

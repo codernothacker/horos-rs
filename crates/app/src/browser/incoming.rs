@@ -1,5 +1,5 @@
-//! Files that the program has made or fetched itself, on their way into the library: "Import Raw
-//! Data" and "Import from URL". They wait in a folder beside the database. Under the name
+//! Files that the program has made or fetched itself, on their way into the library: "Import
+//! Pictures, PDF or NIfTI", "Import Raw Data" and "Import from URL". They wait in a folder beside the database. Under the name
 //! `ID.part` it is not finished, and a start of the program throws it away. Under `ID` it is,
 //! and the normal import takes it, also after the program was killed in between.
 
@@ -113,6 +113,7 @@ pub struct Progress {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Raw,
+    Formats,
     Url,
 }
 
@@ -129,7 +130,7 @@ impl Incoming {
         let known = all > 0;
         let detail = match self.kind {
             _ if self.progress.cancel.load(Ordering::Relaxed) => "Stopping".into(),
-            Kind::Raw => format!("{done} of {all} images"),
+            Kind::Raw | Kind::Formats => format!("{done} of {all} images"),
             Kind::Url if self.progress.unpacks.load(Ordering::Relaxed) => {
                 format!("Unpacking, {}", words::size(done))
             }
@@ -139,7 +140,7 @@ impl Incoming {
         };
         Activity {
             title: match self.kind {
-                Kind::Raw => "Making DICOM files".into(),
+                Kind::Raw | Kind::Formats => "Making DICOM files".into(),
                 Kind::Url => "Fetching from a web address".into(),
             },
             detail,
@@ -175,6 +176,10 @@ impl Browser {
         let failed = error.is_some();
         let taken = match &mut self.dialog {
             Some(Dialog::Raw(d)) if incoming.kind == Kind::Raw && d.runs() => {
+                d.ended(error.clone());
+                true
+            }
+            Some(Dialog::Formats(d)) if incoming.kind == Kind::Formats && d.runs() => {
                 d.ended(error.clone());
                 true
             }

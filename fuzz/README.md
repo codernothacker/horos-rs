@@ -41,6 +41,8 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `settings` | session, settings, filters and the other files of the program |
 | `plugin` | plug-ins: the package, its manifest, the module while it runs, its result |
 | `video_ts`, `video_ps`, `video_bare` | films: the pictures in transport streams, program streams and without a container, and the MP4 file that Windows gets. Films that are MP4 files go to Windows as they are, so there is no reader of ours |
+| `nifti` | NIfTI volumes: both versions, both byte orders, also in gzip, and the DICOM files made of them |
+| `pictures` | JPEG, PNG, TIFF and PDF files, and the DICOM files made of them |
 | `media` | DICOMDIR; no file outside of the disc may come back |
 
 An input has 2 GB of memory, a stack of 2 MB and 10 seconds. A panic counts even where the

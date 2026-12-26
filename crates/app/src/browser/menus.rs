@@ -24,6 +24,9 @@ impl Browser {
 
     /// What comes from no DICOM file on this computer.
     pub fn more_imports(&mut self, ui: &mut Ui) {
+        if ui.button("Import Pictures, PDF or NIfTI…").clicked() {
+            self.ask_formats();
+        }
         if ui.button("Import Raw Data…").clicked() {
             self.ask_raw();
         }
