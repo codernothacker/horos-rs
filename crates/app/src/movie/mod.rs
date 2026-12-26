@@ -89,7 +89,7 @@ type Dialog = fn(&Tasks, u32, Format, Option<String>, Post<Answer>) -> Result<()
 
 pub struct Movie {
     pub pages: BTreeMap<u32, MoviePage>,
-    last: u32,
+    pub last: u32,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
     dialog: Dialog,
     /// Every thread that writes has a copy.
