@@ -52,6 +52,9 @@ mod scrolling;
 mod scrolling_tests;
 mod session;
 mod settings;
+pub mod shutter;
+#[cfg(test)]
+mod shutter_tests;
 mod single;
 pub mod slab;
 #[cfg(test)]

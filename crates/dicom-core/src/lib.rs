@@ -24,6 +24,7 @@ mod overlay;
 mod pixel;
 mod raw;
 mod raw_header;
+mod shutter;
 mod stream;
 mod suv;
 mod text;
@@ -50,6 +51,7 @@ pub use raw::{
 pub use raw_header::{
     RAW_HEADER_MAX, RawDescription, RawHeaderError, RawOrder, RawPlace, raw_values,
 };
+pub use shutter::{Cover, Shutter, ShutterShape};
 pub use stream::EncodedStream;
 pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};
 pub use text::decode_bytes;

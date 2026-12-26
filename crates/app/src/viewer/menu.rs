@@ -106,6 +106,7 @@ impl StudyView {
             });
         });
         ui.checkbox(&mut cx.settings.overlays, "Display DICOM Overlays");
+        ui.add_enabled_ui(active, |ui| self.shutter_entries(ui, cx.settings));
         ui.add_enabled_ui(self.meta_data().is_some(), |ui| {
             if entry(ui, "DICOM Meta-Data", "Ctrl+Shift+I") {
                 self.ask_meta_data(cx);

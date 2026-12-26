@@ -7,8 +7,8 @@ use crate::mpr::look::{CLUTS, Look};
 use std::fmt;
 use std::sync::Arc;
 use viewer_engine::{
-    Clut as Table, Command, FrameHeader, ImageInfo, Joined, JoinedHow, LoadError, LoadedFrame,
-    Viewport, WindowChoice, Windowing, color_table,
+    Affine2, Clut as Table, Command, Cover, FrameHeader, ImageInfo, Joined, JoinedHow, LoadError,
+    LoadedFrame, Viewport, WindowChoice, Windowing, color_table,
 };
 use viewer_library::SeriesId;
 use viewer_mpr::Warning;
@@ -61,13 +61,27 @@ impl Shades {
 
     /// Red, green, blue and 255 for every pixel of an image.
     pub fn draw(&self, image: &LoadedFrame) -> Option<Vec<u8>> {
+        self.draw_covered(image, None)
+    }
+
+    /// The same below a shutter. The image can be a smaller one of the image that this is for.
+    pub fn draw_covered(&self, image: &LoadedFrame, cover: Option<&Cover>) -> Option<Vec<u8>> {
         let frame = without_gaps(image);
         let size = [frame.width, frame.height];
         let viewport = self.viewport(size, ImageInfo::of(image));
         let table = table_name(&viewport).and_then(color_table);
         let table = table.map(|t| Clut(*t));
         let params = display(&viewport, &frame, table.as_ref(), None)?;
-        reference::render(&params, size).ok().map(bytes)
+        let mut pixels = reference::render(&params, size).ok()?;
+        if let Some(cover) = cover {
+            let part = |i: usize| f64::from(cover.size()[i]) / f64::from(size[i]);
+            let places = Affine2 {
+                m: [[part(0), 0.0], [0.0, part(1)]],
+                t: [-0.5; 2],
+            };
+            cover.draw(&mut pixels, size, &places);
+        }
+        Some(bytes(pixels))
     }
 }
 

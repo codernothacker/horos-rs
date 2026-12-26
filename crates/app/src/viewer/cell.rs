@@ -8,7 +8,9 @@ use crate::tasks::lock;
 use eframe::egui::{Rect, Ui};
 use eframe::egui_wgpu;
 use std::sync::{Arc, Mutex};
-use viewer_engine::{FrameStatus, ImageInfo, LoadedFrame, Series, Viewport};
+use viewer_engine::{
+    Cover, Covering, FrameHeader, FrameStatus, ImageInfo, LoadedFrame, Series, Viewport,
+};
 use viewer_render::{Affine2, GpuImage, RenderError, plane_pixel_map};
 
 /// Text on the image always describes this one, which can be older than the one asked for
@@ -31,6 +33,13 @@ struct OverlayImage {
     reduce: u32,
     image: Option<GpuImage>,
     id: u64,
+}
+
+/// The shutter of the image on screen.
+struct Covered {
+    of: Arc<FrameHeader>,
+    covering: Covering,
+    cover: Option<Cover>,
 }
 
 /// Another series in the plane of the image on screen.
@@ -74,6 +83,7 @@ pub struct Cell {
     /// Its successor, while it is on its way.
     next_overlay: Option<(u32, Upload)>,
     slice: Option<SliceImage>,
+    covered: Option<Covered>,
     pub(super) preview: Option<Arc<super::preview::Preview>>,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
@@ -95,6 +105,7 @@ impl Cell {
         self.overlay = None;
         self.next_overlay = None;
         self.slice = None;
+        self.covered = None;
         // It holds the texture that it drew last.
         self.gpu = Arc::default();
         self.lens = Arc::default();
@@ -346,6 +357,37 @@ impl Cell {
         self.slice = Some(made);
     }
 
+    /// Puts a shutter over the image on screen, or takes it away.
+    pub fn update_cover(&mut self, choose: impl Fn(&FrameHeader) -> Option<Covering>) {
+        let header = self.on_screen.as_ref().map(|o| &o.frame.header);
+        let wanted = header.and_then(|h| Some((h, choose(h)?)));
+        let Some((header, covering)) = wanted else {
+            self.covered = None;
+            return;
+        };
+        let same = |c: &Covered| {
+            let one = Arc::ptr_eq(&c.covering.shutter, &covering.shutter);
+            Arc::ptr_eq(&c.of, header) && (one || c.covering.by_hand && c.covering == covering)
+        };
+        if !self.covered.as_ref().is_some_and(same) {
+            self.covered = Some(Covered {
+                of: Arc::clone(header),
+                cover: covering.cover(header),
+                covering,
+            });
+        }
+    }
+
+    pub fn cover(&self) -> Option<&Cover> {
+        self.covered.as_ref()?.cover.as_ref()
+    }
+
+    /// Whether the user has covered a part of the image. `None` when nothing is covered.
+    pub fn covered_by(&self) -> Option<bool> {
+        let covered = self.covered.as_ref().filter(|c| c.cover.is_some())?;
+        Some(covered.covering.by_hand)
+    }
+
     pub fn slice(&self) -> Option<&Slice> {
         self.slice.as_ref().map(|s| &s.slice)
     }
@@ -432,6 +474,9 @@ impl Cell {
                     above: self.above(over),
                 },
             ));
+        if let Some(cover) = self.cover() {
+            super::shutter::paint(ui, rect, viewport, cover);
+        }
         lock(gpu).error().is_none()
     }
 

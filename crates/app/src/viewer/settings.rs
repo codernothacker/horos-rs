@@ -37,6 +37,8 @@ pub struct Settings {
     pub reference_ends: bool,
     /// Drawings that come with the images.
     pub overlays: bool,
+    /// The shutters of the files are on. A tile can have its own choice.
+    pub shutter: bool,
     /// Smooth pixels, or squares.
     pub smooth: bool,
     pub rois: crate::roi::Settings,
@@ -81,6 +83,7 @@ impl Default for Settings {
             reference_lines: true,
             reference_ends: false,
             overlays: true,
+            shutter: true,
             smooth: true,
             rois: Default::default(),
             cine_rate: Cine::DEFAULT_RATE,

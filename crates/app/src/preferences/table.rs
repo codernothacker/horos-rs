@@ -252,6 +252,8 @@ pub static ENTRIES: &[Entry] = &[
     switch!(Images, "Leave out names and IDs", "anonymous demonstration teaching identity",
         "On the images on the screen. The files keep them.", viewer.hide_identity),
     switch!(Images, "Drawings that come with the images", "overlays", "", viewer.overlays),
+    switch!(Images, "Use the shutters of the files", "cover collimation black surroundings",
+        "What a file wants to be covered is covered. No value is changed.", viewer.shutter),
     switch!(Images, "Smooth pixels", "interpolation bilinear", "Otherwise they are squares.",
         viewer.smooth),
     switch!(Images, "Use the VOI LUT of the files", "window lookup table",

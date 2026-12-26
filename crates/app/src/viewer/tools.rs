@@ -964,8 +964,9 @@ impl StudyView {
         let width = shown.width(room.width() - 2.0 * stage.size.edge());
         let at = pos2(room.center().x, room.bottom() + HEIGHT + 4.0);
         let color = look::of_study(cx.place);
+        let usual = cx.settings.shutter;
         let float = self.float("navigator", at, Align2::CENTER_BOTTOM);
-        let clicked = float.show(ui, |ui| shown.ui(ui, content, width, color));
+        let clicked = float.show(ui, |ui| shown.ui(ui, content, width, color, usual));
         self.tools.navigator = Some(shown);
         if let Some(image) = clicked {
             self.apply(Command::GoTo(image));
@@ -1004,7 +1005,7 @@ impl StudyView {
             ui.heading(format!("{images} images"));
             ui.colored_label(theme::DIM, content.row.description.as_str());
             ui.add_space(6.0);
-            let clicked = shown.matrix(ui, content, room, color);
+            let clicked = shown.matrix(ui, content, room, color, cx.settings.shutter);
             ui.add_space(8.0);
             (clicked, ui.button("Close").clicked())
         });

@@ -16,6 +16,7 @@ use crate::layout::{Fragment, PixelLayout, ReadSeek, SampleKind, Walker};
 use crate::lut::{ModalityLut, Palette};
 use crate::overlay::{self, Overlay};
 use crate::pixel::{self, StoredFrame};
+use crate::shutter::Shutter;
 use crate::stream::EncodedStream;
 use crate::suv::{self, LocalTime, SuvError, SuvFactor};
 use crate::text::{self, CharacterSets};
@@ -266,6 +267,12 @@ impl DicomFile {
             .then(|| self.decode_samples(frame, &image))
             .transpose()?;
         overlay::read(&self.data_set, frame, &image, cells.as_ref())
+    }
+
+    /// What is to be covered around the part of a frame that is of interest. A shutter that is a
+    /// bitmap is one of [`Self::overlays`] too, and must not be drawn as an overlay.
+    pub fn shutter(&self, frame: u32) -> Result<Option<Shutter>> {
+        Shutter::read(&self.data_set, frame, &|| self.overlays(frame))
     }
 
     /// Every ultrasound region, in file order; empty for other images. Each has

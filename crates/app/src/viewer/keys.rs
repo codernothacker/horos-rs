@@ -19,6 +19,7 @@ use viewer_roi_tools::Tool;
 enum Switch {
     Smooth,
     Overlays,
+    Shutter,
     Annotations,
     NextAnnotations,
     Propagate,
@@ -132,6 +133,7 @@ fn act_of(id: &str) -> Option<Act> {
         "magnifier" => Act::Magnifier,
         "smooth" => Act::Switch(Switch::Smooth),
         "overlays" => Act::Switch(Switch::Overlays),
+        "shutter" => Act::Switch(Switch::Shutter),
         "annotations" => Act::Switch(Switch::Annotations),
         "annotations.next" => Act::Switch(Switch::NextAnnotations),
         "redo" => Act::Undo(false),
@@ -320,6 +322,7 @@ impl StudyView {
             Act::Back if self.help => self.help = false,
             Act::Back if self.enlarged.is_some() => self.toggle_enlarged(),
             Act::Back => cx.requests.push(ViewRequest::FullScreen(false)),
+            Act::Switch(Switch::Shutter) => self.toggle_shutter(ui, cx.settings),
             Act::Switch(switch) => self.switch(*switch, cx),
         }
     }
@@ -328,6 +331,8 @@ impl StudyView {
         let s = &mut *cx.settings;
         match switch {
             Switch::Smooth => return self.toggle_smooth(cx),
+            // It needs a place to say something.
+            Switch::Shutter => return,
             Switch::Propagate => return cx.toggle_propagate(),
             Switch::FullScreen => {
                 cx.requests.push(ViewRequest::FullScreen(!cx.full_screen));

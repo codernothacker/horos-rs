@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use viewer_dicom_core::dicom_object::Tag;
-use viewer_dicom_core::{DicomFile, ImageSides, Overlay, SpacingSource, SuvBasis, VoiLutFunction};
+use viewer_dicom_core::{
+    Cover, DicomFile, ImageSides, Overlay, Shutter, ShutterShape, SpacingSource, SuvBasis,
+    VoiLutFunction,
+};
 use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
 use crate::acquisition::AcquisitionInfo;
@@ -108,6 +111,10 @@ pub struct FrameHeader {
     pub presets: Vec<WindowPreset>,
     /// The pixels are decoded to colour.
     pub color: bool,
+    /// What the file wants to be covered. The values below it are as in the file.
+    pub shutter: Option<Arc<Shutter>>,
+    /// It has one that cannot be used.
+    pub shutter_fault: bool,
     pub acquisition: AcquisitionInfo,
     /// Several images were made into this one. Never set by a [`FrameSource`].
     pub slab: Option<SlabFacts>,
@@ -157,6 +164,8 @@ impl Default for FrameHeader {
             suv_factor: None,
             presets: Vec::new(),
             color: false,
+            shutter: None,
+            shutter_fault: false,
             acquisition: AcquisitionInfo::default(),
             slab: None,
             edits: None,
@@ -435,6 +444,19 @@ impl DicomSource {
             }
         }
         let aspect = open.numbers(Tag(0x0028, 0x0034));
+        let pixel_aspect = match (info.spacing, aspect.as_slice()) {
+            (Some(s), _) => s.row / s.column,
+            (None, [v, h]) if *v > 0.0 && *h > 0.0 => v / h,
+            _ => 1.0,
+        };
+        let shutter = open.file.shutter(frame).map(|s| {
+            let fits = |s: &Shutter| Cover::fault(s, [image.columns, image.rows], pixel_aspect);
+            match s {
+                Some(s) if fits(&s).is_some() => (None, true),
+                s => (s.map(Arc::new), false),
+            }
+        });
+        let (shutter, shutter_fault) = shutter.unwrap_or((None, true));
         Ok(FrameHeader {
             file: Arc::clone(&open.header),
             frame,
@@ -446,11 +468,7 @@ impl DicomSource {
             spacing_at_detector: info
                 .spacing
                 .is_some_and(|s| s.source == SpacingSource::ImagerPixelSpacing),
-            pixel_aspect: match (info.spacing, aspect.as_slice()) {
-                (Some(s), _) => s.row / s.column,
-                (None, [v, h]) if *v > 0.0 && *h > 0.0 => v / h,
-                _ => 1.0,
-            },
+            pixel_aspect,
             slice_thickness: info.slice_thickness.filter(|t| *t > 0.0),
             slice_location: open.numbers(Tag(0x0020, 0x1041)).first().copied(),
             unit: match conversion {
@@ -463,6 +481,8 @@ impl DicomSource {
             },
             presets,
             color: image.photometric.is_color(),
+            shutter,
+            shutter_fault,
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
             slab: None,
             edits: None,
@@ -504,7 +524,17 @@ impl FrameSource for DicomSource {
         }
         let mut loaded = LoadedFrame::new(decoded, Arc::new(header));
         match open.file.overlays(frame.frame) {
-            Ok(overlays) => loaded.overlays = overlays,
+            Ok(mut overlays) => {
+                let shutter = loaded.header.shutter.as_ref();
+                let shapes = shutter.map_or(&[][..], |s| &s.shapes);
+                // This one is no drawing.
+                let is_shutter = |o: &Overlay| {
+                    let same = |s: &_| matches!(s, ShutterShape::Bitmap(b) if b.group == o.group);
+                    shapes.iter().any(same)
+                };
+                overlays.retain(|o| !is_shutter(o));
+                loaded.overlays = overlays;
+            }
             Err(e) => loaded.overlay_error = Some(e.to_string()),
         }
         Ok(loaded)

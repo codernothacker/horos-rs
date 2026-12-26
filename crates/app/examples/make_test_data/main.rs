@@ -28,6 +28,7 @@ pub mod plugins;
 pub mod print;
 pub mod report;
 pub mod roi;
+pub mod shutter;
 pub mod tools;
 pub mod video;
 pub mod viewer;
@@ -75,6 +76,7 @@ fn main() {
         Some("tools" | "images") => Some(tools::make(&folder)),
         Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
         Some("contours") => Some(contours::make(&folder)),
+        Some("shutter") => Some(shutter::make(&folder)),
         Some("grow") => Some(grow::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,

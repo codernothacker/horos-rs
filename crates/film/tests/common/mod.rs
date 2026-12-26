@@ -117,6 +117,7 @@ impl Source {
             maker: None,
             marks: [].into(),
             withheld: 0,
+            shutter: None,
         };
         self.0.insert(source, loaded);
         picture

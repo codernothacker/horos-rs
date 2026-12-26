@@ -4,6 +4,7 @@
 use super::flat::Flat;
 use super::less::{How, SavedLess};
 use super::made::Recipe;
+use super::shutter::Shutters;
 use super::tile::Content;
 use super::{StudyView, Tile};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,8 @@ pub struct Changes {
     pub flatten: bool,
     /// The series on top is taken off.
     pub less: Option<How>,
+    /// It covers and changes no value.
+    pub shutter: Shutters,
 }
 
 /// It stays in memory while others are shown.
@@ -91,6 +94,7 @@ pub struct SavedChanges {
     file_unit: bool,
     flat: bool,
     less: SavedLess,
+    pub shutter: Shutters,
 }
 
 impl SavedChanges {
@@ -427,6 +431,7 @@ impl Content {
             file_unit: c.file_unit,
             flat: c.flatten,
             less: SavedLess::new(c.less),
+            shutter: c.shutter.clone(),
         }
     }
 
@@ -456,6 +461,7 @@ impl Content {
             flat: None,
             flatten: saved.flat,
             less: saved.less.how(),
+            shutter: saved.shutter.clone(),
         };
     }
 }

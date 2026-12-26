@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
-use viewer_dicom_core::{DicomFile, is_video};
+use viewer_dicom_core::{Cover, DicomFile, is_video};
 use viewer_types::{Frame, Pixels, Window};
 
 use crate::error::{Error, Result};
@@ -116,7 +116,7 @@ pub(crate) fn thumbnail(
             let _ = library.remove_file(&old);
         }
     }
-    let (decoded, empty) = decode(library, id, frame, videos)?;
+    let (decoded, about) = decode(library, id, frame, videos)?;
     // Only a cache: made again next time if writing fails.
     let keep = |path: &Path, bytes: &[u8]| {
         let _ = library.write_cache(path, bytes);
@@ -127,13 +127,17 @@ pub(crate) fn thumbnail(
     };
     // A file that is not there or in use may be readable later.
     let for_now = matches!(&decoded, Err(e) if matches!(parse::problem(e), FileProblem::Io(_)));
-    let Some(mut picture) = decoded.ok().flatten().and_then(|f| shrink(&f, size)) else {
+    let Some(mut picture) = decoded
+        .ok()
+        .flatten()
+        .and_then(|f| shrink(&f, about.cover.as_ref(), size))
+    else {
         if !for_now {
             keep(&library.no_thumbnail_path(file, frame), b"");
         }
         return Err(Error::Decode);
     };
-    if empty {
+    if about.empty {
         cross_out(&mut picture);
     }
     if let Some(png) = write_png(&picture) {
@@ -142,8 +146,15 @@ pub(crate) fn thumbnail(
     Ok(picture)
 }
 
-/// The picture of a frame, and whether it is one of a segmentation in which nothing is marked.
-type Decoded = (Result<Option<Frame>, viewer_dicom_core::DicomError>, bool);
+#[derive(Default)]
+struct About {
+    /// It is one of a segmentation in which nothing is marked.
+    empty: bool,
+    /// The shutter of its file.
+    cover: Option<Cover>,
+}
+
+type Decoded = (Result<Option<Frame>, viewer_dicom_core::DicomError>, About);
 
 fn decode(library: &Inner, id: ImageId, frame: u32, videos: Videos) -> Result<Decoded> {
     let source = {
@@ -155,7 +166,7 @@ fn decode(library: &Inner, id: ImageId, frame: u32, videos: Videos) -> Result<De
         let found = frames.find(|f| f.source.frame == frame);
         found.ok_or(Error::NotFound("frame"))?.source
     };
-    let mut empty = false;
+    let mut about = About::default();
     let decoded = match DicomFile::open(&source.path) {
         Ok(f) if is_video(&f.metadata().transfer_syntax_uid) => {
             match videos(&source.path, &f, frame) {
@@ -167,11 +178,14 @@ fn decode(library: &Inner, id: ImageId, frame: u32, videos: Videos) -> Result<De
         }
         file => file.and_then(|f| {
             let picture = f.decode_frame(frame)?;
-            empty = is_blank(&picture) && is_empty_segmentation(&f);
+            about.empty = is_blank(&picture) && is_empty_segmentation(&f);
+            let shutter = f.shutter(frame).ok().flatten();
+            let size = [picture.width, picture.height];
+            about.cover = shutter.and_then(|s| Cover::new(&s, size, aspect(&picture)));
             Ok(Some(picture))
         }),
     };
-    Ok((decoded, empty))
+    Ok((decoded, about))
 }
 
 pub(crate) fn frame_picture(
@@ -181,10 +195,11 @@ pub(crate) fn frame_picture(
     size: u32,
     videos: Videos,
 ) -> Result<Thumbnail> {
-    let (decoded, empty) = decode(library, id, frame, videos)?;
-    let picture = decoded.ok().flatten().and_then(|f| shrink(&f, size));
+    let (decoded, about) = decode(library, id, frame, videos)?;
+    let cover = about.cover.as_ref();
+    let picture = decoded.ok().flatten().and_then(|f| shrink(&f, cover, size));
     let mut picture = picture.ok_or(Error::Decode)?;
-    if empty {
+    if about.empty {
         cross_out(&mut picture);
     }
     Ok(picture)
@@ -297,20 +312,25 @@ fn cross_out(picture: &mut Thumbnail) {
     }
 }
 
-/// Average the pixels under each pixel of the small picture, after the window.
-fn shrink(frame: &Frame, size: u32) -> Option<Thumbnail> {
+/// The height of a pixel, with its width as the unit.
+fn aspect(frame: &Frame) -> f64 {
+    let aspect = frame
+        .geometry
+        .map_or(1.0, |g| g.row_spacing / g.col_spacing);
+    if (0.05..=20.0).contains(&aspect) {
+        aspect
+    } else {
+        1.0
+    }
+}
+
+/// Average the pixels under each pixel of the small picture, after the window and the shutter.
+fn shrink(frame: &Frame, cover: Option<&Cover>, size: u32) -> Option<Thumbnail> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     if w == 0 || h == 0 {
         return None;
     }
-    let aspect = frame
-        .geometry
-        .map_or(1.0, |g| g.row_spacing / g.col_spacing);
-    let aspect = if (0.05..=20.0).contains(&aspect) {
-        aspect
-    } else {
-        1.0
-    };
+    let aspect = aspect(frame);
     let (width, height) = (w as f64, h as f64 * aspect);
     let scale = f64::from(size) / width.max(height);
     // Small images are not enlarged, but keep their aspect ratio.
@@ -352,7 +372,13 @@ fn shrink(frame: &Frame, size: u32) -> Option<Thumbnail> {
             let mut count = 0.0;
             for row in span(y, out_h, h) {
                 for column in span(x, out_w, w) {
-                    let p = pixel(row * w + column)?;
+                    let p = match cover {
+                        Some(c) if c.hides([column as f64, row as f64]) => {
+                            let gray = f64::from(c.gray);
+                            [gray, gray, gray, 255.0]
+                        }
+                        _ => pixel(row * w + column)?,
+                    };
                     // Padding can be NaN; it is shown black.
                     (0..4).for_each(|c| sum[c] += if p[c].is_nan() { 0.0 } else { p[c] });
                     count += 1.0;
@@ -442,7 +468,7 @@ mod tests {
             default_window: None,
             voi_function: Default::default(),
         };
-        let small = shrink(&frame, 100).unwrap();
+        let small = shrink(&frame, None, 100).unwrap();
         assert_eq!((small.width, small.height), (100, 50));
         assert_eq!(small.rgba[..4], [0, 0, 0, 255]);
         assert_eq!(small.rgba[396..400], [255; 4]);
@@ -453,15 +479,29 @@ mod tests {
             voi_lut: Some(lut.into()),
             ..frame.clone()
         };
-        let reversed = shrink(&by_lut, 100).unwrap();
+        let reversed = shrink(&by_lut, None, 100).unwrap();
         assert_eq!(reversed.rgba[..4], [255; 4]);
         assert_eq!(reversed.rgba[396..400], [0, 0, 0, 255]);
         frame.inverted = true;
-        assert_eq!(shrink(&frame, 100).unwrap().rgba[..4], [255; 4]);
+        assert_eq!(shrink(&frame, None, 100).unwrap().rgba[..4], [255; 4]);
         frame.pixels = Pixels::Rgba8(vec![7; 4 * 400 * 200].into());
-        assert_eq!(shrink(&frame, 100).unwrap().rgba[..4], [7; 4]);
+        assert_eq!(shrink(&frame, None, 100).unwrap().rgba[..4], [7; 4]);
+        // Free are the columns 100 to 199: a quarter, of which the first half is dark.
+        let shutter = viewer_dicom_core::Shutter {
+            shapes: vec![viewer_dicom_core::ShutterShape::Rectangle {
+                columns: [100.0, 199.0],
+                rows: [0.0, 199.0],
+            }],
+            gray: 0,
+        };
+        let cover = Cover::new(&shutter, [400, 200], 1.0).unwrap();
+        let covered = shrink(&frame, Some(&cover), 100).unwrap();
+        let row: Vec<u8> = covered.rgba[..400].iter().step_by(4).copied().collect();
+        assert_eq!(row[..25], [0; 25]);
+        assert_eq!(row[25..50], [7; 25]);
+        assert_eq!(row[50..], [0; 50]);
         // Shorter than declared.
         frame.pixels = Pixels::Gray(vec![0.0; 5].into());
-        assert_eq!(shrink(&frame, 100), None);
+        assert_eq!(shrink(&frame, None, 100), None);
     }
 }

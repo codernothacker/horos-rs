@@ -60,6 +60,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("viewer.reference_lines", Listed, ""),
     ("viewer.reference_ends", Listed, ""),
     ("viewer.overlays", Listed, ""),
+    ("viewer.shutter", Listed, ""),
     ("viewer.smooth", Listed, ""),
     ("viewer.rois.shown", Listed, ""),
     ("viewer.rois.values", Listed, ""),

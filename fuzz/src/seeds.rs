@@ -303,6 +303,18 @@ fn attributes(out: &mut Out) {
         .us(0x6002_0102, 0)
         .text(0x6002_1500, "LO", "a label")
         .put(0x6002_3000, "OW", words(&[0x211]));
+    let shutter = overlay
+        .clone()
+        .text(0x0018_1600, "CS", "RECTANGULAR\\CIRCULAR\\POLYGONAL\\BITMAP")
+        .text(0x0018_1602, "IS", "2")
+        .text(0x0018_1604, "IS", "7")
+        .text(0x0018_1606, "IS", "1")
+        .text(0x0018_1608, "IS", "6")
+        .text(0x0018_1610, "IS", "4\\4")
+        .text(0x0018_1612, "IS", "3")
+        .text(0x0018_1620, "IS", "1\\1\\8\\4\\1\\8")
+        .us(0x0018_1622, 0x8000)
+        .us(0x0018_1623, 0x6002);
     let embedded = ds()
         .us(0x6000_0010, 8)
         .us(0x6000_0011, 8)
@@ -375,6 +387,7 @@ fn attributes(out: &mut Out) {
         (0, group(0x0028_3000, lut(0, 16))),
         (1, group(0x0028_3010, lut(0xFFFE, 12))),
         (0, overlay),
+        (0, shutter),
         (0, embedded),
         (4, several),
         (1, pet),

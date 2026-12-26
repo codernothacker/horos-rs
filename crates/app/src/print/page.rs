@@ -142,6 +142,7 @@ pub struct PrintPage {
     checks: u32,
     pub wants_certificate: Option<CertificateFile>,
     smooth: bool,
+    shutter: bool,
 
     collecting: Option<Collecting>,
     /// What the images were collected for.
@@ -227,6 +228,7 @@ impl PrintPage {
             checks: 0,
             wants_certificate: None,
             smooth: viewer.smooth,
+            shutter: viewer.shutter,
             collecting: None,
             asked: None,
             orders: 0,
@@ -852,6 +854,7 @@ impl PrintPage {
                 _ => 1,
             },
             same_part: self.same_part,
+            shutter: self.shutter,
             smooth: self.smooth,
         }
     }

@@ -261,6 +261,7 @@ pub mod tests {
             what: What::AllSeries,
             every: 1,
             same_part: false,
+            shutter: true,
             smooth: true,
         };
         let printed = collect(

@@ -979,6 +979,8 @@ impl Content {
             if let Some(viewport) = &viewport {
                 cell.update_overlay(input.settings.overlays, viewport, input.gfx);
             }
+            let (shutters, usual) = (&self.changes.shutter, input.settings.shutter);
+            cell.update_cover(|header| shutters.of(header, usual));
             let drawn = viewport
                 .as_ref()
                 .is_some_and(|v| cell.paint(ui, *rect, v, over, input.gfx));
@@ -1144,6 +1146,13 @@ impl Content {
                     .into(),
                 color: theme::WARN,
             });
+            let covered = (cell_shown.covered_by() == Some(true)).then(|| Mark {
+                text: viewer_engine::COVERED.into(),
+                hint: "\u{201c}Shutter\u{201d} switches it off. No value is changed: ROIs measure \
+                       what is below it too."
+                    .into(),
+                color: theme::ANNOTATION,
+            });
             let mut down = *down;
             let edits = shown.and_then(|o| o.frame.header.edits.as_ref());
             let edits = edits.map(|e| self.edit_marks(e)).unwrap_or_default();
@@ -1173,7 +1182,8 @@ impl Content {
                 .into_iter()
                 .chain(changed)
                 .chain(preview)
-                .chain(slab);
+                .chain(slab)
+                .chain(covered);
             let marks = marks.chain(less).chain(edits).chain(crowded);
             for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
@@ -1320,6 +1330,12 @@ impl Content {
         let cell = &mut self.cells[at];
         if settings.overlays {
             more.extend(cell.overlay_problem().map(|text| line(text.into(), 1)));
+        }
+        let fault = cell
+            .on_screen()
+            .is_some_and(|o| o.frame.header.shutter_fault);
+        if fault && settings.shutter {
+            more.push(line("The shutter of the file cannot be used".into(), 1));
         }
         let Some(o) = cell.on_screen() else {
             return;

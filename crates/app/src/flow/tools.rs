@@ -479,10 +479,10 @@ impl Step for Saved {
 }
 
 /// The view on another page, made of the files.
-struct Beside(
-    &'static str,
-    FeatureTab,
-    fn(&mut StudyView) -> Option<Request>,
+pub(super) struct Beside(
+    pub(super) &'static str,
+    pub(super) FeatureTab,
+    pub(super) fn(&mut StudyView) -> Option<Request>,
 );
 
 impl Step for Beside {

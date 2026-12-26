@@ -1008,7 +1008,7 @@ fn thumbnails_of_versions_before_are_made_again_once() {
     let new = files_in(&folder);
     assert_eq!(new.len(), 1);
     let name = new[0].to_str().unwrap();
-    let old = PathBuf::from(name.replace(".v2.png", ".png"));
+    let old = PathBuf::from(name.replace(".v3.png", ".png"));
     assert_ne!(old, new[0]);
     std::fs::write(&old, "white").unwrap();
     std::fs::write(old.with_extension("none"), "").unwrap();

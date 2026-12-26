@@ -576,6 +576,7 @@ impl MoviePage {
             },
             every: 1,
             same_part: self.asked.1,
+            shutter: cx.settings.viewer.shutter,
             smooth: cx.settings.viewer.smooth,
         };
         let number = self.orders;

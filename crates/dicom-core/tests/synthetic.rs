@@ -1378,3 +1378,91 @@ fn the_view_of_a_mammogram_has_a_short_name() {
     let m = plain.metadata();
     assert_eq!((m.laterality, m.projection.as_deref()), (None, None));
 }
+
+/// The corners and edges in a file are counted from 1, the row before the column.
+#[test]
+fn shutters_of_files() {
+    let base = gray16(4, 6, 16, false).put(PIXELS, "OW", words(&[7; 24]));
+    let free = |set: &DataSet, frame| {
+        let file = open(set, EXPLICIT);
+        let shutter = file.shutter(frame).unwrap().expect("a shutter");
+        let image = file.image().unwrap();
+        let cover = Cover::new(&shutter, [image.columns, image.rows], 1.0).unwrap();
+        // The values are those of the file.
+        assert!(
+            gray(&file.decode_frame(frame).unwrap())
+                .iter()
+                .all(|v| *v == 7.0)
+        );
+        let cover = &cover;
+        let row = |y| (0..6).filter(move |x| !cover.hides([f64::from(*x), f64::from(y)]));
+        (0..4).map(|y| row(y).collect()).collect::<Vec<Vec<i32>>>()
+    };
+    assert_eq!(open(&base, EXPLICIT).shutter(0).unwrap(), None);
+    let edges = |set: DataSet| {
+        set.text(0x0018_1602, "IS", "2")
+            .text(0x0018_1604, "IS", "5")
+            .text(0x0018_1606, "IS", "2")
+            .text(0x0018_1608, "IS", "3")
+    };
+    let rect = edges(base.clone()).text(0x0018_1600, "CS", "RECTANGULAR");
+    let middle = vec![vec![], vec![1, 2, 3, 4], vec![1, 2, 3, 4], vec![]];
+    assert_eq!(free(&rect, 0), middle);
+    // Row 2, column 5, and a radius of one pixel.
+    let circle = base
+        .clone()
+        .text(0x0018_1600, "CS", "CIRCULAR")
+        .text(0x0018_1610, "IS", "2\\5")
+        .text(0x0018_1612, "IS", "1")
+        .us(0x0018_1622, 0xFFFF);
+    assert_eq!(free(&circle, 0), [vec![4], vec![3, 4, 5], vec![4], vec![]]);
+    let white = open(&circle, EXPLICIT).shutter(0).unwrap().unwrap();
+    assert_eq!(white.gray, 255);
+    // Both, and a triangle too.
+    let both = edges(circle.clone()).text(0x0018_1600, "CS", "RECTANGULAR\\CIRCULAR");
+    assert_eq!(free(&both, 0), [vec![], vec![3, 4], vec![4], vec![]]);
+    let three = both
+        .text(0x0018_1600, "CS", "RECTANGULAR\\CIRCULAR\\POLYGONAL")
+        .text(0x0018_1620, "IS", "1\\5\\1\\6\\4\\6\\4\\5");
+    assert_eq!(free(&three, 0), [vec![], vec![4], vec![4], vec![]]);
+
+    // One of its own for the second frame.
+    let two =
+        gray16(4, 6, 16, false)
+            .text(0x0028_0008, "IS", "2")
+            .put(PIXELS, "OW", words(&[7; 48]));
+    let item = |set: DataSet| DataSet::default().seq(0x0018_9472, vec![set]);
+    let one = edges(DataSet::default()).text(0x0018_1600, "CS", "RECTANGULAR");
+    let per_frame = two.seq(0x5200_9230, vec![DataSet::default(), item(one)]);
+    assert_eq!(open(&per_frame, EXPLICIT).shutter(0).unwrap(), None);
+    assert_eq!(free(&per_frame, 1), middle);
+
+    // A bitmap in an overlay: what is set is covered.
+    let bits = base
+        .clone()
+        .us(0x6000_0010, 4)
+        .us(0x6000_0011, 6)
+        .us(0x6000_0100, 1)
+        .us(0x6000_0102, 0)
+        .put(0x6000_3000, "OW", words(&[0b1111_1100_0001, 0]))
+        .text(0x0018_1600, "CS", "BITMAP")
+        .us(0x0018_1623, 0x6000);
+    let all = vec![0, 1, 2, 3, 4, 5];
+    let shown = [vec![1, 2, 3, 4, 5], vec![], all.clone(), all];
+    assert_eq!(free(&bits, 0), shown);
+
+    // Those that cannot be read say so, and the image is there all the same.
+    for bad in [
+        base.clone().text(0x0018_1600, "CS", "RECTANGULAR"),
+        base.clone().text(0x0018_1600, "CS", "HEXAGONAL"),
+        base.clone()
+            .text(0x0018_1600, "CS", "BITMAP")
+            .us(0x0018_1623, 0x6002),
+        base.text(0x0018_1600, "CS", "POLYGONAL")
+            .text(0x0018_1620, "IS", "1\\1\\2"),
+    ] {
+        let file = open(&bad, EXPLICIT);
+        assert!(file.shutter(0).is_err());
+        assert!(file.decode_frame(0).is_ok());
+    }
+}

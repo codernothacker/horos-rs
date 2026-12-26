@@ -394,6 +394,7 @@ const VIEW: &[Line] = &[
     ("magnifier", "Magnifying glass", &[(NONE, Key::Z)]),
     ("smooth", "Smooth pixels", &[(NONE, Key::S)]),
     ("overlays", "Overlays", &[(NONE, Key::O)]),
+    ("shutter", "Shutter", &[]),
     ("annotations", "Text on the images", &[]),
     ("annotations.next", "Next kind of text on the images", &[]),
     (

@@ -1,6 +1,7 @@
 //! "Navigator Panel": all images of the series in small, in a strip above the tools.
 
 use super::flat::Shades;
+use super::shutter::Shutters;
 use super::tile::Content;
 use crate::look::{self, DIM, INK, SMALL, Weight, text};
 use crate::theme;
@@ -25,9 +26,28 @@ pub const HEIGHT: f32 = SIDE + WORDS + 20.0;
 const KEPT: usize = 600;
 
 /// One image in small, with its values, so that the window can change.
+/// Everything that a small image depends on.
+#[derive(Clone, PartialEq)]
+struct Look {
+    shades: Shades,
+    shutters: Shutters,
+    /// Those of files are on.
+    shutter: bool,
+}
+
+impl Look {
+    fn of(content: &Content, shutter: bool) -> Self {
+        Self {
+            shades: Shades::of(&content.viewport),
+            shutters: content.changes.shutter.clone(),
+            shutter,
+        }
+    }
+}
+
 struct Small {
     image: Option<LoadedFrame>,
-    texture: Option<(Shades, TextureHandle)>,
+    texture: Option<(Look, TextureHandle)>,
     /// When it was seen last.
     used: u64,
 }
@@ -101,6 +121,7 @@ impl Navigator {
         content: &Content,
         width: f32,
         color: Color32,
+        shutter: bool,
     ) -> Option<usize> {
         self.pass += 1;
         let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
@@ -108,7 +129,7 @@ impl Navigator {
         let inner = rect.shrink2(vec2(12.0, 10.0));
         let current = content.viewport.state().frame;
         let on: Vec<usize> = content.frames_on_screen().map(|f| f.1).collect();
-        let shades = Shades::of(&content.viewport);
+        let shades = Look::of(content, shutter);
         let mut clicked = None;
         let builder = egui::UiBuilder::new().max_rect(inner);
         ui.scope_builder(builder, |ui| {
@@ -156,6 +177,7 @@ impl Navigator {
         content: &Content,
         room: egui::Vec2,
         color: Color32,
+        shutter: bool,
     ) -> Option<usize> {
         self.pass += 1;
         let (step, height) = (SIDE + SPACE, SIDE + WORDS + SPACE);
@@ -163,7 +185,7 @@ impl Navigator {
         let columns = columns.min(self.frames.max(1));
         let current = content.viewport.state().frame;
         let on: Vec<usize> = content.frames_on_screen().map(|f| f.1).collect();
-        let shades = Shades::of(&content.viewport);
+        let shades = Look::of(content, shutter);
         let mut clicked = None;
         let rows = self.frames.div_ceil(columns);
         let width = columns as f32 * step + 12.0;
@@ -213,7 +235,7 @@ impl Navigator {
         at: egui::Pos2,
         i: usize,
         on: bool,
-        shades: &Shades,
+        shades: &Look,
         color: Color32,
     ) -> bool {
         let current = content.viewport.state().frame;
@@ -258,7 +280,7 @@ impl Navigator {
         clicked
     }
 
-    fn picture(&mut self, ui: &Ui, place: Rect, index: usize, shades: &Shades) {
+    fn picture(&mut self, ui: &Ui, place: Rect, index: usize, shades: &Look) {
         let painter = ui.painter();
         painter.rect_filled(place, look::radius(8.0), Color32::BLACK);
         let Some(source) = self.series.frame_ref(index).cloned() else {
@@ -299,7 +321,9 @@ impl Navigator {
         };
         if small.texture.as_ref().is_none_or(|t| t.0 != *shades) {
             let size = [image.frame.width, image.frame.height].map(|n| n as usize);
-            let pixels = shades.draw(image);
+            let shutter = shades.shutters.of(&image.header, shades.shutter);
+            let cover = shutter.and_then(|s| s.cover(&image.header));
+            let pixels = shades.shades.draw_covered(image, cover.as_ref());
             let pixels = pixels.unwrap_or_else(|| vec![0; size[0] * size[1] * 4]);
             let picture = ColorImage::from_rgba_unmultiplied(size, &pixels);
             let texture = ui

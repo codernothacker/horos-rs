@@ -42,6 +42,7 @@ mod script;
 mod serve;
 mod settings;
 mod share;
+mod shutter;
 mod tools;
 mod video;
 mod viewer;
@@ -529,6 +530,7 @@ impl Flow {
             FlowPart::Measure => measure::steps(restarts),
             FlowPart::Regions => regions::steps(),
             FlowPart::Contours => contours::steps(),
+            FlowPart::Shutter => shutter::steps(),
             FlowPart::Grow => grow::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),

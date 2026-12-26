@@ -43,7 +43,7 @@ use crate::{compare, conflict, content, merge, parse, person, rebuild, schema, s
 /// Ids written to the journal at once, to save a commit per file.
 const RESERVE: usize = 64;
 /// The kind of thumbnails. A new number when the same file gets another picture.
-const THUMBNAILS: &str = "v2";
+const THUMBNAILS: &str = "v3";
 /// How often a file is looked at again because others change the same image.
 const TRIES: usize = 5;
 
@@ -504,9 +504,10 @@ impl Inner {
     }
 
     /// Those of the versions before, which are not used any more.
-    pub fn old_thumbnail_paths(&self, id: FileId, frame: u32) -> [PathBuf; 2] {
+    pub fn old_thumbnail_paths(&self, id: FileId, frame: u32) -> [PathBuf; 4] {
         let name = format!("{:010x}-{frame}", id.0);
-        ["png", "none"].map(|e| self.shard("thumbs", id).join(format!("{name}.{e}")))
+        ["png", "none", "v2.png", "v2.none"]
+            .map(|e| self.shard("thumbs", id).join(format!("{name}.{e}")))
     }
 
     /// Where the large pictures of a series are, and how their names begin. `first` is the

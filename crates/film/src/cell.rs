@@ -8,10 +8,10 @@ use crate::text::{Mask, Typesetter};
 use std::borrow::Cow;
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Clut, Corner, FitLine,
-    Fitted, FrameHeader, FrameMaker, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area,
-    ViewTransform, Viewport, Zoom, annotation_lines, color_table, fit_text, header_edge_labels,
-    scale_bar,
+    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, COVERED, Clut, Corner,
+    Covering, FitLine, Fitted, FrameHeader, FrameMaker, Identity, ImageInfo, Interpolation,
+    LoadedFrame, Rect as Area, ViewTransform, Viewport, Zoom, annotation_lines, color_table,
+    fit_text, header_edge_labels, scale_bar,
 };
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
@@ -49,6 +49,9 @@ pub struct Picture {
     /// Names and texts of ROIs that are left out because they may name the patient. The page
     /// says so.
     pub withheld: usize,
+    /// The shutter that is on. What it covers is not seen, drawings of the file included. One of
+    /// the user is said on the image.
+    pub shutter: Option<Covering>,
 }
 
 /// Puts text on a surface.
@@ -206,7 +209,10 @@ pub(crate) fn compose(
         return false;
     };
     writer.fill(rect, BLACK, 1.0);
-    let image = Box::new(image(rect, &viewport, view, loaded, layout.overlays));
+    let mut image = Box::new(image(rect, &viewport, view, loaded, layout.overlays));
+    let shutter = picture.shutter.as_ref();
+    image.cover = shutter.and_then(|s| s.cover(&loaded.header));
+    let by_hand = shutter.is_some_and(|s| s.by_hand) && image.cover.is_some();
     let place_of_image = writer.ops.len();
     outline(writer, rect);
 
@@ -217,6 +223,7 @@ pub(crate) fn compose(
         &view,
         rect,
         !picture.marks.is_empty(),
+        by_hand,
     );
     let drawn = Drawn {
         rect,
@@ -274,12 +281,14 @@ pub(crate) fn unseen(
             no_room: 0,
         };
     };
+    let shutter = picture.shutter.as_ref().filter(|s| s.by_hand);
+    let by_hand = shutter.is_some_and(|s| s.cover(header).is_some());
     let drawn = Drawn {
         rect,
         header,
         view: &view,
         size: text_size(rect),
-        notes: &notes(header, scale, &view, rect, true),
+        notes: &notes(header, scale, &view, rect, true, by_hand),
     };
     let marks = Place {
         rect,
@@ -305,6 +314,7 @@ fn notes(
     view: &ViewTransform,
     rect: Rect,
     marks: bool,
+    covered: bool,
 ) -> Vec<Cow<'static, str>> {
     let to_paper = view.pixel_to_screen([rect.width, rect.height]);
     // Anything of the image beyond the edges?
@@ -340,6 +350,9 @@ fn notes(
     let edits = header.edits.as_ref().is_some_and(|e| e.changes_pixels());
     if marks && (edits || header.joined.is_some()) {
         notes.push("ROIs measure the values before these changes".into());
+    }
+    if covered {
+        notes.push(COVERED.into());
     }
     if cut {
         notes.push("Part of the image".into());
@@ -424,6 +437,7 @@ fn image(
         invert: state.invert,
         clut: table.map(|t| viewer_render::Clut(*t)),
         nearest: state.interpolation == Interpolation::Nearest,
+        cover: None,
         view,
     }
 }

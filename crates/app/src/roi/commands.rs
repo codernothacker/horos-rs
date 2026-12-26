@@ -106,6 +106,14 @@ impl Rois {
         self.editor.selection().iter().copied().collect()
     }
 
+    /// Of those on the active image.
+    pub fn first_selected(&self) -> Option<Arc<Roi>> {
+        let key = self.active_canvas()?.key;
+        let here = |id: &&RoiId| self.document.image_of(**id) == Some(key);
+        let id = self.editor.selection().iter().find(here)?;
+        self.document.get(*id).cloned()
+    }
+
     /// The image that all selected ROIs are on, with its description.
     fn selected_on(&self) -> Option<(Vec<RoiId>, ImageInfo)> {
         let ids = self.selected();
@@ -487,7 +495,7 @@ impl Rois {
         self.edit(ui, |r, ids, _| edit::merge_brushes(&mut r.document, ids));
     }
 
-    pub(super) fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
+    pub fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
         let (at, now) = ui.input(|i| (i.pointer.latest_pos(), i.time));
         self.say(text, at.unwrap_or(ui.max_rect().center()), now);
     }

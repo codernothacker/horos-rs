@@ -369,6 +369,7 @@ fn collected(p: &mut Program, what: What) -> Result<Collected, String> {
         what,
         every: 1,
         same_part: true,
+        shutter: true,
         smooth: true,
     };
     let source = crate::films::source();
