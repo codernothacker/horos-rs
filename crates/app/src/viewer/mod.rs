@@ -118,6 +118,8 @@ pub enum ViewRequest {
     /// Something in the library is different now, so the study list reads it again.
     LibraryChanged,
     SaveSettings,
+    /// The image in front, without names, to the clipboard.
+    Copy,
     /// The window with this view covers the screen, and the main window shows nothing else.
     FullScreen(bool),
     /// To the list of studies.
@@ -820,6 +822,23 @@ impl StudyView {
                 series: Some(series),
                 shown,
                 format,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The image in front as a picture for the clipboard.
+    pub fn copy(&mut self, named: bool) -> Option<feature::Command> {
+        match self.movie(1.0)? {
+            feature::Command::Movie {
+                study,
+                series,
+                shown: Some(shown),
+            } => Some(feature::Command::Copy {
+                study,
+                series,
+                shown,
+                named,
             }),
             _ => None,
         }

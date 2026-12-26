@@ -353,6 +353,13 @@ pub enum Command {
         /// The new images are to be key images.
         mark: bool,
     },
+    /// The image in front as a picture for the clipboard, with the patient's name or without.
+    Copy {
+        study: StudyId,
+        series: SeriesId,
+        shown: Box<movie::Shown>,
+        named: bool,
+    },
     /// Another command of this kind, for pictures that go into an e-mail and not into a folder.
     ForMail(Box<Command>),
     /// Studies for an e-mail. With what asks for pictures of them, if that is possible.

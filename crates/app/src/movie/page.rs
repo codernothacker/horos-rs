@@ -5,6 +5,7 @@ use super::work::{self, DPI, Format, Names, Saved, Size, Sizes, Target, Trouble}
 use super::{Answer, Captures, Height, Settings, files};
 use crate::feature::{FeatureContext, Request};
 use crate::films;
+use crate::handout::Copied;
 use crate::mail;
 use crate::pacs::widgets::{self, count, hint, main_button, title, warn};
 use crate::print::{Collected, Images, Order, Place, What, collect, typesetter, with_rois};
@@ -138,7 +139,7 @@ pub enum Purpose {
 }
 
 pub struct MoviePage {
-    number: u32,
+    pub number: u32,
     purpose: Purpose,
     pub study: StudyId,
     /// None for a study of the list.
@@ -187,6 +188,9 @@ pub struct MoviePage {
     pub series_name: String,
     /// The new images become key images.
     pub mark: bool,
+    /// For the clipboard: nothing is seen of the page, and the picture is not put on the screen.
+    pub for_copy: bool,
+    copied: Option<ColorImage>,
     pub wrong: Option<String>,
 }
 
@@ -310,6 +314,8 @@ impl MoviePage {
             stored: None,
             series_name: String::new(),
             mark: false,
+            for_copy: false,
+            copied: None,
             wrong: None,
         };
         match purpose {
@@ -693,7 +699,8 @@ impl MoviePage {
         let layout = Layout {
             identity: match form.patient {
                 true => Identity::Show,
-                false if self.for_mail => Identity::HideAll,
+                // Nobody knows where these pictures go.
+                false if self.for_mail || self.for_copy => Identity::HideAll,
                 false => Identity::Hide,
             },
             text: form.text,
@@ -747,6 +754,7 @@ impl MoviePage {
                 self.drawing = None;
                 match image {
                     _ if of.0 != self.films => {}
+                    Ok(image) if self.for_copy => self.copied = Some(image),
                     Ok(image) => {
                         let ctx = cx.services.tasks.bus.ctx();
                         let name = format!("movie-{}", self.number);
@@ -792,6 +800,50 @@ impl MoviePage {
                 }
                 self.report = Some(report);
             }
+        }
+    }
+
+    /// The only picture, for the clipboard, with what has to be said about it. Call it until it
+    /// says something.
+    pub fn copy(&mut self, cx: &FeatureContext) -> Option<Result<Copied, String>> {
+        if let Some(image) = self.copied.take() {
+            return Some(Ok(self.as_copied(image)));
+        }
+        if self.collecting.is_none()
+            && let Some(why) = self.trouble()
+        {
+            return Some(Err(format!("Nothing was copied. {why}")));
+        }
+        self.fonts = cx
+            .services
+            .tasks
+            .bus
+            .ctx()
+            .fonts(|f| f.definitions().clone());
+        if self.collecting.is_none() {
+            self.draw(cx);
+        }
+        None
+    }
+
+    fn as_copied(&self, image: ColorImage) -> Copied {
+        let [width, height] = image.resolution();
+        let place = self.collected().and_then(|c| c.places.first());
+        let number = place.map_or(1, |p| p.place + 1);
+        let whose = match self.form.patient {
+            true => "Copied WITH the name and ID of the patient",
+            false => "Copied without the patient's name, dates and descriptions",
+        };
+        let mut text = format!("{whose}: image {number}, {width} x {height} pixels.");
+        for note in self.about() {
+            text += &format!(" {note}");
+        }
+        if !self.form.patient {
+            text += " Names that are part of the image itself are still in it.";
+        }
+        Copied {
+            image: Arc::new(image),
+            text,
         }
     }
 

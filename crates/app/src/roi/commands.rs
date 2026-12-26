@@ -519,18 +519,19 @@ impl Rois {
     // Copies
 
     /// Copy and paste arrive as events and not as keys. Call it when nothing else wants them.
-    pub fn clipboard_keys(&mut self, ui: &Ui) {
-        if self.tool().is_none() {
-            return;
-        }
+    /// True when something was to be copied and no ROI is selected: as in Horos it is the image.
+    pub fn clipboard_keys(&mut self, ui: &Ui) -> bool {
+        let (uses, mut image) = (self.tool().is_some(), false);
         for event in ui.input(|i| i.events.clone()) {
             match event {
-                egui::Event::Copy => self.copy(ui),
+                egui::Event::Copy if uses && !self.editor.selection().is_empty() => self.copy(ui),
+                egui::Event::Copy => image = true,
                 // Whatever the text is: ROIs are copied with one.
-                egui::Event::Paste(_) => self.paste(ui, Placement::PatientPosition),
+                egui::Event::Paste(_) if uses => self.paste(ui, Placement::PatientPosition),
                 _ => {}
             }
         }
+        image
     }
 
     /// Their values also go to the clipboard of the system, as text.

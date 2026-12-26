@@ -14,6 +14,7 @@ mod tests;
 mod work;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::handout::Copied;
 use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
 use crate::theme;
@@ -93,6 +94,9 @@ pub struct Movie {
     dialog: Dialog,
     /// Every thread that writes has a copy.
     writing: Arc<()>,
+    /// The image that is to go to the clipboard. The last one counts.
+    copying: Option<MoviePage>,
+    pub copied: Option<Result<Copied, String>>,
     /// Those of the study that is asked for, if a viewer shows it.
     pub rois: Option<Sheet>,
 }
@@ -105,6 +109,8 @@ impl Default for Movie {
             mail: None,
             dialog,
             writing: Arc::default(),
+            copying: None,
+            copied: None,
             rois: None,
         }
     }
@@ -210,8 +216,16 @@ impl Feature for Movie {
 
     fn logic(&mut self, cx: &mut FeatureContext) {
         while let Some(Answer(tab, step)) = self.mail.as_ref().and_then(|m| m.1.try_recv().ok()) {
-            if let Some(page) = self.pages.get_mut(&tab) {
+            let copying = self.copying.as_mut().filter(|p| p.number == tab);
+            if let Some(page) = self.pages.get_mut(&tab).or(copying) {
                 page.receive(step, cx);
+            }
+        }
+        if let Some(page) = &mut self.copying {
+            page.logic(cx);
+            if let Some(copied) = page.copy(cx) {
+                self.copied = Some(copied);
+                self.copying = None;
             }
         }
         for (tab, page) in &mut self.pages {
@@ -236,6 +250,10 @@ impl Feature for Movie {
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
         let mark = matches!(command, Command::Capture { mark: true, .. });
+        let copy = match &command {
+            Command::Copy { named, .. } => Some(*named),
+            _ => None,
+        };
         let (command, for_mail) = match command {
             Command::ForMail(command) => (*command, true),
             command => (command, false),
@@ -259,6 +277,17 @@ impl Feature for Movie {
                 which,
                 ..
             } => (Purpose::Study(which.0, which.1), study, series, shown),
+            Command::Copy {
+                study,
+                series,
+                shown,
+                ..
+            } => (
+                Purpose::Images(Format::Png),
+                study,
+                Some(series),
+                Some(shown),
+            ),
             _ => return,
         };
         let Some((post, _)) = &self.mail else {
@@ -273,6 +302,16 @@ impl Feature for Movie {
             self.last, purpose, study, series, shown, rois, post, writing, cx,
         );
         (page.for_mail, page.mark) = (for_mail, mark);
+        if let Some(named) = copy {
+            page.for_copy = true;
+            let form = &mut page.form;
+            // As on the screen, and the name is among the texts.
+            (form.patient, form.height) = (named, Height::View);
+            form.text = named || cx.settings.viewer.annotations;
+            form.overlays = cx.settings.viewer.overlays;
+            self.copying = Some(page);
+            return;
+        }
         self.pages.insert(self.last, page);
         let tab = FeatureTab(Kind::Movie, self.last);
         cx.services.ask(Request::Show(tab));
@@ -302,7 +341,7 @@ impl Feature for Movie {
     }
 
     fn settled(&self) -> bool {
-        self.pages.values().all(MoviePage::settled)
+        self.copying.is_none() && self.pages.values().all(MoviePage::settled)
     }
 
     fn state(&self) -> String {

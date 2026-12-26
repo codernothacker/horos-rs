@@ -18,6 +18,7 @@ mod feature;
 mod films;
 mod flow;
 mod gpu_info;
+mod handout;
 mod handover;
 mod hero;
 mod icon;
