@@ -19,6 +19,7 @@ mod adjust;
 mod annotation;
 mod cine;
 mod color_table;
+mod dimension;
 mod edits;
 mod filter;
 mod fit;
@@ -28,6 +29,7 @@ mod loader;
 mod order;
 mod own;
 mod pair;
+mod phases;
 mod protocol;
 mod reference;
 mod slab;
@@ -54,6 +56,7 @@ pub use annotation::{
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names, named_color_table};
+pub use dimension::{Dimension, DimensionKind, Split, split_positions};
 pub use edits::{Channel, Edits, Mask, Tint, edited, in_grey, moved_plane};
 pub use filter::{Kernel, LARGEST_WEIGHT, filtered};
 pub use fit::{Corner, FitLine, Fitted, fit_text};
@@ -67,6 +70,7 @@ pub use own::{
     own_windows,
 };
 pub use pair::{HandMatch, PairSettings, Place, Relation, check_size, follow_pair, pair_lines};
+pub use phases::{PhaseError, Phases, split_repeated};
 pub use protocol::{
     Hanging, HangingProtocol, LayoutRule, MOST_ROWS, MOST_SERIES, OpeningWindow, Placement,
     PlaneKind, Previous, SeriesRule, SeriesSummary, StudySummary, fitting_protocols, hang,
