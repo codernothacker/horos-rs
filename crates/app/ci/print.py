@@ -43,12 +43,16 @@ def longest(line):
 
 
 def strokes(green):
-    """Middles and lengths of the horizontal green lines that are longer than any letter."""
+    """Middles and lengths of the horizontal green lines that are longer than any letter.
+
+    Those of the ROIs are 0.4 mm thick or more. The frames around their values have half of that.
+    """
     lengths = numpy.array([longest(row) for row in green])
     rows = numpy.flatnonzero(lengths > 25)
     groups = numpy.split(rows, numpy.flatnonzero(numpy.diff(rows) > 1) + 1)
     # Round ends, or the lines across the ends, add the width of the line.
-    return [((g[0] + g[-1]) / 2 * MM, lengths[g].max() - len(g) * MM) for g in groups if len(g)]
+    lines = [g for g in groups if len(g) * MM > 0.3]
+    return [((g[0] + g[-1]) / 2 * MM, lengths[g].max() - len(g) * MM) for g in lines]
 
 
 def check(what, mm, expected, tolerance):
