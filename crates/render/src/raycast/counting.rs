@@ -243,6 +243,43 @@ fn a_body_costs_only_what_is_read_of_it() {
     }
 }
 
+/// The light of a veil costs most of a picture. A draft saves it, and looks the same.
+#[test]
+fn a_draft_saves_the_light_of_a_veil() {
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no adapter");
+        return;
+    };
+    let (volume, bodies) = (volume(&gpu), body(&gpu));
+    let [glass, solid] = [&CASES[5], &CASES[0]].map(|case| job(case, &volume, &bodies));
+    let texels = |job: &RaycastJob| count(&gpu, job, Count::Texels);
+    let (all, less) = (texels(&glass), texels(&job_with(&glass, true)));
+    eprintln!("a veil: {all:.0} texels in a pixel, {less:.0} in a draft");
+    assert!(less < all / 3.0, "{all} {less}");
+    // What hides something is as before.
+    assert_eq!(texels(&solid), texels(&job_with(&solid, true)));
+
+    let [a, b] = [glass.clone(), job_with(&glass, true)].map(|job| {
+        let caster = Arc::new(Raycaster::new(&gpu.device).unwrap());
+        let target = caster.target(&gpu.device, &job.mode, SIZE).unwrap();
+        caster
+            .submit_job(&gpu.device, &gpu.queue, &job, &target)
+            .unwrap();
+        crate::headless::read_texture(&gpu.device, &gpu.queue, target.texture()).unwrap()
+    });
+    let most = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+    eprintln!("they differ by {most:?} of 255 at most");
+    assert!(most < Some(8), "{most:?}");
+    assert!(a.iter().any(|v| (30..250).contains(v)), "there is no veil");
+}
+
+fn job_with<'a>(job: &RaycastJob<'a>, draft: bool) -> RaycastJob<'a> {
+    RaycastJob {
+        draft,
+        ..job.clone()
+    }
+}
+
 /// The same pictures on this adapter.
 #[test]
 #[ignore = "prints times; run alone"]

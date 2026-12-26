@@ -26,6 +26,7 @@ struct Params {
     // Ambient, diffuse, specular, power.
     light: vec4f,
     background: vec3f,
+    // 0 is without light, and 2 with less exact light in what is faint.
     shaded: u32,
     // The longest distance between samples, in mm.
     gap: f32,
@@ -47,6 +48,9 @@ const MEAN: u32 = 0u;
 const MAX: u32 = 1u;
 const MIN: u32 = 2u;
 const TABLE_LAST: i32 = 1023;
+// The opacity of 1 mm of a veil, and how many samples of it have one light in a draft.
+const FAINT: f32 = 0.02;
+const FAINT_STEP: i32 = 8;
 
 @group(0) @binding(0) var<uniform> params: Params;
 // Colour, and the opacity of 1 mm.
@@ -156,8 +160,9 @@ fn over(opacity: f32, gap: f32) -> f32 {
     return 1.0 - exp(gap * log(1.0 - opacity));
 }
 
-// A light at the viewer, on both sides of a surface.
-fn shade(color: vec3f, v: vec3f, direction: vec3f) -> vec3f {
+// A light at the viewer, on both sides of a surface: how much the surface faces it, and how much
+// of a surface there is.
+fn light_at(v: vec3f, direction: vec3f) -> vec2f {
     var slope = vec3f(0.0);
     // Differences over two voxels. One loop, because Direct3D copies the sampling of 16
     // bricks to every place that calls it.
@@ -170,13 +175,21 @@ fn shade(color: vec3f, v: vec3f, direction: vec3f) -> vec3f {
     }
     let size = length(slope);
     if size == 0.0 {
-        return color;
+        return vec2f(0.0);
     }
     let facing = min(abs(dot(slope / size, direction)), 1.0);
-    let shine = params.light.z * exp(params.light.w * log(max(facing, 1e-6)));
-    let lit = min(color * (params.light.x + params.light.y * facing) + shine, vec3f(1.0));
     // Even material has no surface, only rounding errors in any direction.
-    return mix(color, lit, min(size / params.steep, 1.0));
+    return vec2f(facing, min(size / params.steep, 1.0));
+}
+
+fn lit_by(color: vec3f, light: vec2f) -> vec3f {
+    let shine = params.light.z * exp(params.light.w * log(max(light.x, 1e-6)));
+    let lit = min(color * (params.light.x + params.light.y * light.x) + shine, vec3f(1.0));
+    return mix(color, lit, light.y);
+}
+
+fn shade(color: vec3f, v: vec3f, direction: vec3f) -> vec3f {
+    return lit_by(color, light_at(v, direction));
 }
 
 fn project(p: vec2f) -> vec4f {
@@ -213,6 +226,8 @@ fn render(p: vec2f) -> vec4f {
     let ray = ray_of(p);
     var color = vec3f(0.0);
     var clear = 1.0;
+    var light = vec2f(0.0);
+    var part = -1;
     for (var j = 0; j < ray.count; j++) {
         let v = ray.start + distance_of(ray, j) * ray.move_by;
         if hidden(v) {
@@ -224,7 +239,13 @@ fn render(p: vec2f) -> vec4f {
         }
         var lit = material.rgb;
         if params.shaded != 0u {
-            lit = shade(lit, v, ray.direction);
+            // The light costs six samples. In a draft faint ones take it from their neighbours.
+            // The parts are the same for all rays: one that computes keeps those beside it waiting.
+            if params.shaded != 2u || material.a >= FAINT || j / FAINT_STEP != part {
+                light = light_at(v, ray.direction);
+                part = j / FAINT_STEP;
+            }
+            lit = lit_by(lit, light);
         }
         let opacity = over(material.a, ray.gap);
         color += clear * opacity * lit;

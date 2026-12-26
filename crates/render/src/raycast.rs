@@ -114,6 +114,8 @@ pub struct RaycastJob<'a> {
     pub mask: Option<&'a VolumeMask>,
     /// The longest distance in mm between samples; see [`Quality::gap`].
     pub gap: f64,
+    /// Not every sample of what is faint gets a light of its own.
+    pub draft: bool,
     /// For volume rendering only: two projections are two pictures, one laid over the other.
     pub top: Option<Top<'a>>,
     /// For volume rendering without another volume on top.
@@ -130,6 +132,7 @@ impl<'a> RaycastJob<'a> {
             crop: None,
             mask: None,
             gap: quality.gap * voxel_distance(volume),
+            draft: quality.gap > FULL.gap,
             top: None,
             solids: None,
         }
@@ -516,7 +519,7 @@ impl RaycastJob<'_> {
                 background = look.background;
                 if let Some(shading) = look.shading {
                     light = shading.checked()?;
-                    shaded = 1;
+                    shaded = 1 + u32::from(self.draft);
                 }
                 if !background.iter().all(|v| (0.0..=1.0).contains(v)) {
                     return Err(RenderError::InvalidRaycast(

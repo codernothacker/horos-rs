@@ -91,7 +91,7 @@ const PIECES: u32 = 256;
 pub const BARS: usize = 96;
 
 /// From good to bad. The last one is used even when it does not fit into a frame.
-const DRAFTS: [Quality; 5] = [
+pub(super) const DRAFTS: [Quality; 6] = [
     Quality {
         gap: 1.0,
         pixels: 2,
@@ -102,6 +102,10 @@ const DRAFTS: [Quality; 5] = [
     },
     Quality {
         gap: 1.5,
+        pixels: 4,
+    },
+    Quality {
+        gap: 2.0,
         pixels: 4,
     },
     Quality {
@@ -1104,7 +1108,12 @@ impl Picture {
             }
             let budget = gfx.budget(wanted, true);
             let fits = |q: &&Quality| wanted.cost(**q) <= budget;
-            return Some(*DRAFTS.iter().find(fits).unwrap_or(&DRAFTS[4]));
+            return Some(
+                *DRAFTS
+                    .iter()
+                    .find(fits)
+                    .unwrap_or(&DRAFTS[DRAFTS.len() - 1]),
+            );
         };
         if shown.is_full() {
             return None;
@@ -1629,6 +1638,24 @@ mod tests {
         // A computer on which everything else is slow already.
         let (all, _) = run(Pace::SOFTWARE, 1e5, 10e6, ms(600), 149e6);
         assert!(all < ms(120_000), "{all:?}");
+    }
+
+    /// A rendering with a veil of soft tissue takes a quarter more than one of bone alone. It
+    /// must not lose pixels for that.
+    #[test]
+    fn a_draft_that_costs_a_little_more_keeps_its_pixels() {
+        let cost = |q: &Quality| 1.0 / (q.gap * f64::from(q.pixels).powi(2));
+        for pair in DRAFTS.windows(2) {
+            assert!(cost(&pair[0]) > cost(&pair[1]), "{pair:?}");
+        }
+        // On a computer where this one just fits for bone alone.
+        let usual = Quality {
+            gap: 1.5,
+            pixels: 4,
+        };
+        let budget = cost(&usual) / 1.26;
+        let found = DRAFTS.iter().find(|q| cost(q) <= budget).unwrap();
+        assert_eq!(found.pixels, usual.pixels);
     }
 
     /// Pictures whose outer rows cost a tenth of those in the middle: how long the longest work
