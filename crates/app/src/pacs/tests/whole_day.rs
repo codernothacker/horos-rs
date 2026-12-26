@@ -109,6 +109,12 @@ fn a_day_with_studies_of_the_user() {
     // Everything goes to another viewer on this computer, and is the same there.
     let other = Other::start(None);
     let config = other.node("Ward");
+    // It lets this one search and fetch, too. Both have the usual AE title.
+    let mut settings = other.service.settings();
+    settings.listener.answers = true;
+    let asker = NodeConfig::new("Desk", "127.0.0.1", 104, settings.ae_title.clone());
+    other.service.add_node(&asker).unwrap();
+    other.service.set_settings(&settings).unwrap();
     until(&mut p, "service", |a| desk(a).is_open());
     with_desk(&mut p, move |d, _| {
         d.common.link.ask(move |service, _| {
