@@ -4,7 +4,7 @@ use super::key_images::KeyImages;
 use super::tile::Content;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use viewer_engine::{FrameLoader, SortBy, SortKey, sorted};
+use viewer_engine::{FrameLoader, Series, SortBy, SortKey, sorted};
 use viewer_library::FrameEntry;
 
 /// Which order the user has asked for.
@@ -119,7 +119,11 @@ impl Content {
 
     /// Once in each frame.
     pub(super) fn sort_now(&mut self, loader: &FrameLoader) {
-        if self.sort_soon.is_none() || !self.is_placed() {
+        // Images of other phases are in this order as well.
+        let whole = self.phases.whole.clone();
+        let whole = whole.filter(|_| self.key_images.phase().is_some());
+        let known = |s: &std::sync::Arc<Series>| s.headers_done() == s.len();
+        if self.sort_soon.is_none() || !self.is_placed() || !whole.as_ref().is_none_or(known) {
             return;
         }
         let Some((by, to_first)) = self.sort_soon.take() else {
@@ -134,9 +138,15 @@ impl Content {
                 frame: e.source.frame,
             })
             .collect();
-        for i in 0..self.series.len() {
-            let header = self.series.header(i).and_then(Result::ok);
-            if let (Some(header), Some(place)) = (header, self.key_images.number(i)) {
+        let of = whole.as_deref().unwrap_or(&self.series);
+        let places = whole.as_ref().map(|_| self.key_images.places());
+        let place = |i: usize| match &places {
+            Some(places) => places.get(of.frame_ref(i)?).map(|p| p + 1),
+            None => self.key_images.number(i),
+        };
+        for i in 0..of.len() {
+            let header = of.header(i).and_then(Result::ok);
+            if let (Some(header), Some(place)) = (header, place(i)) {
                 let known = keys[place - 1].instance_number;
                 keys[place - 1] = SortKey::of(&header);
                 // As the library has read it.

@@ -55,6 +55,8 @@ pub struct Upload {
     wanted: Wanted,
     /// Place in the series.
     pub index: usize,
+    /// That the image is of.
+    pub phase: usize,
     done: Arc<OnceLock<Uploaded>>,
 }
 
@@ -124,12 +126,13 @@ impl Gfx {
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
-    pub fn upload(&self, frame: &Arc<LoadedFrame>, index: usize) -> Upload {
-        self.send(frame, index, None)
+    /// `at` is the place in the series, and the phase.
+    pub fn upload(&self, frame: &Arc<LoadedFrame>, at: (usize, usize)) -> Upload {
+        self.send(frame, at, None)
     }
 
     pub fn upload_overlay(&self, frame: &Arc<LoadedFrame>, reduce: u32) -> Upload {
-        self.send(frame, 0, Some(reduce))
+        self.send(frame, (0, 0), Some(reduce))
     }
 
     /// Sent to the adapter when it is used for the first time.
@@ -154,7 +157,12 @@ impl Gfx {
         GpuImage::upload(&self.device, &self.queue, frame, UploadOptions::default())
     }
 
-    fn send(&self, frame: &Arc<LoadedFrame>, index: usize, overlay: Option<u32>) -> Upload {
+    fn send(
+        &self,
+        frame: &Arc<LoadedFrame>,
+        (index, phase): (usize, usize),
+        overlay: Option<u32>,
+    ) -> Upload {
         let wanted = Wanted {
             frame: Arc::clone(frame),
             overlay,
@@ -172,6 +180,7 @@ impl Gfx {
         Upload {
             wanted,
             index,
+            phase,
             done,
         }
     }

@@ -150,6 +150,9 @@ pub fn collect(
             if !all && tile.is_some_and(|t: &SavedPicture| t.only_key_images) {
                 entries.retain(|e| e.key_image);
             }
+            if let Some(part) = tile.and_then(|t| t.part.as_ref()).filter(|_| !all) {
+                entries.retain(|e| part.contains(&(e.image.0, e.source.frame)));
+            }
             videos.ask(&entries, source, cancel);
             let count = |e: &FrameEntry| Some(videos.facts.get(&e.source.path)?.frames);
             let mut entries = films::with_all_frames(entries, count);
@@ -412,7 +415,11 @@ impl Part<'_> {
         let shown = self
             .entries
             .iter()
-            .filter(|e| !tile.only_key_images || e.key_image);
+            .filter(|e| !tile.only_key_images || e.key_image)
+            .filter(|e| {
+                let part = tile.part.as_ref();
+                part.is_none_or(|p| p.contains(&(e.image.0, e.source.frame)))
+            });
         let shown = shown.clone().nth(state.frame);
         let shown = shown.and_then(|e| source.header(&e.source).ok());
         viewport.set_image(info(shown.as_ref().unwrap_or(header)));

@@ -41,7 +41,8 @@ type Made = Result<Arc<LoadedFrame>, LoadError>;
 /// The image at one place of the series.
 struct Making {
     recipe: Recipe,
-    index: usize,
+    /// The place in the series, and the phase.
+    at: (usize, usize),
     /// Images that are read again are other ones. This does not keep them in memory.
     of: Vec<Weak<LoadedFrame>>,
     done: Arc<OnceLock<Made>>,
@@ -49,9 +50,9 @@ struct Making {
 }
 
 impl Making {
-    fn is_of(&self, recipe: &Recipe, index: usize, frames: &[Arc<LoadedFrame>]) -> bool {
+    fn is_of(&self, recipe: &Recipe, at: (usize, usize), frames: &[Arc<LoadedFrame>]) -> bool {
         let same = |(a, b): (&Weak<_>, &Arc<_>)| a.as_ptr() == Arc::as_ptr(b);
-        (self.index, self.of.len()) == (index, frames.len())
+        (self.at, self.of.len()) == (at, frames.len())
             && self.recipe == *recipe
             && self.of.iter().zip(frames).all(same)
     }
@@ -76,7 +77,7 @@ impl Drop for Making {
 pub struct Maker {
     now: Option<Making>,
     /// The last answer, and what it was about.
-    said: Option<(Recipe, usize, FrameStatus)>,
+    said: Option<(Recipe, (usize, usize), FrameStatus)>,
 }
 
 impl Maker {
@@ -89,32 +90,32 @@ impl Maker {
         &mut self,
         series: &Series,
         mask: Option<&Series>,
-        index: usize,
+        at: (usize, usize),
         recipe: &Recipe,
         playing: bool,
         ctx: &Context,
-    ) -> (usize, FrameStatus) {
+    ) -> ((usize, usize), FrameStatus) {
         // Otherwise large ones would never be seen while the series plays.
         if let Some(now) = self.now.as_ref()
             && playing
-            && now.index != index
+            && now.at != at
             && now.recipe == *recipe
-            && !matches!(&self.said, Some((_, i, FrameStatus::Ready(_))) if *i == now.index)
+            && !matches!(&self.said, Some((_, i, FrameStatus::Ready(_))) if *i == now.at)
         {
             let status = now.status();
-            let index = now.index;
-            self.said = Some((recipe.clone(), index, status.clone()));
-            return (index, status);
+            let at = now.at;
+            self.said = Some((recipe.clone(), at, status.clone()));
+            return (at, status);
         }
-        let status = self.make(series, mask, index, recipe, ctx);
-        self.said = Some((recipe.clone(), index, status.clone()));
-        (index, status)
+        let status = self.make(series, mask, at, recipe, ctx);
+        self.said = Some((recipe.clone(), at, status.clone()));
+        (at, status)
     }
 
     /// The last answer, if it was about this.
-    pub fn status(&self, index: usize, recipe: &Recipe) -> FrameStatus {
+    pub fn status(&self, at: (usize, usize), recipe: &Recipe) -> FrameStatus {
         match &self.said {
-            Some((r, i, status)) if *i == index && r == recipe => status.clone(),
+            Some((r, i, status)) if *i == at && r == recipe => status.clone(),
             _ => FrameStatus::Loading,
         }
     }
@@ -123,10 +124,11 @@ impl Maker {
         &mut self,
         series: &Series,
         mask: Option<&Series>,
-        index: usize,
+        at: (usize, usize),
         recipe: &Recipe,
         ctx: &Context,
     ) -> FrameStatus {
+        let index = at.0;
         let images = recipe.slab.map_or(1, |s| s.images);
         let end = index.saturating_add(images).min(series.len());
         let mut all: Vec<FrameStatus> = (index..end).map(|i| series.get(i)).collect();
@@ -145,7 +147,7 @@ impl Maker {
         let frames: Vec<Arc<LoadedFrame>> = ready.collect();
         let complete = frames.len() == all.len();
         if let Some(now) = self.now.as_ref().filter(|_| complete)
-            && now.is_of(recipe, index, &frames)
+            && now.is_of(recipe, at, &frames)
         {
             return now.status();
         }
@@ -177,7 +179,7 @@ impl Maker {
         }
         let making = Making {
             recipe: recipe.clone(),
-            index,
+            at,
             of: frames.iter().map(Arc::downgrade).collect(),
             done: Arc::default(),
             cancel: CancelToken::default(),

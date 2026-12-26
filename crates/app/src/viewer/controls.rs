@@ -3,7 +3,7 @@
 //! and what of the images they leave free.
 
 use super::mouse::MouseTool;
-use super::toolbar::DOCK;
+use super::toolbar::{DOCK, InDock};
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
 use crate::browser::series_thumbnail;
 use crate::keys;
@@ -33,6 +33,7 @@ pub enum Panel {
     Slab,
     Fusion,
     Cine,
+    Phases,
     Filter,
     Subtract,
     Rois,
@@ -261,6 +262,8 @@ impl StudyView {
     pub(super) fn panel(&self, cx: &ViewContext) -> Panel {
         match self.extra {
             _ if self.rois.tool().is_some() => Panel::Rois,
+            // Another series may have none.
+            Some(Panel::Phases) if !self.has_phases() => Panel::Mouse(cx.settings.mouse.left),
             Some(panel) => panel,
             None => Panel::Mouse(cx.settings.mouse.left),
         }
@@ -671,6 +674,9 @@ impl StudyView {
                 tools.push(item);
             }
         }
+        // It would do nothing for other series.
+        let phases = self.has_phases();
+        tools.retain(|t| t.what != InDock::Phases || phases);
         // At both sides there is room for text in the corners.
         let room = stage.all.width() - 2.0 * (size.edge() + 150.0);
         let step = size.control() + 4.0;
@@ -745,6 +751,9 @@ impl StudyView {
                     Panel::Fusion => self.fusion_group(ui, cx),
                     Panel::Cine => {
                         ui.horizontal(|ui| self.cine_group(ui, height - 8.0, cx));
+                    }
+                    Panel::Phases => {
+                        ui.horizontal(|ui| self.phase_group(ui, height - 8.0, cx));
                     }
                     Panel::Filter => {
                         ui.horizontal(|ui| self.filter_group(ui, height - 8.0, cx));
@@ -1016,7 +1025,7 @@ fn panel_is_text(panel: Panel) -> bool {
 }
 
 /// A word that does something once.
-fn word_button(ui: &mut Ui, height: f32, word: &str, hint: &str) -> egui::Response {
+pub(super) fn word_button(ui: &mut Ui, height: f32, word: &str, hint: &str) -> egui::Response {
     let hint = &*keys::told(hint);
     let response = segment(ui, height, word, false);
     let enabled = ui.is_enabled();

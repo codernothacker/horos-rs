@@ -133,7 +133,11 @@ fn with_ui(mut act: impl FnMut(&egui::Ui)) {
 }
 
 fn from(series: &Series) -> Images<'_> {
-    Images { series, mask: None }
+    Images {
+        series,
+        mask: None,
+        phase: 0,
+    }
 }
 
 #[test]
@@ -171,7 +175,7 @@ fn tables_and_overlays_equal_the_reference() {
         );
         let image = gpu
             .gfx
-            .upload(&loaded, 0)
+            .upload(&loaded, (0, 0))
             .result()
             .unwrap()
             .unwrap()
@@ -228,7 +232,10 @@ fn a_lost_device_is_no_error_of_an_image() {
             ui,
         )
     });
-    assert_eq!(cell.state(&series, 0, &Recipe::default()), State::Shown);
+    assert_eq!(
+        cell.state(&series, (0, 0), &Recipe::default()),
+        State::Shown
+    );
     assert!(!gpu.gfx.is_lost());
     gpu.state.device.destroy();
     let _ = gpu.state.device.poll(wgpu::PollType::Poll);
@@ -244,9 +251,12 @@ fn a_lost_device_is_no_error_of_an_image() {
     });
     assert!(gpu.gfx.is_lost());
     // Nothing to try again: the program starts anew.
-    assert_eq!(cell.state(&series, 1, &Recipe::default()), State::Loading);
+    assert_eq!(
+        cell.state(&series, (1, 0), &Recipe::default()),
+        State::Loading
+    );
     // No more uploads, which would only fail again.
-    let more = gpu.gfx.upload(series.get(0).ready().unwrap(), 0);
+    let more = gpu.gfx.upload(series.get(0).ready().unwrap(), (0, 0));
     assert!(more.result().is_none());
 }
 
@@ -270,7 +280,7 @@ fn hidden_images_make_room_for_visible_ones() {
         });
         let states = cells.iter().zip(wanted);
         states
-            .map(|(c, i)| c.state(&series, i, &Recipe::default()))
+            .map(|(c, i)| c.state(&series, (i, 0), &Recipe::default()))
             .collect::<Vec<_>>()
     };
     let full = || State::Failed("Not enough graphics memory".into());
@@ -284,10 +294,10 @@ fn hidden_images_make_room_for_visible_ones() {
     // A tile that is hidden gives its room back, and one that waits takes it by itself.
     cells[1].clear();
     with_ui(|ui| cells[2].update(&from(&series), 2, &Recipe::default(), gfx, false, ui));
-    assert_eq!(cells[2].state(&series, 2, &Recipe::default()), shown());
+    assert_eq!(cells[2].state(&series, (2, 0), &Recipe::default()), shown());
     memory::set_budget(None);
     with_ui(|ui| cells[3].update(&from(&series), 3, &Recipe::default(), gfx, false, ui));
-    assert_eq!(cells[3].state(&series, 3, &Recipe::default()), shown());
+    assert_eq!(cells[3].state(&series, (3, 0), &Recipe::default()), shown());
     for cell in &mut cells {
         cell.clear();
     }

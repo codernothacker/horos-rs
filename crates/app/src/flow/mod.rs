@@ -25,6 +25,7 @@ mod mpr;
 mod network;
 mod output;
 mod pacs;
+mod phases;
 mod plugins;
 mod print;
 mod regions;
@@ -520,6 +521,7 @@ impl Flow {
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
             FlowPart::Arrange => arrange::steps(),
+            FlowPart::Phases => phases::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

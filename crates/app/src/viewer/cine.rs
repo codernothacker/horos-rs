@@ -3,7 +3,7 @@
 use super::{Content, StudyView, Tile, ViewContext, ViewRequest};
 use eframe::egui::{Context, ViewportId};
 use std::time::Duration;
-use viewer_engine::{Cine, CineMode, CineTiming, Direction, RateMeter};
+use viewer_engine::{Cine, CineMode, CineTiming, Direction, FrameLoader, RateMeter};
 
 /// The time of the main window, which draws all others. Every window has its own idea of time.
 pub fn clock(ctx: &Context) -> Duration {
@@ -27,6 +27,51 @@ pub struct Player {
 }
 
 impl Player {
+    pub(super) fn new(frames: usize, timing: CineTiming) -> Self {
+        Self {
+            cine: Cine::new(frames, timing),
+            playing: false,
+            chosen: false,
+            meter: RateMeter::default(),
+            last: None,
+            now: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn start(&mut self, frame: usize, now: Duration) {
+        self.cine.play(frame, now);
+        self.playing = true;
+        self.meter.clear();
+        self.last = None;
+        self.now = now;
+    }
+
+    pub(super) fn stop(&mut self) {
+        if self.playing {
+            self.cine.stop(self.now);
+            self.playing = false;
+        }
+    }
+
+    pub(super) fn set_rate(&mut self, rate: f64, now: Duration) {
+        self.cine.set_rate(rate, now);
+        self.chosen = true;
+    }
+
+    /// The frame of this moment, and the time until the next one.
+    pub(super) fn tick(&mut self, now: Duration) -> (usize, Option<Duration>) {
+        self.now = now;
+        (self.cine.frame(now), self.cine.next_change(now))
+    }
+
+    /// What came on screen.
+    pub(super) fn count(&mut self, shown: Option<usize>) {
+        if self.playing && self.last != shown {
+            self.last = shown;
+            self.meter.shown(self.now);
+        }
+    }
+
     pub fn playing(&self) -> bool {
         self.playing
     }
@@ -81,14 +126,7 @@ impl Content {
                 rate: of_film.or(file.rate).or(Some(usual)),
                 ..file
             };
-            Player {
-                cine: Cine::new(frames, timing),
-                playing: false,
-                chosen: false,
-                meter: RateMeter::default(),
-                last: None,
-                now: Duration::ZERO,
-            }
+            Player::new(frames, timing)
         })
     }
 
@@ -116,12 +154,8 @@ impl Content {
         if self.viewport.frame_count() < 2 {
             return;
         }
-        let player = self.player(usual);
-        player.cine.play(frame, now);
-        player.playing = true;
-        player.meter.clear();
-        player.last = None;
-        player.now = now;
+        self.stop_phases();
+        self.player(usual).start(frame, now);
     }
 
     /// Remembers the speed when the file has none.
@@ -130,8 +164,7 @@ impl Content {
         let from_file =
             self.film_rate().is_some() || self.header().is_some_and(|h| h.file.cine.rate.is_some());
         let player = self.player(rate);
-        player.cine.set_rate(rate, now);
-        player.chosen = true;
+        player.set_rate(rate, now);
         if !from_file {
             cx.settings.cine_rate = rate;
             cx.requests.push(ViewRequest::SaveSettings);
@@ -139,9 +172,8 @@ impl Content {
     }
 
     pub fn stop(&mut self) {
-        if let Some(player) = self.player.as_mut().filter(|p| p.playing) {
-            player.cine.stop(player.now);
-            player.playing = false;
+        if let Some(player) = &mut self.player {
+            player.stop();
         }
     }
 
@@ -176,12 +208,10 @@ impl Content {
     /// Call after the images were put on screen.
     pub fn count_images(&mut self) {
         let shown = self.shown().map(|s| s.0);
-        if let Some(player) = self.player.as_mut().filter(|p| p.playing)
-            && player.last != shown
-        {
-            player.last = shown;
-            player.meter.shown(player.now);
+        if let Some(player) = &mut self.player {
+            player.count(shown);
         }
+        self.count_phases();
     }
 }
 
@@ -190,8 +220,9 @@ impl StudyView {
     pub fn toggle_cine(&mut self, ctx: &Context, usual: f64) {
         let now = clock(ctx);
         if let Some(content) = self.active_mut() {
-            if content.playing() {
+            if content.playing() || content.plays_phases() {
                 content.stop();
+                content.stop_phases();
             } else {
                 content.play(now, usual);
             }
@@ -212,23 +243,26 @@ impl StudyView {
         let now = clock(ctx);
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
             let player = content.player(rate);
-            player.cine.set_rate(rate, now);
-            player.chosen = true;
+            player.set_rate(rate, now);
             content.play(now, rate);
         }
     }
 
     pub fn stop_all(&mut self) {
         let contents = self.tiles.iter_mut().filter_map(Tile::content_mut);
-        contents.for_each(Content::stop);
+        contents.for_each(|c| {
+            c.stop();
+            c.stop_phases();
+        });
     }
 
     /// For the images that come next. The time depends on the clock alone, so that slow frames
     /// leave images out instead of slowing the loop down.
-    pub(super) fn tick(&mut self, ctx: &Context) {
+    pub(super) fn tick(&mut self, ctx: &Context, loader: &FrameLoader) {
         let now = clock(ctx);
         let contents = self.tiles.iter_mut().filter_map(Tile::content_mut);
-        if let Some(next) = contents.filter_map(|c| c.tick(now)).min() {
+        let next = contents.filter_map(|c| c.tick(now).or(c.tick_phases(now, loader)));
+        if let Some(next) = next.min() {
             // Zero would mean two frames.
             let next = next.max(Duration::from_millis(1));
             ctx.request_repaint_after_for(next, ViewportId::ROOT);

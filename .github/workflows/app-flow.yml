@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","measure","regions","browser","compare","restart","pacs","network","share","mpr","combine","tools","images","volume3d","fly","fused3d","cpr","print","media","report","migrate","metadata","movie","home","data","plugins","output","arrange"]' || format('["{0}"]', inputs.part)) }}
+        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","measure","regions","browser","compare","restart","pacs","network","share","mpr","combine","tools","images","volume3d","fly","fused3d","cpr","print","media","report","migrate","metadata","movie","home","data","plugins","output","arrange","phases"]' || format('["{0}"]', inputs.part)) }}
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -57,7 +57,7 @@ jobs:
           if ("${{ matrix.part }}" -eq "print") { . crates/app/ci/print.ps1 }
           if ("${{ matrix.part }}" -eq "output") { . crates/app/ci/output.ps1 }
           # For the widest window.
-          if ("${{ matrix.part }}" -in "browser", "home", "tools", "images", "measure", "regions", "fly", "fused3d", "network", "share", "data", "plugins", "output", "arrange") { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue }
+          if ("${{ matrix.part }}" -in "browser", "home", "tools", "images", "measure", "regions", "fly", "fused3d", "network", "share", "data", "plugins", "output", "arrange", "phases") { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue }
           New-Item -ItemType Directory out/flow | Out-Null
           $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
                  "--flow-part", "${{ matrix.part }}",

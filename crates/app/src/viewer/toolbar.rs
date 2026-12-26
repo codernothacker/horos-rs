@@ -53,6 +53,7 @@ pub(super) enum Tool {
     Propagate,
     Browse,
     Rate,
+    Phases,
     MetaData,
     MovieExport,
     // What Horos has in its menus or not at all.
@@ -85,6 +86,7 @@ pub(super) enum InDock {
     Slab,
     Fusion,
     Cine,
+    Phases,
     Filter,
     Subtract,
     Navigator,
@@ -94,7 +96,7 @@ pub(super) enum InDock {
     Do(Tool),
 }
 
-const DOCKED: [Item<InDock>; 28] = {
+const DOCKED: [Item<InDock>; 29] = {
     const fn docked(what: InDock, key: &'static str, name: &'static str, rank: u8) -> Item<InDock> {
         // Those without a rank are only offered.
         let place = if rank > 0 {
@@ -126,6 +128,7 @@ const DOCKED: [Item<InDock>; 28] = {
         docked(D::Slab, "slab", "Thick Slab", 8),
         docked(D::Fusion, "fusion", "Fusion", 7),
         docked(D::Cine, "cine", "Cine", 13),
+        docked(D::Phases, "phases", "4D Player", 14),
         docked(D::Volume, "volume", "2D/3D", 16),
         docked(D::Key, "key", "Key Image", 10),
         docked(D::Filter, "filter", "Convolution Filters", 0),
@@ -166,7 +169,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 32] = {
+const ENTRIES: [Entry<Tool>; 33] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -187,6 +190,7 @@ const ENTRIES: [Entry<Tool>; 32] = {
         item(T::Propagate, "propagate", "Propagate", 17),
         item(T::Browse, "browse", "Browse", 21),
         item(T::Rate, "rate", "Rate", 16),
+        item(T::Phases, "4d-player", "4D Player", 16),
         item(T::MetaData, "meta-data", "Meta-Data", 11),
         item(T::Link, "link", "Link", 13),
         item(T::KeyImages, "key-images", "Key Images", 12),
@@ -360,6 +364,7 @@ impl StudyView {
                 (InDock::Slab, Panel::Slab)
                 | (InDock::Fusion, Panel::Fusion)
                 | (InDock::Cine, Panel::Cine)
+                | (InDock::Phases, Panel::Phases)
                 | (InDock::Filter, Panel::Filter)
                 | (InDock::Subtract, Panel::Subtract) => true,
                 _ => false,
@@ -438,7 +443,12 @@ impl StudyView {
                     self.tools.navigator_on = !on;
                 }
             }
-            InDock::Slab | InDock::Fusion | InDock::Cine | InDock::Filter | InDock::Subtract => {
+            InDock::Slab
+            | InDock::Fusion
+            | InDock::Cine
+            | InDock::Phases
+            | InDock::Filter
+            | InDock::Subtract => {
                 let (panel, glyph, name, hint) = match item.what {
                     InDock::Slab => (Panel::Slab, Glyph::Slab, "Thick slab", "Tools for a slab"),
                     InDock::Fusion => {
@@ -448,6 +458,10 @@ impl StudyView {
                     InDock::Subtract => {
                         let hint = "Tools for a subtraction";
                         (Panel::Subtract, Glyph::Contrast, "Subtraction", hint)
+                    }
+                    InDock::Phases => {
+                        let hint = "4D Player: the phases of this series";
+                        (Panel::Phases, Glyph::Clock, "Phases", hint)
                     }
                     _ => (Panel::Cine, Glyph::Film, "Cine", "Tools for a cine loop"),
                 };
@@ -605,6 +619,7 @@ impl StudyView {
                 return;
             }
             Tool::Browse => return self.browse(ui, cx),
+            Tool::Phases => return self.phase_tools(ui, cx),
             Tool::Rate => {
                 let ready = |c: &Content| c.viewport.frame_count() > 1 && c.speed_known();
                 let several = self.active().is_some_and(ready);

@@ -142,6 +142,7 @@ impl StudyView {
                 self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
             }
         });
+        search::sub(ui, "4D Player", |ui| self.phase_entries(ui, cx));
         if entry(ui, "Hide Controls", "J") {
             cx.settings.controls_hidden = !cx.settings.controls_hidden;
         }

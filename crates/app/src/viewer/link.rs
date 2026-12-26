@@ -2,8 +2,8 @@
 
 use super::{Content, Settings, StudyView, Tile};
 use viewer_engine::{
-    CursorHit, FrameSync, Line, Refusal, SpaceRules, SyncPeer, SyncSettings, ViewState,
-    locate_point, reference_lines, sync_frame, sync_viewport,
+    CursorHit, FrameLoader, FrameSync, Line, Refusal, SpaceRules, SyncPeer, SyncSettings,
+    ViewState, locate_point, reference_lines, sync_frame, sync_viewport,
 };
 use viewer_library::SeriesId;
 use viewer_types::Vec3;
@@ -15,6 +15,8 @@ pub struct Changed {
     pub window: bool,
     /// Zoom and pan.
     pub view: bool,
+    /// Of a series in time.
+    pub phase: bool,
 }
 
 impl Changed {
@@ -22,12 +24,14 @@ impl Changed {
         frame: false,
         window: false,
         view: false,
+        phase: false,
     };
 
     pub const ALL: Self = Self {
         frame: true,
         window: true,
         view: true,
+        phase: false,
     };
 
     pub fn between(old: &ViewState, new: &ViewState) -> Self {
@@ -35,6 +39,7 @@ impl Changed {
             frame: old.frame != new.frame,
             window: old.window != new.window || old.invert != new.invert,
             view: old.zoom != new.zoom || old.center != new.center,
+            phase: false,
         }
     }
 
@@ -43,6 +48,7 @@ impl Changed {
             frame: self.frame || other.frame,
             window: self.window || other.window,
             view: self.view || other.view,
+            phase: self.phase || other.phase,
         }
     }
 
@@ -52,6 +58,7 @@ impl Changed {
             frame: self.frame && settings.sync_position,
             window: self.window && settings.sync_window,
             view: self.view && settings.sync_zoom,
+            phase: self.phase && settings.sync_position,
         }
     }
 }
@@ -86,7 +93,12 @@ const RULES: SpaceRules = SpaceRules {
 impl StudyView {
     /// Lets the other tiles follow what the user did to one since the last time. Those whose
     /// positions are still being read follow later.
-    pub(super) fn follow(&mut self, settings: &Settings) {
+    pub(super) fn follow(&mut self, settings: &Settings, loader: &FrameLoader) {
+        let contents = || self.tiles.iter().filter_map(Tile::content);
+        let film = contents().any(Content::plays_phases);
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            content.phases.led &= film;
+        }
         for i in 0..self.tiles.len() {
             let Some(source) = self.tiles[i].content_mut() else {
                 continue;
@@ -97,12 +109,21 @@ impl StudyView {
             }
             source.follow = None;
             self.pairing.tell(i, source.row.id, changed);
-            let (series, linked) = (source.row.id, changed.linked(settings));
-            if linked == Changed::NOTHING {
-                continue;
-            }
+            let (series, held) = (source.row.id, source.held);
             for (j, tile) in self.tiles.iter_mut().enumerate() {
                 if let Some(target) = tile.content_mut().filter(|_| i != j) {
+                    // All phases of one series are one picture.
+                    let linked = if held && target.held {
+                        Changed {
+                            phase: false,
+                            ..changed
+                        }
+                    } else {
+                        changed.linked(settings)
+                    };
+                    if linked == Changed::NOTHING {
+                        continue;
+                    }
                     let before = target.follow.filter(|f| (f.tile, f.series) == (i, series));
                     target.follow = Some(Follow {
                         tile: i,
@@ -113,7 +134,7 @@ impl StudyView {
             }
         }
         for j in 0..self.tiles.len() {
-            let Some(follow) = self.tiles[j].content_mut().and_then(|c| c.follow.take()) else {
+            let Some(mut follow) = self.tiles[j].content_mut().and_then(|c| c.follow.take()) else {
                 continue;
             };
             let Ok([source, target]) = self.tiles.get_disjoint_mut([follow.tile, j]) else {
@@ -122,9 +143,16 @@ impl StudyView {
             let (Some(source), Some(target)) = (source.content(), target.content_mut()) else {
                 continue;
             };
+            if follow.changed.phase && source.row.id == follow.series {
+                target.follow_phase(source, loader);
+                follow.changed.phase = false;
+            }
             if source.row.id == follow.series && !follow_now(source, target, follow.changed) {
                 target.follow = Some(follow);
             }
+        }
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            content.phases.from = None;
         }
     }
 

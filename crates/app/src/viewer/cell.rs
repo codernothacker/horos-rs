@@ -15,6 +15,8 @@ use viewer_render::{Affine2, GpuImage, RenderError, plane_pixel_map};
 /// while that is being loaded.
 pub struct OnScreen {
     pub index: usize,
+    /// That the image is of, 0 without phases. The index is the place in it.
+    pub phase: usize,
     pub frame: Arc<LoadedFrame>,
     /// `None` without a GPU, in tests.
     image: Option<GpuImage>,
@@ -54,6 +56,8 @@ pub struct Images<'a> {
     pub series: &'a Series,
     /// The one that is taken off the others.
     pub mask: Option<&'a Series>,
+    /// That the series is of.
+    pub phase: usize,
 }
 
 /// A tile has one, or several with images of the series side by side.
@@ -107,6 +111,16 @@ impl Cell {
         }
     }
 
+    /// The same for the phases.
+    pub fn set_phase(&mut self, of: impl Fn(usize, usize) -> usize) {
+        if let Some(shown) = &mut self.on_screen {
+            shown.phase = of(shown.index, shown.phase);
+        }
+        if let Some(upload) = &mut self.upload {
+            upload.phase = of(upload.index, upload.phase);
+        }
+    }
+
     /// Puts an image on screen once it is decoded and on the GPU. While a series is `playing`,
     /// an image that is on its way there is shown even when its time is over. Otherwise large
     /// ones would never be seen on a slow computer.
@@ -123,20 +137,22 @@ impl Cell {
             match upload.result() {
                 None if !gfx.is_some_and(|g| g.is_lost()) => return,
                 Some(Ok(image)) => {
-                    let (index, frame) = (upload.index, Arc::clone(upload.frame()));
-                    self.show(index, &frame, image);
+                    let at = (upload.index, upload.phase);
+                    let frame = Arc::clone(upload.frame());
+                    self.show(at, &frame, image);
                 }
                 _ => {}
             }
         }
-        let (index, status) = if recipe.is_empty() {
+        let mut at = (index, images.phase);
+        let (new, status) = if recipe.is_empty() {
             self.maker.clear();
-            (index, images.series.get(index))
+            (at, images.series.get(index))
         } else {
-            let Images { series, mask } = images;
-            self.maker
-                .get(series, *mask, index, recipe, playing, ui.ctx())
+            let Images { series, mask, .. } = images;
+            self.maker.get(series, *mask, at, recipe, playing, ui.ctx())
         };
+        at = new;
         let Some(frame) = status.ready() else {
             if matches!(status, FrameStatus::Failed(_)) {
                 self.on_screen = None;
@@ -148,12 +164,12 @@ impl Cell {
             && Arc::ptr_eq(&o.frame, frame)
         {
             // Can be at two places in a series.
-            o.index = index;
+            (o.index, o.phase) = at;
             self.upload = None;
             return;
         }
         let Some(gfx) = gfx else {
-            self.show(index, frame, None);
+            self.show(at, frame, None);
             return;
         };
         let refused = |u: &Upload| matches!(u.result(), Some(Err(e)) if has_room(&e));
@@ -162,7 +178,7 @@ impl Cell {
             .as_ref()
             .is_none_or(|u| !u.is_of(frame) || refused(u))
         {
-            self.upload = Some(gfx.upload(frame, index));
+            self.upload = Some(gfx.upload(frame, at));
         }
         let mut result = self.upload.as_ref().and_then(Upload::result);
         if let Some(Err(e)) = &result
@@ -171,7 +187,7 @@ impl Cell {
         {
             self.clear();
             // The image shown until now may have taken the room.
-            self.upload = Some(gfx.upload(frame, index));
+            self.upload = Some(gfx.upload(frame, at));
             result = self.upload.as_ref().and_then(Upload::result);
             // Views that were hidden just now give theirs back at the end of this frame.
             ui.ctx().request_repaint();
@@ -184,29 +200,37 @@ impl Cell {
                     self.on_screen = None;
                 }
             }
-            Some(Ok(image)) => self.show(index, frame, image),
+            Some(Ok(image)) => self.show(at, frame, image),
         }
     }
 
-    fn show(&mut self, index: usize, frame: &Arc<LoadedFrame>, image: Option<GpuImage>) {
+    fn show(
+        &mut self,
+        (index, phase): (usize, usize),
+        frame: &Arc<LoadedFrame>,
+        image: Option<GpuImage>,
+    ) {
         self.upload = None;
         self.images += 1;
         self.on_screen = Some(OnScreen {
             index,
+            phase,
             frame: Arc::clone(frame),
             image,
             id: self.images,
         });
     }
 
-    pub fn state(&self, series: &Series, index: usize, recipe: &Recipe) -> State {
+    /// `at` is the image and its phase.
+    pub fn state(&self, series: &Series, at: (usize, usize), recipe: &Recipe) -> State {
+        let index = at.0;
         if let Some(e) = lock(&self.gpu).error() {
             return failed(e);
         }
         let status = if recipe.is_empty() {
             series.get(index)
         } else {
-            self.maker.status(index, recipe)
+            self.maker.status(at, recipe)
         };
         // While something is switched on or off, the image from before is still there.
         let is_it = |o: &OnScreen, now: &Arc<LoadedFrame>| {
@@ -214,7 +238,7 @@ impl Cell {
                 f.header.slab.is_some() || f.header.edits.is_some() || f.before.is_some()
             };
             let same = Arc::ptr_eq(&o.frame, now) || !is_made(&o.frame) && !is_made(now);
-            o.index == index && same
+            (o.index, o.phase) == at && same
         };
         match &status {
             FrameStatus::Ready(now) => match (&self.on_screen, &self.upload) {

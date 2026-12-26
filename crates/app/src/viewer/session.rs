@@ -10,12 +10,15 @@
 use super::changes::SavedChanges;
 use super::fusion::SavedOver;
 use super::order::SavedOrder;
+use super::phases::KeptPhase;
 use super::remade::Joined;
 use super::slab::{SavedSlab, Slab};
 use super::{Kept, StudyView, Tile};
 use crate::tasks::Services;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
+use std::sync::Arc;
 use viewer_engine::{Clut, Command, Grid, Interpolation, Viewport, WindowChoice, Windowing, Zoom};
 use viewer_library::{FrameEntry, Library, SeriesId, StudyId};
 use viewer_types::{VoiFunction, Window};
@@ -93,6 +96,16 @@ struct SavedTile {
     first: usize,
     #[serde(deserialize_with = "lenient")]
     only_key_images: bool,
+    /// All images of a series in time in one row, without phases.
+    #[serde(deserialize_with = "lenient")]
+    one_row: bool,
+    /// One of the tiles with all phases side by side.
+    #[serde(deserialize_with = "lenient")]
+    held: bool,
+    /// The images of the phase that was shown. Only for [`SavedPicture`]: `image` and `first`
+    /// count all images of the series.
+    #[serde(skip)]
+    phase: Option<KeptPhase>,
     /// Several images in one.
     #[serde(deserialize_with = "lenient")]
     slab: Option<SavedSlab>,
@@ -222,7 +235,8 @@ impl SavedView {
             points: tile.points(),
             seen: tile.seen.fixed(),
             images: tile.images.map(|n| n.clamp(1, MOST)),
-            first: tile.first.min(tile.image),
+            first: tile.place()[1],
+            part: tile.phase.as_ref().map(|p| Arc::clone(&p.images)),
             only_key_images: tile.only_key_images,
             slab: tile.slab.map(SavedSlab::slab),
             fused: tile.over.is_some() && !tile.changes.joins(),
@@ -252,6 +266,8 @@ pub struct SavedPicture {
     /// The first of them, counted as the frame of the viewport, which is among them.
     pub first: usize,
     pub only_key_images: bool,
+    /// Of the phase that is shown, by file and frame. Places of images count these only.
+    pub part: Option<Arc<HashSet<(i64, u32)>>>,
     pub slab: Option<Slab>,
     /// Another series lies on top, and is not in the pixels.
     pub fused: bool,
@@ -267,7 +283,7 @@ impl SavedTile {
         let state = kept.viewport.state();
         Self {
             series: series.0,
-            image: state.frame,
+            image: kept.phase.as_ref().map_or(state.frame, |p| p.image),
             window: SavedWindow::new(state.window),
             seen: kept.viewport.windowing().map_or(SavedWindow::Default, |w| {
                 SavedWindow::new(WindowChoice::Fixed(w))
@@ -285,8 +301,11 @@ impl SavedTile {
             interpolation: state.interpolation,
             center: state.center,
             images: [kept.grid.rows(), kept.grid.columns()],
-            first: kept.first,
+            first: kept.phase.as_ref().map_or(kept.first, |p| p.first),
             only_key_images: kept.only_keys,
+            one_row: kept.one_row,
+            held: kept.held,
+            phase: kept.phase.clone(),
             slab: kept.slab.map(SavedSlab::from),
             over: kept.over.clone(),
             changes: kept.changes.clone(),
@@ -325,6 +344,14 @@ impl SavedTile {
 }
 
 impl SavedTile {
+    /// The image, and the first one of those side by side, among the images that are shown.
+    fn place(&self) -> [usize; 2] {
+        match &self.phase {
+            Some(phase) => phase.shown,
+            None => [self.image, self.first.min(self.image)],
+        }
+    }
+
     fn points(&self) -> Option<[f64; 2]> {
         let good = |v: &f64| v.is_finite() && *v > 1.0;
         let known = self.size.iter().all(good) && self.scale.is_finite() && self.scale > 0.0;
@@ -334,6 +361,10 @@ impl SavedTile {
     /// With the size that it had.
     fn on_screen(&self) -> Viewport {
         let mut viewport = self.viewport();
+        if self.phase.is_some() {
+            let image = self.place()[0];
+            viewport.renumber(image.saturating_add(1), |_| image);
+        }
         if self.points().is_some() {
             viewport.resize(self.size);
         }
@@ -459,6 +490,9 @@ impl StudyView {
                     first: tile.first,
                     meaning: None,
                     windows: Vec::new(),
+                    phase: None,
+                    one_row: tile.one_row,
+                    held: tile.held,
                 };
                 self.before.push((request, kept));
             }

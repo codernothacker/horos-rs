@@ -14,6 +14,7 @@ use super::made::Recipe;
 use super::magnifier::Lens;
 use super::mouse::{Buttons, Drag};
 use super::order::{By, SavedOrder};
+use super::phases::{InTile, KeptPhase};
 use super::remade::Joined;
 use super::settings::Annotations;
 use super::slab::Slab;
@@ -63,6 +64,11 @@ pub struct Kept {
     /// Of the values on the screen, and the windows that others had.
     pub(super) meaning: Option<Meaning>,
     pub(super) windows: Vec<KeptWindow>,
+    /// The images of a phase in time, and how the image and the first one count among all.
+    pub(super) phase: Option<KeptPhase>,
+    /// See the same fields of [`Content`].
+    pub one_row: bool,
+    pub held: bool,
 }
 
 /// A series in a tile.
@@ -121,6 +127,12 @@ pub struct Content {
     pub marks: Marks,
     pub player: Option<Player>,
     pub key_images: KeyImages,
+    /// Phases, see `phases.rs`.
+    pub(super) phases: InTile,
+    /// The user does not want phases: all images are in one row.
+    pub one_row: bool,
+    /// One of the tiles that show all phases side by side.
+    pub held: bool,
 }
 
 /// What the image asked for is doing.
@@ -278,7 +290,10 @@ impl Content {
             follow: None,
             marks: Marks::default(),
             player: None,
+            phases: InTile::with(&key_images, loader),
             key_images,
+            one_row: false,
+            held: false,
         }
     }
 
@@ -300,6 +315,9 @@ impl Content {
             scale: self.scale,
             meaning: self.meaning,
             windows: self.windows.clone(),
+            phase: self.keep_phase(),
+            one_row: self.one_row,
+            held: self.held,
         }
     }
 
@@ -344,6 +362,7 @@ impl Content {
     pub fn renew(&mut self, row: SeriesRow, entries: Vec<FrameEntry>, loader: &FrameLoader) {
         self.row = row;
         self.key_images = self.key_images.renewed(entries);
+        self.phases.renew(&self.key_images, loader);
         if self.follow_frames(loader)
             && let Some(by) = self.order().by.filter(|_| !self.order().flipped)
         {
@@ -363,11 +382,18 @@ impl Content {
         for (i, frame) in frames.iter().enumerate() {
             now.entry(frame).or_insert(i);
         }
-        let (count, last) = (frames.len(), frames.len().saturating_sub(1));
+        let last = frames.len().saturating_sub(1);
         // One that is gone gives its place to its successor.
         let places = old.enumerate();
         let places = places.map(|(i, f)| now.get(f).copied().unwrap_or(i.min(last)));
         let places: Vec<usize> = places.collect();
+        self.reopen(frames, &places, loader);
+        true
+    }
+
+    /// Shows these images instead. `places` says for each one from before which it is now.
+    pub(super) fn reopen(&mut self, frames: Vec<FrameRef>, places: &[usize], loader: &FrameLoader) {
+        let (count, last) = (frames.len(), frames.len().saturating_sub(1));
         let place = |i: usize| places.get(i).copied().unwrap_or(last);
         // The old one is closed after this, so that decoded images stay in memory.
         self.series = loader.open(frames);
@@ -385,7 +411,6 @@ impl Content {
         if self.focus.take().is_some() {
             self.aim();
         }
-        true
     }
 
     /// Takes over what the videos on the screen say about themselves: frames that the file
@@ -525,12 +550,17 @@ impl Content {
 
     /// Tells the loader what is visible.
     fn aim(&mut self) {
-        let focus = Focus {
-            first: self.tiling.first,
-            // All images of a slab have to be there.
-            count: self.tiling.grid.cells() + self.slab.map_or(0, |s| s.images - 1),
-            direction: self.direction,
-            wrap: self.loops(),
+        let focus = if self.film_leads() {
+            // The same image of the other phases is needed, not those beside it.
+            Focus::default()
+        } else {
+            Focus {
+                first: self.tiling.first,
+                // All images of a slab have to be there.
+                count: self.tiling.grid.cells() + self.slab.map_or(0, |s| s.images - 1),
+                direction: self.direction,
+                wrap: self.loops(),
+            }
         };
         if self.focus != Some(focus) {
             self.focus = Some(focus);
@@ -549,6 +579,8 @@ impl Content {
     /// the graphics card.
     pub fn hide(&mut self) {
         self.stop();
+        self.stop_phases();
+        self.phases.film = None;
         if self.focus.take().is_some() {
             self.series.set_focus(Focus::default());
             for cell in &mut self.cells {
@@ -578,7 +610,10 @@ impl Content {
     pub fn state(&self) -> State {
         let frame = self.viewport.state().frame;
         match self.current() {
-            Some(cell) => cell.state(&self.series, frame, &self.recipe(frame)),
+            Some(cell) => {
+                let at = (frame, self.phase_tag());
+                cell.state(&self.series, at, &self.recipe(frame))
+            }
             None => State::Failed("the series has no images".into()),
         }
     }
@@ -594,10 +629,12 @@ impl Content {
             .all(|(i, cell)| done(self.cell_state(*cell, *i)))
             && self.sort_soon.is_none()
             && self.changes.flatten == self.changes.flat.is_some()
+            && !self.phases.waits()
     }
 
     fn cell_state(&self, cell: usize, index: usize) -> State {
-        self.cells[cell].state(&self.series, index, &self.recipe(index))
+        let at = (index, self.phase_tag());
+        self.cells[cell].state(&self.series, at, &self.recipe(index))
     }
 
     /// The cell of the current image.
@@ -697,6 +734,10 @@ impl Content {
         let places = self.places(rect, scale).into_iter();
         let canvas = |((rect, place), cell): ((Rect, Area), &Cell)| {
             let shown = cell.on_screen()?;
+            if shown.phase != self.phase_tag() {
+                // Of the phase before, until this one is there.
+                return None;
+            }
             let entry = self.key_images.entry(shown.index)?;
             let size = [place.width, place.height];
             let viewport = cell.viewport(&self.viewport, size)?;
@@ -715,6 +756,20 @@ impl Content {
             Some(canvas)
         };
         places.zip(&self.cells).filter_map(canvas).collect()
+    }
+
+    /// The place in the series of the first one of the images side by side.
+    pub(super) fn first_shown(&self) -> usize {
+        self.tiling.first
+    }
+
+    /// Of the image on the screen, which can be from the phase before.
+    pub(super) fn shown_phase(&self) -> Option<usize> {
+        Some(self.current()?.on_screen()?.phase)
+    }
+
+    pub(super) fn cells_mut(&mut self) -> &mut [Cell] {
+        &mut self.cells
     }
 
     pub fn cells(&self) -> &[Cell] {
@@ -746,13 +801,14 @@ impl Content {
                 self.cells.swap(i, from);
             }
         }
-        let playing = self.playing();
+        let playing = self.playing() || self.plays_phases();
         self.flatten_when_ready();
         let recipe = |i: &Option<usize>| i.map(|i| self.recipe(i)).unwrap_or_default();
         let recipes: Vec<Recipe> = frames.iter().map(recipe).collect();
         let images = Images {
             series: &self.series,
             mask: self.changes.mask.as_ref().map(|m| &m.series),
+            phase: self.phase_tag(),
         };
         for ((cell, frame), recipe) in self.cells.iter_mut().zip(&frames).zip(&recipes) {
             match frame {
@@ -829,6 +885,7 @@ impl Content {
         if !main_button {
             // The image must stay while something is drawn on it.
             self.stop();
+            self.stop_phases();
         }
         let cell = cell.unwrap_or(rect);
         self.mouse(ui, cell, response, main_button, buttons);
@@ -1164,6 +1221,14 @@ impl Content {
         let line = |text: String, rank| AnnotationLine { text, rank };
         let mut more = Vec::new();
         more.extend(player.map(|p| line(p.speed(), 0)));
+        let film = self.phases.player.as_ref();
+        let film = film.filter(|p| at == 0 && p.playing());
+        more.extend(film.map(|p| line(p.speed().replace("images", "phases"), 0)));
+        let phase = self.cells[at].on_screen().map(|o| o.phase);
+        let phase = phase.filter(|_| self.key_images.phase().is_some());
+        let time = self.key_images.time();
+        let phase = phase.and_then(|p| time?.label(p));
+        more.extend(phase.map(|text| line(text, 0)));
         if let Some(index) = shown {
             if self.key_images.is_key(index) {
                 // It is marked alone, and shown alone wherever key images are collected.
@@ -1299,7 +1364,7 @@ impl Content {
                     failed = true;
                 }
                 // The image before stays until this one is there or its time is over.
-                State::Loading if self.playing() => {}
+                State::Loading if self.playing() || self.plays_phases() => {}
                 state => {
                     let text = match state {
                         // All of it can have to be read before its first frame.

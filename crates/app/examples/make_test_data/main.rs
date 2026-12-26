@@ -21,6 +21,7 @@ pub mod mpr;
 pub mod network;
 pub mod output;
 pub mod pacs;
+pub mod phases;
 pub mod plugins;
 pub mod print;
 pub mod report;
@@ -54,6 +55,7 @@ fn main() {
         Some("volume3d") => Some(volume3d::make(&folder)),
         Some("fly") => Some(fly::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
+        Some("phases") => Some(phases::make(&folder)),
         Some("plugins") => Some(plugins::make(&folder, 512, 60)),
         Some("metadata") => Some(metadata::make(&folder)),
         Some("print" | "movie") => Some(print::make(&folder)),

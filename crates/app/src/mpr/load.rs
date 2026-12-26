@@ -91,7 +91,7 @@ fn look_up(library: &Library, id: SeriesId) -> Result<Found, viewer_library::Err
 
 /// The library puts each cardiac phase of a DICOM series into a series of its own and labels
 /// it. The label is only a hint: whether these are phases is decided from their headers.
-fn phases_with(series: &[SeriesRow], id: SeriesId) -> Vec<SeriesId> {
+pub(crate) fn phases_with(series: &[SeriesRow], id: SeriesId) -> Vec<SeriesId> {
     let is_phase = |s: &&SeriesRow| s.split_label.starts_with("Phase ");
     let Some(this) = series.iter().find(|s| s.id == id).filter(is_phase) else {
         return Vec::new();

@@ -36,6 +36,7 @@ pub struct Navigator {
     of: SeriesId,
     frames: usize,
     order: super::order::Order,
+    phase: Option<usize>,
     series: Series,
     small: HashMap<FrameRef, Small>,
     /// Which image the strip was moved to.
@@ -49,6 +50,7 @@ impl Navigator {
             of: content.row.id,
             frames: content.series.len(),
             order: content.order(),
+            phase: content.key_images.phase(),
             series: loader.open(content.key_images.frames()),
             small: HashMap::new(),
             in_sight: None,
@@ -59,7 +61,10 @@ impl Navigator {
     /// Follows the active tile. Pictures stay when only the order is another one.
     pub fn follow(now: &mut Option<Self>, content: &Content, loader: &FrameLoader) {
         let same = |n: &Self| {
-            n.of == content.row.id && n.frames == content.series.len() && n.order == content.order()
+            n.of == content.row.id
+                && n.frames == content.series.len()
+                && n.order == content.order()
+                && n.phase == content.key_images.phase()
         };
         if !now.as_ref().is_some_and(same) {
             let mut new = Self::new(content, loader);

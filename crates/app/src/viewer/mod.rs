@@ -34,6 +34,9 @@ mod pair;
 mod pair_tests;
 #[cfg(test)]
 mod patients_tests;
+mod phases;
+#[cfg(test)]
+mod phases_tests;
 mod preview;
 pub mod remade;
 mod scout;
@@ -131,6 +134,7 @@ pub enum Answer {
     /// The earlier study that a protocol wants beside this one.
     Previous(u64, Option<StudyId>),
     Rois(roi::Answer),
+    Phases(u64, phases::Answer),
 }
 
 /// Dragged from the list of series onto a tile.
@@ -182,6 +186,8 @@ pub struct StudyView {
     pairing: pair::Pairing,
     /// What the pill above the tools is about, instead of the mouse.
     extra: Option<controls::Panel>,
+    /// What was there before all phases of a series were laid out.
+    before_phases: Option<SavedView>,
     /// The small picture of the body.
     scout: Option<scout::Scout>,
     /// The last one of [`Self::panel`].
@@ -303,6 +309,7 @@ impl StudyView {
             drawn: false,
             volumes: fusion::Volumes::new(),
             extra: None,
+            before_phases: None,
             scout: None,
             last_panel: None,
             begins_alone: false,
@@ -396,6 +403,7 @@ impl StudyView {
             Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
             Answer::Previous(request, study) => self.previous_found(request, study, services),
             Answer::Rois(answer) => self.rois.receive(answer),
+            Answer::Phases(request, answer) => self.phases_arrived(request, answer, services),
         }
     }
 
@@ -501,6 +509,9 @@ impl StudyView {
                         let only = before.as_ref().is_some_and(|b| b.1.only_keys);
                         let images = KeyImages::arranged(entries, only, order);
                         let mut content = Content::with(row, images, services.loader);
+                        if let Some((_, kept)) = &before {
+                            (content.one_row, content.held) = (kept.one_row, kept.held);
+                        }
                         content.set_smooth(self.smooth);
                         if marked::Marked::of(content.row.id).is_some() {
                             // They are of many kinds.
@@ -578,6 +589,7 @@ impl StudyView {
         let grid = Grid::new(rows, columns);
         self.laid_out = true;
         self.hung.keeps_empty = false;
+        self.before_phases = None;
         self.begins_alone = false;
         self.enlarged = None;
         if grid == self.grid {
@@ -1092,12 +1104,12 @@ impl StudyView {
                 self.apply(Command::SetZoom(Zoom::Fit));
             }
         }
-        self.tick(ui.ctx());
+        self.tick(ui.ctx(), cx.services.loader);
         self.take_shift();
         self.saving.logic();
         self.use_voi_lut(cx.settings.use_voi_lut);
         // One frame shows all that follows from the input.
-        self.follow(cx.settings);
+        self.follow(cx.settings, cx.services.loader);
         self.follow_partner(ui, cx);
         self.build_overs(ui.ctx(), cx.services);
         let points = self.points(ui, &drawn);
@@ -1105,9 +1117,11 @@ impl StudyView {
             if let Some(content) = self.tiles[*i].content_mut() {
                 content.learn(cx.services.loader);
                 content.sort_now(cx.services.loader);
+                content.aim_film(cx.services.loader);
                 content.update(ui, cx.gfx);
             }
         }
+        self.look_for_phases(cx);
         self.rois.active = self.active;
         self.rois.accent = look::of_study(cx.place);
         self.rois.plain = stage.hidden;

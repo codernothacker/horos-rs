@@ -1,6 +1,7 @@
 //! Images that somebody marked as important.
 
 use super::order::{Order, SavedOrder};
+use super::phases::InTime;
 use super::{Answer, Content, StudyView, Tile, ViewId};
 use crate::films;
 use crate::tasks::{Bus, Message, Services};
@@ -10,6 +11,7 @@ use viewer_engine::{Command, FilmFacts, FrameLoader};
 use viewer_library::{FrameEntry, ImageId};
 use viewer_types::FrameRef;
 
+#[derive(Clone)]
 struct Image {
     entry: FrameEntry,
     /// What the library is known to hold.
@@ -19,11 +21,18 @@ struct Image {
 }
 
 /// All images of a series, and which of them the tile shows.
+#[derive(Clone)]
 pub struct KeyImages {
     all: Vec<Image>,
     /// Places in `all`.
     shown: Vec<usize>,
     only: bool,
+    /// When there are phases, and the one that is shown. Without that one, or with key images
+    /// only, all are in one row.
+    time: Option<Arc<InTime>>,
+    phase: Option<usize>,
+    /// The places in `all` of the images of each phase.
+    parts: Vec<Vec<usize>>,
     /// Of `all`.
     pub(super) order: Order,
     /// What the videos among them have said.
@@ -49,6 +58,9 @@ impl KeyImages {
             all: all.collect(),
             shown: Vec::new(),
             only,
+            time: None,
+            phase: None,
+            parts: Vec::new(),
             order: Order::default(),
             films: HashMap::new(),
         };
@@ -79,8 +91,81 @@ impl KeyImages {
 
     fn choose(&mut self, only: bool) {
         self.only = only && self.any();
-        let wanted = |i: &usize| !self.only || self.all[*i].entry.key_image;
-        self.shown = (0..self.all.len()).filter(wanted).collect();
+        self.parts.clear();
+        if let Some(time) = &self.time {
+            self.parts.resize_with(time.count(), Vec::new);
+            for (i, image) in self.all.iter().enumerate() {
+                if let Some([phase, _]) = time.place(&image.entry) {
+                    self.parts[phase].push(i);
+                }
+            }
+        }
+        self.show();
+    }
+
+    /// Takes no longer when there are many phases, as this is done while they play.
+    fn show(&mut self) {
+        let part = self.phase().and_then(|p| self.parts.get(p));
+        self.shown = match part {
+            Some(part) => part.clone(),
+            None => {
+                let wanted = |i: &usize| !self.only || self.all[*i].entry.key_image;
+                (0..self.all.len()).filter(wanted).collect()
+            }
+        };
+    }
+
+    /// The one that is shown alone.
+    pub fn phase(&self) -> Option<usize> {
+        self.phase.filter(|_| !self.only)
+    }
+
+    pub(super) fn time(&self) -> Option<&Arc<InTime>> {
+        self.time.as_ref()
+    }
+
+    /// With another phase the places of the images are other ones.
+    pub(super) fn set_phase(&mut self, phase: Option<usize>) {
+        self.phase = phase;
+        self.show();
+    }
+
+    /// Of the whole series, from 0.
+    pub(super) fn places(&self) -> HashMap<&FrameRef, usize> {
+        let all = self.all.iter().enumerate();
+        all.map(|(i, image)| (&image.entry.source, i)).collect()
+    }
+
+    pub(super) fn all_frames(&self) -> Vec<FrameRef> {
+        self.all.iter().map(|i| i.entry.source.clone()).collect()
+    }
+
+    /// Phases were found, or there are none any more. `more` are the images of phases that are
+    /// series of their own in the library.
+    pub(super) fn set_time(&mut self, time: Option<Arc<InTime>>, mut more: Vec<FrameEntry>) {
+        if self.order.by.is_none() && self.order.flipped {
+            more.reverse();
+        }
+        self.all.extend(more.into_iter().map(|entry| Image {
+            saved: entry.key_image,
+            entry,
+            writing: 0,
+        }));
+        self.phase = None;
+        self.time = time;
+        self.choose(self.only);
+    }
+
+    /// Only the images of the phase that is shown stay, as one series of the library.
+    pub(super) fn part(&mut self) {
+        if let Some(phase) = self.phase
+            && let Some(time) = self.time.take()
+        {
+            let here = |i: &Image| time.place(&i.entry).is_some_and(|p| p[0] == phase);
+            self.all.retain(here);
+        }
+        self.phase = None;
+        self.choose(self.only);
     }
 
     /// Of the whole series.
@@ -102,9 +187,16 @@ impl KeyImages {
         self.shown.iter().map(frame).collect()
     }
 
-    /// Of the whole series.
+    /// Of the whole series, as the library has it.
     pub fn images(&self) -> impl Iterator<Item = ImageId> {
-        self.all.iter().map(|i| i.entry.image)
+        let joined = self.time.as_ref().filter(|t| t.joined()).zip(self.phase);
+        let own = move |i: &&Image| {
+            let place = |(time, phase): &(&Arc<InTime>, usize)| {
+                time.place(&i.entry).is_some_and(|p| p[0] == *phase)
+            };
+            joined.as_ref().is_none_or(place)
+        };
+        self.all.iter().filter(own).map(|i| i.entry.image)
     }
 
     /// The images of a series that has got more since it was read. Marks that are being
@@ -129,8 +221,19 @@ impl KeyImages {
                 new.writing = old.writing;
             }
         }
+        // Until it is known what became of the phases.
+        if let Some(time) = self.time.as_ref().filter(|t| !t.joined()) {
+            (images.time, images.phase) = (Some(Arc::clone(time)), self.phase);
+        }
         images.choose(self.only);
         images
+    }
+
+    /// Image and frame of all.
+    pub(super) fn keys(&self) -> impl Iterator<Item = (ImageId, u32)> {
+        self.all
+            .iter()
+            .map(|i| (i.entry.image, i.entry.source.frame))
     }
 
     /// What a video among them has said.
@@ -240,9 +343,18 @@ impl Content {
             return;
         }
         let kept = self.keep();
+        let now = self.key_images.entry(self.viewport.state().frame).cloned();
         let mut images = std::mem::replace(&mut self.key_images, KeyImages::new(Vec::new(), false));
+        if let (Some(time), Some(entry), true) = (&images.time, now, images.phase.is_some()) {
+            // A key image can be of another phase than the one from before.
+            images.phase = time.place(&entry).map(|p| p[0]).or(images.phase);
+        }
         images.choose(only);
-        *self = Self::with(self.row.clone(), images, loader);
+        let row = images.time.as_ref().zip(images.phase);
+        let row = row.and_then(|(time, phase)| time.row(phase)).cloned();
+        let one_row = self.one_row;
+        *self = Self::with(row.unwrap_or_else(|| self.row.clone()), images, loader);
+        self.one_row = one_row;
         self.restore(&kept, loader);
     }
 

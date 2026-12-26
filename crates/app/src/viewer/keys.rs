@@ -45,6 +45,11 @@ enum Act {
     /// The series after the one of the active tile, or the one before.
     OtherSeries(bool),
     Switch(Switch),
+    /// Forwards or not.
+    OtherPhase(bool),
+    PlayPhases,
+    AllPhases,
+    PhasesOrRow,
     Enlarge,
     Layout(u32, u32),
     Back,
@@ -65,6 +70,11 @@ fn act_of(id: &str) -> Option<Act> {
         "cine" => Act::Cine,
         "cine.faster" => Act::Speed(1.25),
         "cine.slower" => Act::Speed(0.8),
+        "phase.before" => Act::OtherPhase(false),
+        "phase.next" => Act::OtherPhase(true),
+        "phase.play" => Act::PlayPhases,
+        "phase.all" => Act::AllPhases,
+        "phase.row" => Act::PhasesOrRow,
         "key_image" => Act::KeyImage,
         "key_image.before" => Act::NextKey(false),
         "key_image.next" => Act::NextKey(true),
@@ -235,6 +245,10 @@ impl StudyView {
                     self.show_series(self.active, id, cx.services);
                 }
             }
+            Act::OtherPhase(forward) => self.step_phase(*forward, cx.services.loader),
+            Act::PlayPhases => self.toggle_phases(ui.ctx(), cx.settings.cine_rate),
+            Act::AllPhases => self.toggle_all_phases(cx.services),
+            Act::PhasesOrRow => self.toggle_one_row(cx.services),
             Act::Back if self.help => self.help = false,
             Act::Back if self.enlarged.is_some() => self.toggle_enlarged(),
             Act::Back => cx.requests.push(ViewRequest::FullScreen(false)),
