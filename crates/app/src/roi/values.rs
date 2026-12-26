@@ -6,6 +6,7 @@ use std::sync::Arc;
 use viewer_engine::{FrameHeader, PixelUnit};
 use viewer_roi::{
     Histogram, LengthUnit, Roi, Shape, Spacing, Stats, StatsError, angle_degrees, format_length_mm,
+    parts,
 };
 use viewer_roi_store::Measurement;
 
@@ -47,13 +48,18 @@ pub fn number(v: f64) -> String {
 /// With a unit always, in pixels when nothing else is known.
 pub fn length(value: f64, spacing: Spacing) -> String {
     match spacing.unit() {
-        LengthUnit::Millimetre => {
-            // 9.99999 mm is 1 cm, as the digits say.
-            let value = (value * 1e4).round() / 1e4;
-            note(format_length_mm(value), of_spacing(spacing))
-        }
+        LengthUnit::Millimetre => note(length_mm(value), of_spacing(spacing)),
         LengthUnit::Pixel => in_pixels(value),
     }
+}
+
+/// 9.99999 mm is 1 cm, as the digits say.
+fn length_mm(value: f64) -> String {
+    format_length_mm(if (9.9995..10.0).contains(&value) {
+        10.0
+    } else {
+        value
+    })
 }
 
 pub fn area(value: f64, spacing: Spacing) -> String {
@@ -85,7 +91,7 @@ pub fn of_measurement(m: &Measurement) -> String {
         matches!(method, "BY_HAND" | "BY_HAND_DETECTOR"),
     ];
     let text = match &*m.unit.value {
-        "mm" => note(format_length_mm(value), how),
+        "mm" => note(length_mm(value), how),
         "mm2" => note(area_mm2(value), how),
         "{pixels}" => in_pixels(value),
         "deg" => format!("{value:.1}\u{b0}"),
@@ -176,6 +182,18 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
                     out.push(note(format!("{what} {v:.1}\u{b0}"), how));
                 }
                 None => out.push(format!("{what}: a side has no length")),
+            }
+        }
+        Shape::Axis(_) | Shape::Perpendicular { .. } => {
+            let mut found = parts(&roi.shape, spacing);
+            if matches!(roi.shape, Shape::Perpendicular { .. }) {
+                // What it is drawn for comes first.
+                found.rotate_right(1);
+            }
+            let lines = found.into_iter();
+            out.extend(lines.map(|(name, v)| format!("{name} {}", length(v, spacing))));
+            if let Some(v) = angle_degrees(&roi.shape, spacing) {
+                out.push(format!("Angle {v:.1}\u{b0}"));
             }
         }
         Shape::Point(p) => {
@@ -279,6 +297,8 @@ mod tests {
         let mm = Spacing::millimetres(0.5, 0.5).unwrap();
         assert_eq!(length(5.0, mm), "5.000 mm");
         assert_eq!(length(25.0, mm), "2.500 cm");
+        assert_eq!(length(5.514_526, mm), "5.515 mm");
+        assert_eq!(length(9.999_99, mm), "1.000 cm");
         assert_eq!(area(99.0, mm), "99.000 mm\u{b2}");
         assert_eq!(area(250.0, mm), "2.500 cm\u{b2}");
         assert_eq!(length(12.34, Spacing::PIXELS), "12.3 pixels");

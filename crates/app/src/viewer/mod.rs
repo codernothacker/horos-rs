@@ -640,9 +640,19 @@ impl StudyView {
         let find = |tile: &Tile| tile.content()?.index_of(&place);
         let mut tiles = vec![self.active];
         tiles.extend((0..self.tiles.len()).filter(|i| self.is_visible(*i)));
-        for i in tiles {
+        for i in tiles.iter().copied() {
             if let Some(at) = self.tiles.get(i).and_then(find) {
                 self.activate(i);
+                self.apply(Command::GoTo(at));
+                return;
+            }
+        }
+        // In another phase of what is shown, where all that the user has set can stay.
+        let phase = |i: &usize| Some((*i, self.tiles.get(*i)?.content()?.phase_of(&place)?));
+        if let Some((tile, phase)) = tiles.iter().find_map(phase) {
+            self.activate(tile);
+            self.show_phase(phase, services.loader);
+            if let Some(at) = self.active().and_then(|c| c.index_of(&place)) {
                 self.apply(Command::GoTo(at));
                 return;
             }
@@ -968,7 +978,9 @@ impl StudyView {
             self.tile_grid(ui, stage, cx);
             self.controls(ui, stage, cx);
         });
-        self.rois.windows(ui);
+        if self.rois.windows(ui, &mut cx.settings.rois) {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
         self.fusion_question(ui);
         self.help_window(ui, cx);
         self.measuring(ui, cx);

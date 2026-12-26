@@ -18,7 +18,7 @@ use viewer_engine::{CancelToken, FrameSource, LoadedFrame};
 use viewer_library::{ImageId, SeriesId};
 use viewer_roi::{Channel, Roi, SeriesVolume, volume_over_series};
 use viewer_roi_store::{CsvOptions, Version};
-use viewer_roi_tools::{ImageKey, RoiId};
+use viewer_roi_tools::{ImageKey, RoiId, Style};
 use viewer_types::PlaneGeometry;
 
 /// The first number is that of the state of the study that the answer belongs to.
@@ -30,6 +30,8 @@ pub enum Answer {
     Stats(u64, RoiId, Arc<Roi>, Option<Measured>),
     Saved(Result<Box<Saved>, SaveFailure>),
     Order(Result<Arc<Order>, String>),
+    /// Of a search with this number. `None` when nothing has changed.
+    Contours(u64, Option<Arc<super::contours::Found>>),
     /// Files that the user chose for an image.
     Picked(Place, Vec<PathBuf>),
     Opened(Result<horos_file::Opened, String>),
@@ -39,6 +41,8 @@ pub enum Answer {
     Volume(u64, Result<SeriesVolume, String>),
     /// The smallest value of a series, `None` when it cannot be read.
     Least(SeriesId, Option<f32>),
+    /// Of a series, in the order with this number.
+    Phases(u64, SeriesId, super::time::Known),
     /// Of the selected ROI.
     Graph(graphs::Kind, Result<graphs::Found, String>),
     /// A new ROI for this image.
@@ -73,6 +77,7 @@ pub enum Job {
         Place,
         Option<Vec<(ImageKey, Place)>>,
         Vec<PathBuf>,
+        Style,
     ),
     Graph(
         graphs::Kind,
@@ -194,10 +199,11 @@ fn run(job: Job, store: &Store, shared: &Shared, images: &films::Source) -> Opti
             let order = Order::read(&store.library, store.study);
             Some(Answer::Order(order.map(Arc::new)))
         }
-        Job::Open(key, place, series, paths) => {
+        Job::Open(key, place, series, paths, style) => {
             let facts = Facts::read(key, &place, images);
             let series = series.as_deref();
-            let opened = facts.map(|facts| horos_file::open(&paths, key, &facts, series, images));
+            let opened =
+                facts.map(|facts| horos_file::open(&paths, key, &facts, series, images, &style));
             Some(Answer::Opened(opened))
         }
         Job::Graph(kind, roi, place, frame, wish) => {

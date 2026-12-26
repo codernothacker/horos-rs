@@ -23,8 +23,9 @@ use crate::data::{SEGMENTATION, new_uid};
 use crate::private::{Block, GROUP};
 use crate::save::{Context, NewFile, write};
 use crate::{
-    Header, ImageRois, LoadedImage, Origin, Problem, ReadError, Report, RoiEntry, RoiError, RoiSet,
-    SaveError, SourceImage, Timestamp, Version, codes, is_roi_file, lineages, read,
+    Header, ImageRois, Lineage, LoadedImage, Origin, Problem, ReadError, Report, RoiEntry,
+    RoiError, RoiSet, SaveError, SourceImage, Timestamp, Version, codes, is_roi_file, lineages,
+    read, restore_later_kinds,
 };
 
 /// A file of the study that is copied.
@@ -273,7 +274,24 @@ impl RoiCopies {
         let bytes = std::fs::read(&file.path).map_err(|e| e.kind().to_string())?;
         let mut fetch = |uid: &str| std::fs::read(&self.files.get(uid)?.path).ok();
         let report = read(bytes.clone(), &mut fetch).map_err(|e| e.to_string())?;
-        Ok((bytes, report))
+        let mut all = vec![report];
+        // The ones before it, if an earlier program has saved it.
+        let mut i = 0;
+        while let Some(report) = all.get(i).filter(|_| !all[0].later) {
+            for uid in report.version.predecessors.clone() {
+                let is_new = |r: &Report| r.version.sop_instance_uid != uid;
+                let before = self.files.get(&uid).filter(|_| all.iter().all(is_new));
+                let before = before.and_then(|f| std::fs::read(&f.path).ok());
+                all.extend(before.and_then(|bytes| read(bytes, &mut |_| None).ok()));
+            }
+            i += 1;
+        }
+        let set = Lineage {
+            heads: vec![0],
+            superseded: (1..all.len()).collect(),
+        };
+        restore_later_kinds(&mut all, &set);
+        Ok((bytes, all.swap_remove(0)))
     }
 
     /// Makes the new files, after the images were copied in the same session. `sources` has

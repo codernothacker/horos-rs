@@ -1,6 +1,6 @@
 //! Name, text and look of the selected ROIs, or of new ones.
 
-use super::{Rois, Settings};
+use super::{Names, Rois, Settings};
 use crate::theme;
 use eframe::egui::{self, Button, DragValue, TextEdit, Ui};
 use std::sync::Arc;
@@ -220,6 +220,25 @@ fn new_ones(ui: &mut Ui, settings: &mut Settings) {
     );
     ui.checkbox(&mut settings.smooth, "Smooth")
         .on_hover_text("Polygons and pencil as curves through their points");
+    let names = [
+        (Names::None, "No name"),
+        (Names::Numbered, "Kind and number"),
+        (Names::Own, "This name:"),
+    ];
+    let now = names.iter().find(|n| n.0 == settings.names);
+    egui::ComboBox::from_id_salt("names of new ROIs")
+        .selected_text(now.map_or("", |n| n.1))
+        .show_ui(ui, |ui| {
+            for (names, text) in names {
+                ui.selectable_value(&mut settings.names, names, text);
+            }
+        })
+        .response
+        .on_hover_text("What new ROIs are called, such as \"Oval 1\"");
+    if settings.names == Names::Own {
+        let name = TextEdit::singleline(&mut settings.name);
+        ui.add(name.hint_text("Name").desired_width(110.0));
+    }
 }
 
 fn look(ui: &mut Ui, color: &mut [f32; 3], thickness: &mut f32, opacity: &mut f32) {

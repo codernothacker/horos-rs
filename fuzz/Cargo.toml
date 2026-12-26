@@ -137,6 +137,11 @@ path = "targets/roi_read.rs"
 test = false
 
 [[bin]]
+name = "structures"
+path = "targets/structures.rs"
+test = false
+
+[[bin]]
 name = "media"
 path = "targets/media.rs"
 test = false
@@ -179,6 +184,11 @@ test = false
 [[bin]]
 name = "nodes"
 path = "targets/nodes.rs"
+test = false
+
+[[bin]]
+name = "roi_xml"
+path = "targets/roi_xml.rs"
 test = false
 
 [[bin]]

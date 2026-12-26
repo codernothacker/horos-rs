@@ -1,15 +1,17 @@
 //! Histogram, plot, layers, repulsor, merged brushes, and files for Horos. Every number that is
 //! expected is worked out here from the formula of the made-up images.
 
+use super::commands::Exported;
 use super::commands_tests::{by_image, command, drop_file, go_to, notes, rectangle};
 use super::graphs::{Found, Kind};
 use super::tests::{at, button, last, program, pull, rois, settle, study, take};
 use super::{horos_file, store_tests};
 use crate::testing::make_test_data::roi::{SPACING, value};
 use crate::testing::{Program, until, view};
-use eframe::egui::{Event, Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
 use std::path::Path;
+use viewer_migrate::XmlRoi;
 use viewer_roi::{Roi, Shape};
 use viewer_roi_tools::{Change, Tool};
 
@@ -282,12 +284,12 @@ fn rois_go_to_files_for_horos_and_come_back() {
         roi: Roi::new(Shape::Point(viewer_roi::Point::new(7.25, 9.5))),
     };
     rois(&mut p).document.apply([one]).unwrap();
-    assert_eq!(by_image(&mut p), [0, 13, 0, 0, 1]);
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
 
     let file = folder.path().join("all.rois_series");
     let text = save(&mut p, true, &file);
     assert!(
-        text.starts_with("14 ROIs of a series with 5 images saved for Horos."),
+        text.starts_with("16 ROIs of a series with 5 images saved for Horos."),
         "{text}"
     );
     assert!(
@@ -305,7 +307,7 @@ fn rois_go_to_files_for_horos_and_come_back() {
     until(&mut p, "opened", |a| {
         !view(a).unwrap().rois().notes.is_empty()
     });
-    assert_eq!(by_image(&mut p), [0, 26, 0, 0, 2]);
+    assert_eq!(by_image(&mut p), [0, 30, 0, 0, 2]);
     let text = notes(&mut p);
     assert!(
         text.contains("placed on the images of the series"),
@@ -331,7 +333,7 @@ fn rois_go_to_files_for_horos_and_come_back() {
     }
     // One step for all of it.
     rois(&mut p).document.undo();
-    assert_eq!(by_image(&mut p), [0, 13, 0, 0, 1]);
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
     rois(&mut p).notes.clear();
 
     // The same file on a series with one image: nothing of it is taken.
@@ -395,4 +397,221 @@ fn damaged_series_files_change_nothing_they_should_not() {
     assert!(horos_file::is_horos_file(&file));
     p.event(Event::PointerGone);
     p.step();
+}
+
+/// Its place follows the size of the window, and is not over the ROI.
+#[test]
+fn a_panel_does_not_cover_the_roi_in_a_window_of_another_size() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, 0);
+    take(&mut p, Key::Q);
+    // On the left of the image, where the panel would be.
+    pull(&mut p, &[(4.0, 60.0), (40.0, 100.0)]);
+    settle(&mut p);
+    rois(&mut p).start_graph(Kind::Histogram);
+    found(&mut p, Kind::Histogram);
+    for size in [1600.0, 2000.0, 1200.0, 1000.0, 1600.0] {
+        p.set_size(vec2(size, 900.0));
+        p.run_steps(4);
+        settle(&mut p);
+        let roi = rois(&mut p).selected_extent().unwrap();
+        let panel = p.get_by_label("Histogram of Selected ROI").rect();
+        let panel = panel.expand2(vec2(10.0, 0.0));
+        assert!(
+            panel.right() < roi.left() || panel.left() > roi.right() || panel.top() > roi.bottom(),
+            "{size}: {panel:?} {roi:?}"
+        );
+    }
+}
+
+fn export(p: &mut Program, which: Exported, path: &Path) -> String {
+    rois(p).notes.clear();
+    let order = rois(p).for_xml(which).unwrap();
+    let r = rois(p);
+    r.for_horos = Some(order);
+    r.write_for_horos(Some(path.into()));
+    told(p)
+}
+
+/// Opens an XML file, up to the question.
+fn offer(p: &mut Program, path: &Path) {
+    drop_file(p, path);
+    until(p, "question", |a| view(a).unwrap().rois().offered.is_some());
+    p.run_steps(3);
+}
+
+fn exported(path: &Path) -> Vec<XmlRoi> {
+    let found = viewer_migrate::read_roi_xml(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(found.refused, 0);
+    found.rois
+}
+
+/// All kinds, in one file with the numbers of the images, and back as Horos would take them.
+#[test]
+fn rois_go_to_xml_and_come_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, 0);
+    let keys: Vec<_> = {
+        let r = rois(&mut p);
+        let places = r.order.clone().unwrap().series[0].places.clone();
+        places.iter().map(|place| r.images.key(place)).collect()
+    };
+    let some = store_tests::all_kinds().into_iter().map(|roi| Change::Add {
+        image: keys[1],
+        roi,
+    });
+    rois(&mut p).document.apply(some).unwrap();
+    let one = Change::Add {
+        image: keys[4],
+        roi: Roi {
+            name: "Far".into(),
+            ..Roi::new(Shape::Point(viewer_roi::Point::new(7.25, 9.5)))
+        },
+    };
+    rois(&mut p).document.apply([one]).unwrap();
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
+
+    let file = folder.path().join("all.xml");
+    let text = export(&mut p, Exported::Series, &file);
+    assert!(text.starts_with("15 ROIs exported to XML."), "{text}");
+    assert!(
+        text.contains("Of 11 ROIs only the outline is in the file"),
+        "{text}"
+    );
+    assert!(text.contains("1 ROI left out"), "{text}");
+    let written = exported(&file);
+    let slices: Vec<_> = written.iter().map(|r| r.slice.unwrap()).collect();
+    assert_eq!(slices, [&[2; 14][..], &[5]].concat());
+    // 0.5 more than here, as the corner of a pixel is 0, 0 there.
+    assert_eq!(written[14].points, [[7.75, 10.0]]);
+
+    // It is said where they go before anything is added.
+    offer(&mut p, &file);
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
+    p.get_by_label("Image 2: 14 ROIs");
+    p.get_by_label("Image 5: 1 ROI");
+    p.get_by_label_contains("only the numbers of the images. Make sure");
+    p.get_by_label("Add 15 ROIs").click();
+    p.run_steps(3);
+    settle(&mut p);
+    assert_eq!(by_image(&mut p), [0, 29, 0, 0, 2]);
+    let document = &rois(&mut p).document;
+    let back: Vec<_> = document.rois(keys[1]).skip(15).collect();
+    for (roi, of) in back.iter().zip(&written) {
+        assert_eq!(roi.1.name, of.name);
+        assert_eq!(roi.1.comments, of.comments);
+        assert_eq!(Some(&roi.1.shape), of.shape().as_ref());
+    }
+    let far = document.rois(keys[4]).nth(1).unwrap().1;
+    assert_eq!(far.shape, Shape::Point(viewer_roi::Point::new(7.25, 9.5)));
+    assert_eq!(far.name, "Far");
+    rois(&mut p).document.undo();
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
+
+    // On a series with one image only what has an image there, and nothing of an offer for the
+    // series before.
+    offer(&mut p, &file);
+    let id = study(&mut p).series_ids()[2];
+    let a = crate::testing::app(&mut p);
+    let v = view(a).unwrap().id;
+    a.with_view(v, |view, services| view.show_series(0, id, services));
+    settle(&mut p);
+    drop_file(&mut p, &file);
+    until(&mut p, "other question", |a| {
+        view(a).unwrap().rois().offered_rois() == Some(0)
+    });
+    p.run_steps(3);
+    p.get_by_label("15 ROIs of all.xml left out: this series has only 1 image.");
+    p.get_by_label("Add 0 ROIs").click();
+    p.run_steps(2);
+    p.get_by_label("Cancel").click();
+    p.run_steps(3);
+    assert!(rois(&mut p).offered.is_none());
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
+}
+
+/// The file of one ROI has what is measured, and is for the image that is shown.
+#[test]
+fn one_roi_goes_to_xml_with_its_values() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, 0);
+    // The columns 20 to 29 and the rows 40 to 44.
+    take(&mut p, Key::Q);
+    pull(&mut p, &[(19.5, 39.5), (29.5, 44.5)]);
+    settle(&mut p);
+    let file = folder.path().join("one.xml");
+    let text = export(&mut p, Exported::Selected, &file);
+    assert!(text.starts_with("1 ROI exported to XML."), "{text}");
+    assert!(text.contains("names and comments"), "{text}");
+    let written = std::fs::read_to_string(&file).unwrap();
+    let numbers = |key: &str| {
+        let from = written.find(&format!("<key>{key}</key>")).unwrap();
+        let rest = &written[from + key.len() + 11..];
+        let end = rest.find("<key>").or(rest.find("</dict>")).unwrap();
+        let parts = rest[..end].split(['<', '>']);
+        let all: Vec<f64> = parts.filter_map(|t| t.trim().parse().ok()).collect();
+        all
+    };
+    let values = (40..45).flat_map(|y| (20..30).map(move |x| value(x, y, 1)));
+    let values: Vec<f64> = values.collect();
+    assert_eq!(numbers("DataValues"), values);
+    let near = |key: &str, wanted: f64| {
+        let is = numbers(key)[0];
+        assert!(
+            (is - wanted).abs() < 1e-6 * wanted.abs(),
+            "{key}: {is}, {wanted}"
+        );
+    };
+    near("Mean", values.iter().sum::<f64>() / 50.0);
+    near("Total", values.iter().sum());
+    let area = 50.0 * SPACING[0] * SPACING[1] / 100.0;
+    let is = numbers("AreaCM2")[0];
+    assert!((is - area).abs() < 0.02 * area, "{is}, {area}");
+    let one = exported(&file).remove(0);
+    assert_eq!((one.slice, one.points.len()), (None, 4));
+
+    go_to(&mut p, 2);
+    offer(&mut p, &file);
+    p.get_by_label_contains("does not say to which image it belongs");
+    p.get_by_label("Image 3, shown now: 1 ROI");
+    p.get_by_label("Add 1 ROI").click();
+    p.run_steps(3);
+    settle(&mut p);
+    assert_eq!(by_image(&mut p), [1, 0, 1, 0, 0]);
+    let Shape::ClosedPolygon(corners) = &last(&mut p).shape else {
+        panic!()
+    };
+    assert!((corners[2].x - 29.5).abs() < 0.05 && (corners[2].y - 44.5).abs() < 0.05);
+
+    // Those of a name, with their images.
+    let id = all(&mut p)[0];
+    let roi = Roi {
+        name: "This".into(),
+        ..Roi::clone(&last(&mut p))
+    };
+    let named = Change::Replace { id, roi };
+    rois(&mut p).document.apply([named]).unwrap();
+    let text = export(&mut p, Exported::Named, &file);
+    assert!(text.starts_with("1 ROI exported to XML."), "{text}");
+    assert_eq!(exported(&file)[0].slice, Some(3));
+}
+
+#[test]
+fn xml_that_is_no_file_of_rois_changes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, 0);
+    let file = folder.path().join("bad.xml");
+    let entity = "<!DOCTYPE plist [<!ENTITY a SYSTEM \"file:///x\">]><plist><dict>\
+         <key>ROIPoints</key><array><string>&a;</string></array></dict></plist>";
+    for bad in [entity, "", "<html/>", "<plist><dict/></plist>"] {
+        std::fs::write(&file, bad).unwrap();
+        drop_file(&mut p, &file);
+        let text = told(&mut p);
+        assert!(text.starts_with("bad.xml was not opened"), "{text}");
+    }
+    assert_eq!(by_image(&mut p), [0; 5]);
 }

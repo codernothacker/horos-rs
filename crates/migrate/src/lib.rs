@@ -51,6 +51,7 @@ mod predicate;
 mod preview;
 mod records;
 mod report;
+mod roi_xml;
 mod rois;
 mod source;
 mod store;
@@ -68,5 +69,8 @@ pub use predicate::NotExact;
 pub use preview::{AlbumPlan, Preview};
 pub use records::{KeptAlbum, Records};
 pub use report::*;
+#[cfg(feature = "fuzzing")]
+pub use roi_xml::fuzz_roi_xml;
+pub use roi_xml::{LARGEST_ROI_XML, RoiXml, RoiXmlError, XmlRoi, read_roi_xml, write_roi_xml};
 pub use source::{OpenOptions, Source};
 pub use tables::{LARGEST_TABLES, Tables, read_tables, write_color_table};

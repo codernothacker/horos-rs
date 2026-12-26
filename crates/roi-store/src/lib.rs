@@ -28,6 +28,8 @@
 //! ROI files of Horos and OsiriX (import only). All input is untrusted: damage gives a
 //! [`ReadError`] or a [`Problem`], never a panic, and neither quotes values of the file.
 //!
+//! [`rtstruct`] reads the contours of an RT Structure Set.
+//!
 //! # Copies without identity
 //! `viewer-deid` leaves reports out or empties them. [`RoiCopies`] makes new files for its
 //! copies, with the same outlines on the copied images.
@@ -40,12 +42,14 @@ mod color;
 mod copies;
 mod csv;
 mod data;
+mod earlier;
 mod geometry;
 mod horos;
 mod measure;
 mod model;
 mod private;
 mod read;
+pub mod rtstruct;
 mod save;
 mod seg;
 mod sr;
@@ -54,6 +58,7 @@ mod version;
 pub use codes::Code;
 pub use copies::{Preview, RoiCopies, RoiCopy, StoredObject, Summary};
 pub use csv::{CsvOptions, csv};
+pub use earlier::restore_later_kinds;
 pub use measure::{Measurement, measurements};
 pub use model::{
     Header, ImageRef, ImageRois, RoiEntry, RoiSet, Software, SourceImage, Timestamp, ValueUnit,

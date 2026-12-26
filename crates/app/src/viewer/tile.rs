@@ -471,6 +471,11 @@ impl Content {
         self.key_images.index_of(place.image, place.source.frame)
     }
 
+    /// The phase that has this image, whichever is shown.
+    pub fn phase_of(&self, place: &Place) -> Option<usize> {
+        self.key_images.phase_of(place.image, place.source.frame)
+    }
+
     /// The file and frame asked for.
     pub fn source(&self) -> Option<&FrameRef> {
         self.series.frame_ref(self.viewport.state().frame)

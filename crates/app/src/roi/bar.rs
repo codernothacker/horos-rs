@@ -2,12 +2,13 @@
 
 use super::icons::{Measure, NoTool, Redo, ToolIcon, Undo};
 use super::{Leaving, Rois, Settings};
+use crate::look::search;
 use crate::{keys, theme, toolbar};
 use eframe::egui::{self, Button, Color32, DragValue, Key, Modifiers, Ui};
 use viewer_roi_tools::{Radius, Tool};
 
 /// All tools with their names and keys, in the order of the bar.
-pub const TOOLS: [(Tool, &str, (Modifiers, Key)); 15] = [
+pub const TOOLS: [(Tool, &str, (Modifiers, Key)); 17] = [
     (
         Tool::Select,
         "Select and move ROIs",
@@ -17,6 +18,12 @@ pub const TOOLS: [(Tool, &str, (Modifiers, Key)); 15] = [
     (Tool::Arrow, "Arrow", (Modifiers::NONE, Key::W)),
     (Tool::Angle, "Angle", (Modifiers::NONE, Key::A)),
     (Tool::Cobb, "Cobb angle", (Modifiers::NONE, Key::Y)),
+    (Tool::Axis, "Bone axis", (Modifiers::SHIFT, Key::A)),
+    (
+        Tool::Perpendicular,
+        "Perpendicular distance",
+        (Modifiers::SHIFT, Key::L),
+    ),
     (Tool::Rect, "Rectangle", (Modifiers::NONE, Key::Q)),
     (Tool::Oval, "Oval", (Modifiers::NONE, Key::C)),
     (
@@ -49,6 +56,14 @@ fn help(tool: Tool) -> &'static str {
         Tool::Arrow => "Drag from the head to the tail.",
         Tool::Angle => "Three clicks, the corner second.",
         Tool::Cobb => "Four clicks, two for each line.",
+        Tool::Axis => {
+            "Four clicks around the bone: two for one end, two for the other. The axes go through \
+             the middles of the sides."
+        }
+        Tool::Perpendicular => {
+            "Drag the line A. B and C stand on it, and their ends can be moved. A click makes one of \
+             a usual size."
+        }
         Tool::Rect => "Drag from corner to corner. Shift: square. Alt: from the centre.",
         Tool::Oval => "Drag from the centre. Shift: circle. Alt: from corner to corner.",
         Tool::ClosedPolygon | Tool::OpenPolygon => {
@@ -111,6 +126,7 @@ impl Rois {
         ui.separator();
         ui.checkbox(&mut settings.shown, "Show ROIs");
         ui.checkbox(&mut settings.values, "Show values");
+        search::sub(ui, "Texts beside ROIs", |ui| Self::text_menu(ui, settings));
         ui.separator();
         self.commands(ui, settings);
     }

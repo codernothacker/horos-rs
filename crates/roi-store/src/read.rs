@@ -11,8 +11,9 @@ use crate::color::from_cielab;
 use crate::data::{
     self, MAX_ROIS, Obj, SEGMENTATION, clean, code, integer, integers, items, number, text, uid,
 };
+use crate::earlier::Lines;
 use crate::geometry::{self, Found, Graphic, GraphicType, are_arms, cobb, digest, mask_digest};
-use crate::private::{self, Content, Entry, MAX_MASK_PIXELS};
+use crate::private::{self, Content, Entry, Later, MAX_MASK_PIXELS};
 use crate::{ImageRef, Measurement, Version, horos};
 
 const SR_CLASSES: &str = "1.2.840.10008.5.1.4.1.1.88.";
@@ -144,6 +145,10 @@ pub struct Report {
     pub version: Version,
     pub images: Vec<LoadedImage>,
     pub problems: Vec<Problem>,
+    /// Whether the program that wrote it knows the kinds that came later.
+    pub(crate) later: bool,
+    /// Those that it has, as programs that do not know them see them.
+    pub(crate) lines: Vec<Lines>,
     index: HashMap<ImageRef, usize>,
     /// What may still be added.
     rois_left: usize,
@@ -153,6 +158,21 @@ pub struct Report {
 }
 
 impl Report {
+    fn new(origin: Origin, version: Version) -> Self {
+        Self {
+            origin,
+            version,
+            images: Vec::new(),
+            problems: Vec::new(),
+            later: false,
+            lines: Vec::new(),
+            index: HashMap::new(),
+            rois_left: MAX_ROIS,
+            copies_left: MAX_COPIED,
+            full: false,
+        }
+    }
+
     /// Counts ROIs and copied bytes. False when there are too many, which is then told.
     fn spend(&mut self, rois: usize, copied: usize) -> bool {
         let left = (
@@ -211,16 +231,7 @@ pub fn read(
     } else {
         Origin::Report
     };
-    let mut report = Report {
-        origin,
-        version: version(&file),
-        images: Vec::new(),
-        problems: Vec::new(),
-        index: HashMap::new(),
-        rois_left: MAX_ROIS,
-        copies_left: MAX_COPIED,
-        full: false,
-    };
+    let mut report = Report::new(origin, version(&file));
     match origin {
         Origin::Segmentation => {
             Masks::open(file)?.all(&mut report);
@@ -233,8 +244,13 @@ pub fn read(
             let content = private::read(obj);
             report.version.written_here = !matches!(content, Content::Absent);
             let entries = match content {
-                Content::Block(block) => {
-                    Private::Known(block.rois.into_iter().map(|e| (e.uid.clone(), e)).collect())
+                Content::Block(block, later) => {
+                    report.later = later != Later::Unknown;
+                    if later == Later::Damaged {
+                        report.problems.push(Problem::PrivateDamaged);
+                    }
+                    let entries = block.rois.into_iter().map(|e| (e.uid.clone(), e));
+                    Private::Known(entries.collect(), later == Later::Newer)
                 }
                 Content::Newer => Private::Newer,
                 Content::Absent => Private::None,
@@ -320,7 +336,8 @@ fn is_group(item: &Obj) -> bool {
 enum Private {
     None,
     Newer,
-    Known(HashMap<String, Entry>),
+    /// Whether there are more that this program does not know.
+    Known(HashMap<String, Entry>, bool),
 }
 
 /// What a measurement group says, as every program can read it.
@@ -491,7 +508,7 @@ impl Tree<'_> {
             self.report.problems.push(problem);
         }
         let entry = match (&mut self.private, &group.uid) {
-            (Private::Known(entries), Some(uid)) => entries.remove(uid),
+            (Private::Known(entries, _), Some(uid)) => entries.remove(uid),
             _ => None,
         };
         let segments = std::mem::take(&mut group.segments);
@@ -511,10 +528,18 @@ impl Tree<'_> {
             let label = entry.label.clone();
             match (unchanged, entry.restore(&mut self.budget)) {
                 (true, Some(roi)) => {
+                    let is_later =
+                        matches!(roi.shape, Shape::Axis(_) | Shape::Perpendicular { .. });
+                    let seen = is_later.then(|| graphics.clone());
                     let Some(image) = graphics.into_iter().find_map(|(_, i)| i) else {
                         self.report.problems.push(Problem::NoImage { group: n });
                         return;
                     };
+                    if let (Some(uid), Some(seen)) = (&group.uid, seen) {
+                        let seen = self.as_lines(&group, seen);
+                        let (uid, image) = (uid.clone(), image.clone());
+                        self.report.lines.push(Lines { uid, image, seen });
+                    }
                     self.add(group, image, roi, Some(&label), Fidelity::Exact);
                     return;
                 }
@@ -526,6 +551,22 @@ impl Tree<'_> {
             }
         }
         self.public(group, graphics, None);
+    }
+
+    /// What a program makes of a group that does not know its kind.
+    fn as_lines(&mut self, group: &Group, graphics: Vec<(Found, Option<ImageRef>)>) -> Vec<Roi> {
+        let empty = Report::new(Origin::Report, self.report.version.clone());
+        let mut report = std::mem::replace(self.report, empty);
+        let group = Group {
+            label: group.label.clone(),
+            finding: group.finding.clone(),
+            comment: group.comment.clone(),
+            ..Group::default()
+        };
+        self.public(group, graphics, None);
+        std::mem::swap(self.report, &mut report);
+        let rois = report.images.into_iter().flat_map(|i| i.rois);
+        rois.map(|r| r.roi).collect()
     }
 
     /// ROIs from coordinates that this program did not write as they are.
@@ -630,7 +671,7 @@ impl Tree<'_> {
 
     fn without_entry(&self) -> Fidelity {
         match self.private {
-            Private::Newer => Fidelity::NewerFormat,
+            Private::Newer | Private::Known(_, true) => Fidelity::NewerFormat,
             _ => Fidelity::PublicOnly,
         }
     }

@@ -39,7 +39,7 @@ pub enum Channel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatsError {
-    /// Length, angle, Cobb, arrow, text and layer have no pixels.
+    /// Length, angle, Cobb, axis, perpendiculars, arrow, text and layer have no pixels.
     NoArea,
     /// Only a length and an open polygon have a profile.
     NoLine,
@@ -223,6 +223,19 @@ pub fn statistics(shape: &Shape, frame: &Frame, channel: Channel) -> Result<Stat
         skewness: varies.then(|| count.sqrt() * s3 / s2.powf(1.5)),
         kurtosis: varies.then(|| count * s4 / (s2 * s2) - 3.0),
     })
+}
+
+/// The values themselves, row after row, of the same pixels as [`statistics`]. Empty for shapes
+/// without area.
+pub fn pixel_values(
+    shape: &Shape,
+    frame: &Frame,
+    channel: Channel,
+) -> Result<Vec<f32>, StatsError> {
+    let values = Values::new(shape, frame, channel)?;
+    let mut all = Vec::new();
+    values.for_each(|v| all.push((f64::from(v) / values.scale) as f32));
+    Ok(all)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

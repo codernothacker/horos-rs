@@ -20,6 +20,9 @@ mod canvas;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod contours;
+#[cfg(test)]
+mod contours_tests;
 pub mod copies;
 #[cfg(test)]
 mod copies_tests;
@@ -62,8 +65,12 @@ mod store_tests;
 mod taken_over_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+mod time;
+#[cfg(test)]
+mod time_tests;
 mod values;
 mod worker;
+mod xml_file;
 
 #[cfg(test)]
 pub use by_hand::Calibration;
@@ -77,7 +84,7 @@ pub use input::Under;
 pub use list::{WIDTH as LIST_WIDTH, kind};
 pub use paper::{Drawing, InLibrary, Sheet};
 pub use places::left_out;
-pub use settings::Settings;
+pub use settings::{Names, Settings};
 pub use worker::Answer;
 
 #[cfg(test)]
@@ -192,6 +199,10 @@ pub struct Label {
 pub struct Rois {
     view: ViewId,
     bus: Bus,
+    /// ROIs of XML files that the user has not added yet.
+    offered: Option<xml_file::Offered>,
+    /// Where the last short note was.
+    said_at: Option<Rect>,
     /// The tile that commands without a pointer are for.
     pub active: usize,
     document: Document,
@@ -298,6 +309,8 @@ pub struct Rois {
     jobs: usize,
     rows: list::Rows,
     jump: Option<(SeriesId, Place)>,
+    /// Of RT Structure Sets. They are no ROIs of the document.
+    contours: contours::State,
 
     // What is set by hand about the images.
     book: Arc<Book>,
@@ -311,6 +324,12 @@ pub struct Rois {
     value_steps: Vec<calibrate::Step<by_hand::Values>>,
     pending: Option<pixels::Waiting>,
     least: HashMap<SeriesId, pixels::Least>,
+    /// `None` while they are looked for.
+    phases: HashMap<SeriesId, Option<time::Known>>,
+    /// The places that changes of values are about, with their size in bytes.
+    regions: Vec<(std::sync::Weak<viewer_engine::Region>, u64)>,
+    /// How many bytes these may have.
+    value_bytes: u64,
     saving_series: derived::Saving,
 }
 
@@ -392,10 +411,13 @@ impl Rois {
             table: None,
             graphs: [None, None],
             marked: None,
+            said_at: None,
+            offered: None,
             for_horos: None,
             jobs: 0,
             rows: list::Rows::default(),
             jump: None,
+            contours: contours::State::default(),
             book_seen: book.revision(),
             book,
             to_reload: Vec::new(),
@@ -405,6 +427,9 @@ impl Rois {
             value_steps: Vec::new(),
             pending: None,
             least: HashMap::new(),
+            phases: HashMap::new(),
+            regions: Vec::new(),
+            value_bytes: pixels::MOST_BYTES,
             saving_series: derived::Saving::default(),
         }
     }
@@ -420,10 +445,16 @@ impl Rois {
         !matches!(self.reading, Reading::Runs)
             && self.waiting.is_none()
             && self.pending.is_none()
+            && self.phases.values().all(Option::is_some)
             && !self.graphs_wait()
             && self.jobs == 0
+            && !self.contours.runs()
             && self.to_reload.is_empty()
             && !self.calibrate.as_ref().is_some_and(|p| p.press)
+            && !self
+                .set_pixels
+                .as_ref()
+                .is_some_and(|p| p.press || p.waits())
             && self.ordered > 0
             && !self.places.is_open()
             && self.crowded == self.crowded_before
@@ -626,9 +657,13 @@ impl Rois {
                 self.ordered += 1;
                 if let Ok(order) = order {
                     self.order = Some(order);
+                    self.phases.clear();
+                    self.find_contours();
                 }
             }
+            Answer::Contours(number, found) => self.contours_found(number, found),
             Answer::Least(series, value) => self.least_found(series, value),
+            Answer::Phases(number, series, found) => self.phases_found(number, series, found),
             Answer::Picked(place, paths) => self.open_files_on(place, paths),
             Answer::Opened(opened) => {
                 self.job_ended();

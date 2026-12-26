@@ -176,6 +176,8 @@ fn only_named_settings_are_written() {
         ".viewer.filters",
         ".viewer.mouse.left",
         ".viewer.mouse.right",
+        ".viewer.rois.name",
+        ".viewer.rois.names",
         ".viewer.sync_by",
         ".volume3d.presets",
     ];

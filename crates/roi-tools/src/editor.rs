@@ -20,6 +20,10 @@ pub enum Tool {
     Angle,
     /// Four clicks, two for each line.
     Cobb,
+    /// Four clicks around a bone: two for one end, two for the other.
+    Axis,
+    /// Drag the line that the two others stand on. A click makes one of a usual size.
+    Perpendicular,
     /// Drag from corner to corner.
     Rect,
     /// Drag from the centre, as in Horos.
@@ -92,6 +96,9 @@ pub struct View<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub name: String,
+    /// Without a name of its own, each is called after its kind, with a number that no other ROI
+    /// of the document has with it, as in Horos: "Oval 1".
+    pub numbered: bool,
     pub color: [f32; 3],
     pub opacity: f32,
     pub thickness: f32,
@@ -104,6 +111,7 @@ impl Default for Style {
         let roi = Roi::new(Shape::Point(Point::new(0.0, 0.0)));
         Style {
             name: roi.name,
+            numbered: false,
             color: roi.color,
             opacity: roi.opacity,
             thickness: roi.thickness,
@@ -122,6 +130,34 @@ impl Style {
             smooth: Some(self.smooth),
             ..Roi::new(shape)
         }
+    }
+
+    /// The name of a new ROI in this document.
+    pub(crate) fn name_in(&self, document: &Document, shape: &Shape) -> String {
+        let kind = match shape {
+            _ if !self.numbered || !self.name.is_empty() => return self.name.clone(),
+            Shape::Length { .. } => "Measurement",
+            Shape::Arrow { .. } => "Arrow",
+            Shape::Angle { .. } => "Angle",
+            Shape::Cobb { .. } => "Dynamic Angle",
+            Shape::Axis(_) => "Bone Axis",
+            Shape::Perpendicular { .. } => "Perpendicular Distance",
+            Shape::Rect { .. } => "Rectangle",
+            Shape::Oval { .. } => "Oval",
+            Shape::ClosedPolygon(_) | Shape::OpenPolygon(_) => "Polygon",
+            Shape::Pencil(_) | Shape::Brush(_) => "ROI",
+            Shape::Point(_) => "Point",
+            // It has words of its own.
+            Shape::Text { .. } | Shape::Layer(_) => return String::new(),
+        };
+        let rois = document.images().flat_map(|image| document.rois(image));
+        let numbers = rois.filter_map(|(_, roi)| {
+            let number = roi.name.strip_prefix(kind)?.strip_prefix(' ')?;
+            number.parse().ok()
+        });
+        let taken: BTreeSet<u64> = numbers.collect();
+        let free = (1..).find(|n| !taken.contains(n)).unwrap_or(1);
+        format!("{kind} {free}")
     }
 }
 
@@ -494,7 +530,7 @@ impl Editor {
     fn needed(&self) -> Option<usize> {
         match self.tool {
             Tool::Angle => Some(3),
-            Tool::Cobb => Some(4),
+            Tool::Cobb | Tool::Axis => Some(4),
             _ => None,
         }
     }
@@ -512,7 +548,13 @@ impl Editor {
             Tool::Select => return self.press_select(document, view, p),
             Tool::Brush | Tool::Eraser => return self.press_brush(document, view, p),
             Tool::Repulsor => return self.press_repulsor(document, view, p.at),
-            Tool::Length | Tool::Arrow | Tool::Rect | Tool::Oval | Tool::Point | Tool::Text => {
+            Tool::Length
+            | Tool::Arrow
+            | Tool::Perpendicular
+            | Tool::Rect
+            | Tool::Oval
+            | Tool::Point
+            | Tool::Text => {
                 self.start(
                     view,
                     Gesture::Drag {
@@ -527,7 +569,7 @@ impl Editor {
                 self.start(view, Gesture::Pencil { points });
                 self.draw(view, p);
             }
-            Tool::Angle | Tool::Cobb | Tool::ClosedPolygon | Tool::OpenPolygon => {
+            Tool::Angle | Tool::Cobb | Tool::Axis | Tool::ClosedPolygon | Tool::OpenPolygon => {
                 self.start(
                     view,
                     Gesture::Clicks {
@@ -893,7 +935,7 @@ impl Editor {
         let size = pixel_size(view.image.spacing);
         let shift = p.modifiers.shift;
         let shape = match &self.gesture {
-            Some((_, Gesture::Drag { start, .. })) => {
+            Some((_, Gesture::Drag { start, moving })) => {
                 let a = *start;
                 let line = if shift { snapped(a, p.at, size) } else { p.at };
                 let b = if shift { square(a, p.at, size) } else { p.at };
@@ -904,6 +946,8 @@ impl Editor {
                         head: a,
                         tail: line,
                     },
+                    Tool::Perpendicular if *moving => perpendiculars([a, line], size),
+                    Tool::Perpendicular => perpendiculars_at(a, view),
                     Tool::Rect if p.modifiers.alt => Shape::Rect {
                         a: Point::new(a.x - dx, a.y - dy),
                         b,
@@ -1063,7 +1107,7 @@ impl Editor {
             Gesture::Push { items, .. } if items.is_empty() => Outcome::Cancelled,
             Gesture::Push { items, .. } => self.commit(document, items, true),
             Gesture::Drag { moving: false, .. }
-                if !matches!(self.tool, Tool::Point | Tool::Text) =>
+                if !matches!(self.tool, Tool::Point | Tool::Text | Tool::Perpendicular) =>
             {
                 Outcome::Cancelled
             }
@@ -1080,6 +1124,7 @@ impl Editor {
                 if let Err(e) = check(&roi.shape) {
                     return Outcome::Refused(e);
                 }
+                roi.name = self.settings.style.name_in(document, &roi.shape);
                 let result = document.apply([Change::Add { image, roi }]);
                 if let Ok(applied) = &result {
                     self.selection = applied.added.iter().copied().collect();
@@ -1219,10 +1264,37 @@ fn clicked(tool: Tool, p: Vec<Point>) -> Shape {
             first: [a, b],
             second: [c, d],
         },
+        (Tool::Axis, &[a, b, c, d, ..]) => Shape::Axis([a, b, c, d]),
         (Tool::Angle | Tool::Cobb, &[a, b, ..]) => Shape::Length { a, b },
         (Tool::ClosedPolygon, [_, _, _, ..]) => Shape::ClosedPolygon(p),
         _ => Shape::OpenPolygon(p),
     }
+}
+
+/// Two lines that stand on this one, as Horos has them at first: at 0.2 and 0.4 of its length,
+/// and 0.4 of it long.
+fn perpendiculars(line: [Point; 2], [col, row]: [f64; 2]) -> Shape {
+    let [a, b] = line;
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    // Turned by a right angle in the patient, to the right of its direction.
+    let across = [-dy * row / col, dx * col / row];
+    let end = |along: f64| {
+        Point::new(
+            a.x + along * dx + 0.4 * across[0],
+            a.y + along * dy + 0.4 * across[1],
+        )
+    };
+    Shape::Perpendicular {
+        line,
+        ends: [end(0.2), end(0.4)],
+        aspect: row / col,
+    }
+}
+
+/// The same for a click: 100 points of the screen to the right.
+fn perpendiculars_at(at: Point, view: View<'_>) -> Shape {
+    let end = Point::new(at.x + 100.0 / view.scale[0], at.y);
+    perpendiculars([at, end], pixel_size(view.image.spacing))
 }
 
 /// `to` moved to the nearest line through `from` at a multiple of 45 degrees.

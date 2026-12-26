@@ -286,7 +286,7 @@ impl Random {
         let p = [(); 4].map(|()| self.point(size, beyond));
         let n = 1 + self.below(12);
         let many: Vec<Point> = (0..n).map(|_| self.point(size, beyond)).collect();
-        match kind % 12 {
+        match kind % 14 {
             0 => Shape::Length { a: p[0], b: p[1] },
             1 => Shape::Angle {
                 a: p[0],
@@ -318,6 +318,12 @@ impl Random {
             10 => Shape::Arrow {
                 head: p[0],
                 tail: p[1],
+            },
+            12 => Shape::Axis(p),
+            13 => Shape::Perpendicular {
+                line: [p[0], p[1]],
+                ends: [p[2], p[3]],
+                aspect: 0.25 + self.unit(),
             },
             _ => {
                 let (w, h) = (1 + self.below(20) as u32, 1 + self.below(20) as u32);

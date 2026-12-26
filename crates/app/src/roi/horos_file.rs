@@ -5,6 +5,7 @@
 
 use super::images::{Facts, InFile, Place};
 use super::store::count;
+use super::xml_file;
 use crate::films;
 use crate::settings::write_whole;
 use std::io::Read;
@@ -14,7 +15,7 @@ use viewer_roi::horos::{
     self, ArchivedRoi, ConvertError, ImportError, Kind, decode_rois, decode_series,
 };
 use viewer_roi::{LengthUnit, Point, Roi, Shape, Spacing, length};
-use viewer_roi_tools::ImageKey;
+use viewer_roi_tools::{ImageKey, Style};
 
 /// Far more than Horos ever writes.
 const LARGEST: u64 = 256 << 20;
@@ -30,6 +31,8 @@ pub const NO_IMAGE: &str = "A .roi file does not say which image it belongs to. 
 pub struct Opened {
     pub rois: Vec<(ImageKey, Roi)>,
     pub notes: Vec<String>,
+    /// Of XML files. The user looks at where they would go before they are added.
+    pub offered: xml_file::Offered,
 }
 
 fn has_ending(path: &Path, ending: &str) -> bool {
@@ -41,9 +44,14 @@ pub fn is_series_file(path: &Path) -> bool {
     has_ending(path, "rois_series")
 }
 
+/// "Export to XML" of Horos.
+fn is_xml_file(path: &Path) -> bool {
+    has_ending(path, "xml")
+}
+
 /// Whether [`open`] is for this file.
 pub fn is_horos_file(path: &Path) -> bool {
-    has_ending(path, "roi") || is_series_file(path)
+    has_ending(path, "roi") || is_series_file(path) || is_xml_file(path)
 }
 
 /// What to say when files are dropped where no image is.
@@ -143,6 +151,7 @@ pub fn open(
     facts: &Facts,
     series: Option<&[(ImageKey, Place)]>,
     images: &films::Source,
+    style: &Style,
 ) -> Opened {
     let mut r = Reading {
         out: Opened::default(),
@@ -158,7 +167,16 @@ pub fn open(
     };
     for path in paths {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let bytes = match read(path) {
+        if is_xml_file(path) {
+            let here = (key, facts);
+            if let Err(why) =
+                xml_file::open(&mut r.out.offered, path, &name, here, series, images, style)
+            {
+                r.tell(format!("{name} was not opened: {why}."));
+            }
+            continue;
+        }
+        let bytes = match read(path, LARGEST) {
             Ok(bytes) => bytes,
             Err(why) => {
                 r.tell(format!("{name} is not a readable ROI file: {why}."));
@@ -337,19 +355,19 @@ pub fn kind_name(kind: Kind) -> String {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
     let failed = |e: std::io::Error| format!("it cannot be read, {}", e.kind());
     let file = std::fs::File::open(path).map_err(failed)?;
     let mut bytes = Vec::new();
     // The size of a file can change while it is read.
-    let read = file.take(LARGEST + 1).read_to_end(&mut bytes);
-    if read.map_err(failed)? as u64 > LARGEST {
+    let read = file.take(most + 1).read_to_end(&mut bytes);
+    if read.map_err(failed)? as u64 > most {
         return Err("it is too large".into());
     }
     Ok(bytes)
 }
 
-fn is_on_image(roi: &Roi, facts: &Facts) -> bool {
+pub(super) fn is_on_image(roi: &Roi, facts: &Facts) -> bool {
     let points = match &roi.shape {
         Shape::Brush(mask) => {
             let (x, y, w, h) = mask.bounds();
@@ -429,10 +447,15 @@ pub struct Order {
     /// One image, or all of the series in their order, also those without ROIs.
     pub images: Vec<OfImage>,
     pub whole_series: bool,
+    /// Not in the archive of Horos, but as XML.
+    pub xml: bool,
 }
 
 /// Writes a file that Horos can load. Returns what the user has to know.
 pub fn write(order: &Order, path: &Path, images: &films::Source) -> Result<String, String> {
+    if order.xml {
+        return xml_file::write(&order.images, order.whole_series, path, images);
+    }
     let mut lost: Vec<(String, usize)> = Vec::new();
     let mut names = 0;
     let mut saved = 0;

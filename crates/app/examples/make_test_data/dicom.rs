@@ -145,6 +145,10 @@ impl Dicom {
         .set(0x0020, 0x0013, "IS", &image.to_string())
     }
 
+    pub fn uid(&self) -> &str {
+        &self.uid
+    }
+
     pub fn set(mut self, group: u16, element: u16, vr: &'static str, value: &str) -> Self {
         self.fields.insert((group, element), (vr, text(vr, value)));
         self

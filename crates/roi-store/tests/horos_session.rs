@@ -13,9 +13,9 @@ mod session;
 
 use session::*;
 use viewer_dicom_core::DicomFile;
-use viewer_roi::horos::{ConvertError, ImportError, Kind, Place, decode_rois};
+use viewer_roi::horos::{ImportError, Place, decode_rois};
 use viewer_roi::{Channel, Point, Roi, Shape, Spacing};
-use viewer_roi_store::{Fidelity, Origin, Problem, RoiError, SourceImage, read};
+use viewer_roi_store::{Fidelity, Origin, SourceImage, read};
 
 macro_rules! session {
     () => {
@@ -27,14 +27,6 @@ macro_rules! session {
             }
         }
     };
-}
-
-fn unsupported(id: &str) -> Option<Kind> {
-    Some(match id {
-        "ct_axis" => Kind::Axis,
-        "ct_tagt" => Kind::Tagt,
-        _ => return None,
-    })
 }
 
 /// The shape that was asked for: half a pixel less than in Horos.
@@ -62,6 +54,17 @@ fn expected(noted: &Noted, session: &Session) -> Shape {
             first: [points()[0], points()[1]],
             second: [points()[2], points()[3]],
         },
+        "axis" => Shape::Axis(points().try_into().unwrap()),
+        // Horos makes all of it of one click.
+        "tagt" => {
+            let p = pairs(&noted.json["points_pixel"]);
+            let p = p.iter().map(|p| at(p[0], p[1])).collect::<Vec<_>>();
+            Shape::Perpendicular {
+                line: [p[4], p[5]],
+                ends: [p[1], p[3]],
+                aspect: 1.0,
+            }
+        }
         "arrow" => Shape::Arrow {
             head: points()[0],
             tail: points()[1],
@@ -191,11 +194,7 @@ fn archives_of_single_rois() {
             let [Ok(archived)] = rois.as_slice() else {
                 panic!("{}", noted.id)
             };
-            match (archived.to_roi(), unsupported(&noted.id)) {
-                (Ok(roi), None) => check(&roi, &noted, &session),
-                (Err(e), Some(kind)) => assert_eq!(e, ConvertError::UnsupportedKind(kind)),
-                _ => panic!("{}", noted.id),
-            }
+            check(&archived.to_roi().unwrap(), &noted, &session);
             count += 1;
         }
     }
@@ -273,27 +272,14 @@ fn structured_reports() {
             assert!(images.contains_key(uid), "{file}: the image it belongs to");
             // Every ROI of this image once. Horos puts a new one before the others.
             let here = notes.iter().rev().filter(|n| n.uid == *uid);
-            let (good, bad): (Vec<_>, Vec<_>) = here.partition(|n| unsupported(&n.id).is_none());
+            let good: Vec<_> = here.collect();
             assert_eq!(image.rois.len(), good.len(), "{file}");
             for (loaded, noted) in image.rois.iter().zip(&good) {
                 assert_eq!(loaded.fidelity, Fidelity::Imported);
                 check(&loaded.roi, noted, &session);
             }
-            let refused: Vec<_> = report
-                .problems
-                .iter()
-                .map(|p| match p {
-                    Problem::Roi {
-                        error: RoiError::Convert(e),
-                        ..
-                    } => *e,
-                    _ => panic!("{file}: another problem"),
-                })
-                .collect();
-            let kinds = bad.iter().filter_map(|n| unsupported(&n.id));
-            let kinds: Vec<_> = kinds.map(ConvertError::UnsupportedKind).collect();
-            assert_eq!(refused, kinds, "{file}");
-            count += good.len() + bad.len();
+            assert!(report.problems.is_empty(), "{file}");
+            count += good.len();
 
             // Saved in the new format and read again, nothing is lost.
             let source = SourceImage::of_file(&images[uid], 0).unwrap();
@@ -349,9 +335,6 @@ fn measurements() {
     for (task, path) in TASKS {
         let images = session.images(path);
         for noted in session.notes(task) {
-            if unsupported(&noted.id).is_some() {
-                continue;
-            }
             let archive = session.file(&format!("{}.roi", noted.id));
             let archived = decode_rois(&archive).unwrap().remove(0).unwrap();
             let (id, roi) = (&noted.id, archived.to_roi().unwrap());
@@ -359,6 +342,24 @@ fn measurements() {
             let frame = file.decode_frame(0).unwrap();
             let (spacing, cm) = spacing(file, &frame);
             let data = &noted.json["dataString"];
+            match &roi.shape {
+                // Horos writes nothing beside it, and measures the outline.
+                Shape::Axis(_) => continue,
+                Shape::Perpendicular { .. } => {
+                    let shown = |(name, mm): (&str, f64)| match mm {
+                        v if v < 10.0 => format!("{name}: {v:.2} mm"),
+                        v => format!("{name}: {:.2} cm", v / 10.0),
+                    };
+                    let parts = viewer_roi::parts(&roi.shape, spacing)
+                        .into_iter()
+                        .map(shown);
+                    let horos = noted.json["text_on_screen"].as_array().unwrap();
+                    let horos = horos[1..5].iter().map(|v| v.as_str().unwrap().to_owned());
+                    assert_eq!(parts.collect::<Vec<_>>(), horos.collect::<Vec<_>>());
+                    continue;
+                }
+                _ => {}
+            }
             let curved = roi.outline().as_ref() != &roi.shape;
             let open = matches!(roi.shape, Shape::OpenPolygon(_));
             let brush = matches!(roi.shape, Shape::Brush(_));

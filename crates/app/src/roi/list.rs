@@ -37,6 +37,8 @@ pub fn kind(shape: &Shape) -> &'static str {
         Shape::Arrow { .. } => "Arrow",
         Shape::Angle { .. } => "Angle",
         Shape::Cobb { .. } => "Cobb angle",
+        Shape::Axis(_) => "Bone axis",
+        Shape::Perpendicular { .. } => "Perpendicular distance",
         Shape::Rect { .. } => "Rectangle",
         Shape::Oval { .. } => "Oval",
         Shape::ClosedPolygon(_) => "Closed polygon",
@@ -99,6 +101,16 @@ impl Rois {
     /// The image that the user wants to see, once.
     pub fn take_jump(&mut self) -> Option<(SeriesId, Place)> {
         self.jump.take()
+    }
+
+    /// Shows an image by its number in the whole series on the screen, from 0, whatever part of
+    /// it is shown now. For tests and `--flow`.
+    pub fn go_to_image(&mut self, number: usize) -> Option<()> {
+        let key = self.active_canvas()?.key;
+        let here = self.images.place(key)?.clone();
+        let series = self.order.as_ref()?.series_of(&here)?;
+        self.jump = Some((series.id, series.places.get(number)?.clone()));
+        Some(())
     }
 
     /// Selects an ROI and shows its image.

@@ -118,6 +118,15 @@ impl ArchivedRoi {
                 points = all(&[*first, *second].concat());
                 Kind::Cobb
             }
+            Shape::Axis(p) => {
+                points = all(p);
+                Kind::Axis
+            }
+            Shape::Perpendicular { line, ends, .. } => {
+                let feet = roi.shape.feet().unwrap_or(*ends);
+                points = all(&[feet[0], ends[0], feet[1], ends[1], line[0], line[1]]);
+                Kind::Tagt
+            }
             Shape::Arrow { head, tail } => {
                 points = all(&[*head, *tail]);
                 Kind::Arrow

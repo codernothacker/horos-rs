@@ -19,6 +19,8 @@ const FORM: u64 = 1;
 pub const MOST: u64 = 4 << 20;
 /// Of own filters and presets.
 const MOST_OWN: usize = 200;
+/// Letters of the own name for new ROIs.
+const LONGEST_NAME: usize = 200;
 
 /// What the user can take from a file, or reset, by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,6 +63,11 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("viewer.smooth", Listed, ""),
     ("viewer.rois.shown", Listed, ""),
     ("viewer.rois.values", Listed, ""),
+    ("viewer.rois.only_selected", Listed, ""),
+    ("viewer.rois.letters", Listed, ""),
+    ("viewer.rois.contours", Listed, ""),
+    ("viewer.rois.names", Listed, ""),
+    ("viewer.rois.name", Own, ""),
     ("viewer.rois.brush", Listed, ""),
     ("viewer.rois.color", Listed, ""),
     ("viewer.rois.opacity", Listed, ""),
@@ -270,6 +277,8 @@ fn tidy(settings: &mut Settings) {
     for entry in ENTRIES {
         entry.tidy(settings, &usual);
     }
+    let name = &mut settings.viewer.rois.name;
+    *name = name.chars().take(LONGEST_NAME).collect();
     let panes = &mut settings.browser.panes;
     for size in [
         &mut panes.side,
@@ -361,6 +370,9 @@ pub fn changes(before: &Settings, after: &Settings, group: Group) -> Vec<String>
             line("Hanging protocols", a.protocols != b.protocols, n, m);
             let (p, q) = (&before.volume3d.presets, &after.volume3d.presets);
             line("Own 3D presets", p != q, p.len(), q.len());
+            if a.rois.name != b.rois.name {
+                lines.push(format!("Name of new ROIs: \"{}\"", b.rois.name));
+            }
             if x.texts != y.texts {
                 lines.push("Texts in the corners of the images, and their places".into());
             }

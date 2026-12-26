@@ -66,6 +66,8 @@ impl Rois {
         }
         ui.checkbox(&mut settings.shown, "Display ROIs");
         ui.checkbox(&mut settings.values, "Display Info");
+        self.structures_entry(ui);
+        search::sub(ui, "Texts Beside ROIs", |ui| Self::text_menu(ui, settings));
         ui.separator();
         self.graph_entries(ui);
         search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));

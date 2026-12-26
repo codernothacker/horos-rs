@@ -29,13 +29,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use viewer_dicom_core::{DicomFile, SpacingSource};
-use viewer_engine::{CancelToken, FrameSource, LoadedFrame, PixelUnit, Windowing, moved_plane};
+use viewer_engine::{
+    Adjustment, CancelToken, FrameHeader, FrameSource, LoadedFrame, PixelUnit, ValueChange,
+    ValuePlace, Windowing, Work, moved_plane,
+};
 use viewer_library::{ImageId, Library, SeriesId, StudyId};
+use viewer_roi::Roi;
 use viewer_types::{FrameRef, Pixels, PlaneGeometry, VoiFunction, dot};
 
 const SAFETY: &str = "(not for diagnostic use)";
 const NUMBER: &str = "9500";
 const OF_VIEW: &str = "9600";
+const OF_REGION: &str = "9700";
 /// Of the description of every series that is made of changed values.
 pub const PREFIX: &str = "Changed by hand: ";
 /// Where the images had a size by hand. Follows on another sentence.
@@ -50,6 +55,46 @@ pub struct Order {
     pub places: Vec<Place>,
     /// Images as a view has made them, and not those of the files.
     pub view: Option<View>,
+    /// A region that was found in them, and what becomes of their pixels.
+    pub grown: Option<Grown>,
+}
+
+/// The result of region growing.
+pub struct Grown {
+    /// Brushes on the images that it reaches.
+    pub regions: HashMap<FrameRef, Arc<Roi>>,
+    /// The new value of all pixels inside, and outside. `None` leaves them as they are.
+    pub inside: Option<f32>,
+    pub outside: Option<f32>,
+    /// How it was found, as a part of a sentence.
+    pub words: String,
+}
+
+impl Grown {
+    fn changes(&self, frame: &FrameRef, width: u32, height: u32) -> Vec<ValueChange> {
+        let region = self.regions.get(frame).and_then(|r| r.mask(width, height));
+        let region = region.map(|mask| Arc::new(super::pixels::region(&mask, width, height).0));
+        let inside = self.inside.zip(region.clone().map(ValuePlace::Inside));
+        let around = region.map_or(ValuePlace::Everywhere, ValuePlace::Outside);
+        let outside = self.outside.map(|value| (value, around));
+        let changes = outside.into_iter().chain(inside);
+        let limits = [None; 2];
+        let change = |(value, place)| ValueChange {
+            place,
+            work: Work::Set { value, limits },
+        };
+        changes.map(change).collect()
+    }
+
+    /// The whole sentence.
+    fn text(&self) -> String {
+        let part = |what, value: Option<f32>| {
+            value.map(|v| format!("pixels {what} it have the value {}", decimal(v.into())))
+        };
+        let parts = [part("inside", self.inside), part("outside", self.outside)];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        format!("Region growing, {}: {}", self.words, parts.join(", "))
+    }
 }
 
 /// The images of a view.
@@ -268,10 +313,19 @@ fn write(
             return Err(unread(()));
         };
         let mut sources = vec![place.source.clone()];
+        let mut by_hand = false;
         let loaded = match &order.view {
             None => {
                 let loaded = source.decode(&place.source, &CancelToken::default());
-                loaded.map_err(|_| unread(()))?
+                let loaded = loaded.map_err(|_| unread(()))?;
+                match &order.grown {
+                    None => loaded,
+                    Some(grown) => {
+                        by_hand = loaded.header.changed;
+                        let (width, height) = (loaded.header.width, loaded.header.height);
+                        with_values(loaded, grown.changes(&place.source, width, height))
+                    }
+                }
             }
             Some(view) => {
                 let at = view.images.get(i).copied().unwrap_or(usize::MAX);
@@ -300,6 +354,7 @@ fn write(
             series,
             number: files.len() as u32 + 1,
             view: order.view.as_ref(),
+            grown: order.grown.as_ref().map(|g| (g, by_hand)),
             made_of: items.collect(),
             named,
         };
@@ -321,6 +376,8 @@ struct One<'a> {
     series: &'a str,
     number: u32,
     view: Option<&'a View>,
+    /// And whether values were changed by hand before.
+    grown: Option<(&'a Grown, bool)>,
     /// Items for the images that it was made of.
     made_of: Vec<InMemDicomObject>,
     /// Burned In Annotation of all of them.
@@ -614,7 +671,12 @@ impl One<'_> {
     fn object(&self, photometric: &str, more: &str) -> Result<(InMemDicomObject, String), String> {
         let header = &self.loaded.header;
         let mut what = header.done_to_it();
-        if header.changed {
+        if let Some((grown, by_hand)) = self.grown {
+            if by_hand {
+                what.push("Pixel values changed by hand before".into());
+            }
+            what.push(grown.text());
+        } else if header.changed {
             what.push("Pixel values changed by hand".into());
         } else if what.is_empty() {
             what.push(match self.view {
@@ -632,6 +694,7 @@ impl One<'_> {
             derivation += " The overlays of the original file are not in this one.";
         }
         let title = match self.view {
+            None if self.grown.is_some() => format!("Region growing: {}", self.title),
             None => format!("{PREFIX}{}", self.title),
             // Both have some room, and more where the other one is short.
             Some(view) => {
@@ -649,6 +712,7 @@ impl One<'_> {
         let words = Words {
             series: self.series,
             series_number: match self.view {
+                None if self.grown.is_some() => OF_REGION,
                 None => NUMBER,
                 Some(_) => OF_VIEW,
             },
@@ -676,6 +740,10 @@ impl One<'_> {
         put(out, tags::COLUMNS, VR::US, columns.into());
         let placed = |plane: &_, thickness| self.placed(plane, thickness);
         place_with(self.file, self.frame, placed, out)?;
+        // A view can show images of several moments.
+        if self.view.is_none() {
+            moment(self.file, header, out);
+        }
         self.made_of(out);
         put_named(out, self.named);
         Ok((obj, instance))
@@ -704,6 +772,53 @@ impl One<'_> {
             obj.put(DataElement::new(tags::SOURCE_IMAGE_SEQUENCE, VR::SQ, items));
         }
     }
+}
+
+/// When it was acquired, as the original file says, so that the phases of a series in time are
+/// known in the new one as well.
+fn moment(file: &DicomFile, header: &FrameHeader, obj: &mut InMemDicomObject) {
+    let is = &header.acquisition;
+    for (tag, value) in [
+        (tags::TRIGGER_TIME, is.trigger_time_ms),
+        (tags::FRAME_REFERENCE_TIME, is.frame_reference_time_ms),
+    ] {
+        if let Some(value) = value {
+            put(obj, tag, VR::DS, decimal(value).into());
+        }
+    }
+    let position = is
+        .temporal_position_identifier
+        .or(is.temporal_position_index);
+    for (tag, value) in [
+        (tags::TEMPORAL_POSITION_IDENTIFIER, position),
+        (tags::ACQUISITION_NUMBER, is.acquisition_number),
+    ] {
+        if let Some(value) = value {
+            put(obj, tag, VR::IS, value.to_string().into());
+        }
+    }
+    if let Some(percent) = is.cardiac_phase_percent {
+        let tag = tags::NOMINAL_PERCENTAGE_OF_CARDIAC_PHASE;
+        put(obj, tag, VR::FD, percent.into());
+    }
+    for (tag, vr) in [
+        (tags::ACQUISITION_DATE, VR::DA),
+        (tags::ACQUISITION_TIME, VR::TM),
+    ] {
+        if let Some(value) = text_of(file, tag) {
+            put(obj, tag, vr, value.into());
+        }
+    }
+}
+
+/// An image with other pixel values.
+fn with_values(loaded: LoadedFrame, changes: Vec<ValueChange>) -> LoadedFrame {
+    let values = changes.into();
+    let adjustment = Adjustment {
+        spacing: None,
+        values,
+    };
+    adjustment.apply(loaded)
 }
 
 fn about(source: &FrameRef) -> About {

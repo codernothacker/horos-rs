@@ -356,6 +356,8 @@ impl Rois {
         clicks: bool,
     ) -> Result<(), String> {
         self.set_tool(Some(tool));
+        // What was said before is no refusal of this.
+        self.message = None;
         let on = self.on_screen.iter().position(|c| c.0 == tile);
         let (_, canvas) = self.on_screen.remove(on.ok_or("no image is shown")?);
         let steps = |point: &[f64; 2]| {

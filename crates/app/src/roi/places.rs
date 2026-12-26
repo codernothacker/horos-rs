@@ -17,6 +17,9 @@ pub const IN_A_FRAME: usize = 2 * MANY;
 const COMPARED: usize = 300_000;
 /// Places on the whole image, not more than about.
 const SEARCHED: f32 = 3000.0;
+/// Up to so many labels are also kept apart from each other by a search. More of them would
+/// cover the image.
+const APART: usize = 20;
 
 /// What the user reads when values are left out.
 pub fn left_out(rois: usize) -> String {
@@ -140,7 +143,12 @@ impl Places {
             } else {
                 let all = wanted.beside().into_iter();
                 let near = self.best(&scene, wanted, &places, all, false);
-                if !scene.covers_text(near) {
+                let is_free = |at: Rect| {
+                    !scene.covers_text(at)
+                        && (scene.wanted.len() > APART
+                            || places.iter().all(|other| covered(at, *other) == 0.0))
+                };
+                if is_free(near) {
                     near
                 } else if self.searched < COMPARED {
                     self.search(&scene, wanted, &places)
@@ -148,7 +156,7 @@ impl Places {
                     open.push(i);
                     let old = wanted.id.and_then(|id| before.get(&id));
                     let old = old.map(|by| scene.inside(wanted, wanted.base() + *by));
-                    old.filter(|at| !scene.covers_text(*at)).unwrap_or(near)
+                    old.filter(|at| is_free(*at)).unwrap_or(near)
                 }
             };
             places.push(at);
@@ -245,6 +253,31 @@ impl Scene {
     }
 }
 
+/// The nearest place to `wanted` in `room` where nothing else is, above or below it or at the
+/// sides of the room. `wanted` when there is none.
+pub fn beside(wanted: Rect, room: Rect, taken: &[Rect]) -> Rect {
+    let is_free = |at: &Rect| !taken.iter().any(|t| t.expand(4.0).intersects(*at));
+    let columns = [
+        wanted.left(),
+        room.center().x - wanted.width() / 2.0,
+        room.left(),
+        room.right() - wanted.width(),
+    ];
+    // The edges of what is there are where a free place begins.
+    let rows = taken
+        .iter()
+        .flat_map(|t| [t.top() - 5.0 - wanted.height(), t.bottom() + 5.0]);
+    let rows: Vec<f32> = rows.chain([wanted.top()]).collect();
+    let all = columns
+        .iter()
+        .flat_map(|x| rows.iter().map(move |y| pos2(*x, *y)));
+    let all = all.map(|min| Rect::from_min_size(min, wanted.size()));
+    let away = |at: &Rect| (at.min - wanted.min).length();
+    all.filter(|at| room.contains_rect(*at) && is_free(at))
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .unwrap_or(wanted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +329,27 @@ mod tests {
         places.end_frame();
         let all = places.of(0, ImageKey(0), scene(1, of, full()));
         assert!(all[0].left() >= 1300.0 && all[0].top() >= 700.0, "{all:?}");
+    }
+
+    #[test]
+    fn a_few_do_not_cover_each_other() {
+        // Seven ROIs on one spot of a narrow image: there are not seven places beside them.
+        let mut places = Places::default();
+        let mut crowd = scene(7, square(300.0, 400.0), vec![]);
+        crowd.room = Rect::from_min_max(pos2(0.0, 0.0), pos2(560.0, 900.0));
+        for wanted in &mut crowd.wanted {
+            wanted.size = vec2(180.0, 90.0);
+        }
+        let mut all = places.of(0, ImageKey(0), crowd.clone());
+        while places.end_frame() {
+            all = places.of(0, ImageKey(0), crowd.clone());
+        }
+        for (i, a) in all.iter().enumerate() {
+            assert!(crowd.room.contains_rect(*a), "{a:?}");
+            for b in &all[..i] {
+                assert_eq!(covered(*a, *b), 0.0, "{all:?}");
+            }
+        }
     }
 
     #[test]
@@ -358,5 +412,24 @@ mod tests {
         let along = a.translate(vec2(0.0, -5.0));
         assert!(!at(845.0).covers_text(*b));
         assert!(*b == along || along.top() < 700.0, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_note_is_where_nothing_else_is() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let room = rect(0.0, 0.0, 400.0, 300.0);
+        let wanted = rect(100.0, 100.0, 200.0, 20.0);
+        assert_eq!(beside(wanted, room, &[]), wanted);
+        // It goes above the card, whose lower end is further away.
+        let card = rect(150.0, 90.0, 100.0, 80.0);
+        assert_eq!(
+            beside(wanted, room, &[card]),
+            rect(100.0, 65.0, 200.0, 20.0)
+        );
+        // Another card is there, so below.
+        let above = rect(0.0, 0.0, 400.0, 80.0);
+        let below = beside(wanted, room, &[card, above]);
+        assert_eq!(below, rect(100.0, 175.0, 200.0, 20.0));
+        assert_eq!(beside(wanted, room, &[room]), wanted);
     }
 }

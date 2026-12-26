@@ -36,7 +36,12 @@ Arm64 are attached to the runs of `installer.yml`.
   the pixel size by hand; changing pixel values inside or outside ROIs, and erasing their content.
   The files keep their values and sizes, and the images say what was changed. Histogram, values
   along a line, layers, the repulsor, merging of brush ROIs; ROI files (`.roi`, `.rois_series`) are
-  read and written
+  read and written, and so is the XML that it exports; bone axes, perpendicular distances,
+  brushes to polygons and back, flipping
+- Region growing in an image, through a series, and in every phase of a series in time, as ROIs or
+  as a new derived series. Pixel values can be changed in all phases as well
+- Contours of RT Structure Sets on the images they belong to, with name, colour and area. They
+  are read only, and can be copied as ROIs. Contours that fit no image are counted
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
   scissors, another series on top), curved paths as files, endoscopy with a search for the way
   through a hollow organ, flights along key positions as MP4 or as a series, stereo side by side or
@@ -107,8 +112,7 @@ windows.
 
 ## What Horos has and this does not
 
-- Viewer: shutters, merging and splitting of series
-- ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
+- Viewer: shutters
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of GIF, JPEG 2000, PICT and Analyze files; automatic cleaning
 - Changing the metadata of files; other languages than English

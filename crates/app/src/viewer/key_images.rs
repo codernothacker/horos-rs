@@ -297,6 +297,14 @@ impl KeyImages {
         self.shown.iter().position(same)
     }
 
+    /// The phase that has it, whichever is shown.
+    pub fn phase_of(&self, image: ImageId, frame: u32) -> Option<usize> {
+        let time = self.time.as_ref()?;
+        let mut all = self.all.iter().map(|i| &i.entry);
+        let entry = all.find(|e| (e.image, e.source.frame) == (image, frame))?;
+        Some(time.place(entry)?[0])
+    }
+
     pub fn is_key(&self, index: usize) -> bool {
         self.shown
             .get(index)

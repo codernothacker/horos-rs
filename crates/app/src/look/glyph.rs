@@ -60,9 +60,12 @@ pub enum Glyph {
     Next,
     Glasses,
     Fusion,
+    Axis,
+    Perpendicular,
+    Push,
 }
 
-const PATHS: [&str; 51] = [
+const PATHS: [&str; 54] = [
     // Back
     "M12 4l-6 6 6 6",
     // Library
@@ -165,6 +168,12 @@ const PATHS: [&str; 51] = [
     "M5.8 7a3.2 3.2 0 100 6.4 3.2 3.2 0 000-6.4zM14.2 7a3.2 3.2 0 100 6.4 3.2 3.2 0 000-6.4zM8.8 9.4h2.4",
     // Fusion
     "M7.5 5a5 5 0 100 10 5 5 0 000-10zM12.5 5a5 5 0 100 10 5 5 0 000-10z",
+    // Axis
+    "M6.5 4h7l.5 12H6zM10 2v16M2.5 10h15",
+    // Perpendicular
+    "M2.5 4.5h15M6.5 4.5V17M13.5 4.5v8.5",
+    // Push
+    "M7 6.5a3.5 3.5 0 100 7 3.5 3.5 0 000-7zM11 2.5c.3 3.4 4.5 4 4.5 7.5s-4.2 4.1-4.5 7.5",
 ];
 
 /// The lines of one picture, around its middle.
@@ -354,7 +363,7 @@ mod tests {
                 assert!(p.x.abs() <= 9.0 && p.y.abs() <= 9.0, "{path}: {p}");
             }
         }
-        assert_eq!(Glyph::Fusion as usize + 1, PATHS.len());
+        assert_eq!(Glyph::Push as usize + 1, PATHS.len());
     }
 
     #[test]

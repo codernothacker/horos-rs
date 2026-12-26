@@ -14,7 +14,7 @@ use eframe::egui::{self, Button, DragValue, Ui};
 use std::path::PathBuf;
 use std::sync::Arc;
 use viewer_library::SeriesId;
-use viewer_roi::{LengthUnit, Roi, SeriesVolume};
+use viewer_roi::{Flip, LengthUnit, Roi, SeriesVolume};
 use viewer_roi_store::CsvOptions;
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::{
@@ -78,6 +78,15 @@ impl Table {
             busy: false,
         }
     }
+}
+
+/// Which ROIs go into an XML file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exported {
+    Selected,
+    /// Those of the series that are named like the selected one.
+    Named,
+    Series,
 }
 
 impl Rois {
@@ -179,6 +188,7 @@ impl Rois {
         ui.separator();
         search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
         search::sub(ui, "Selected ROIs", |ui| self.state_menu(ui));
+        self.structures_entry(ui);
         self.image_entries(ui);
         ui.separator();
         ui.checkbox(&mut settings.list, "List and statistics");
@@ -221,6 +231,33 @@ impl Rois {
         }
         if ui.button("Save All ROIs of this Series\u{2026}").clicked() {
             self.start_for_horos(ui, true);
+        }
+        ui.separator();
+        let named = "Of the whole series, with names and comments";
+        for (which, enabled, text, hint) in [
+            (
+                Exported::Selected,
+                some,
+                "Export Selected ROI(s) to XML\u{2026}",
+                "Points, values, names and comments",
+            ),
+            (
+                Exported::Named,
+                some,
+                "Export ROIs of this Name to XML\u{2026}",
+                named,
+            ),
+            (
+                Exported::Series,
+                true,
+                "Export All ROIs of this Series to XML\u{2026}",
+                "Points, values, names, comments and the numbers of the images",
+            ),
+        ] {
+            let button = ui.add_enabled(enabled, Button::new(text));
+            if button.on_hover_text(hint).clicked() {
+                self.start_xml(ui, which);
+            }
         }
     }
 
@@ -270,7 +307,7 @@ impl Rois {
     pub(super) fn state_menu(&mut self, ui: &mut Ui) {
         let some = !self.editor.selection().is_empty() && self.can_edit();
         type Change = fn(&mut Document, &[RoiId]) -> Result<Applied, Refusal>;
-        let entries: [(&str, Change); 5] = [
+        let entries: [(&str, Change); 7] = [
             ("Group Selected ROIs", edit::group),
             ("Ungroup Selected ROIs", edit::ungroup),
             ("Lock Selected ROI(s)", |d, ids| {
@@ -282,9 +319,15 @@ impl Rois {
             ("Make Selected ROI(s) Unselectable", |d, ids| {
                 edit::set_selectable(d, ids, false)
             }),
+            ("Flip Selected ROI(s) Horizontally", |d, ids| {
+                edit::flip(d, ids, Flip::Horizontal)
+            }),
+            ("Flip Selected ROI(s) Vertically", |d, ids| {
+                edit::flip(d, ids, Flip::Vertical)
+            }),
         ];
         for (i, (text, change)) in entries.into_iter().enumerate() {
-            if i == 2 || i == 4 {
+            if matches!(i, 2 | 4 | 5) {
                 ui.separator();
             }
             if ui.add_enabled(some, Button::new(text)).clicked() {
@@ -353,6 +396,13 @@ impl Rois {
                     edit::to_brush(&mut r.document, image, ids)
                 });
             }
+            if ui
+                .button("Make polygons of brushes")
+                .on_hover_text("One for each part, around the same pixels")
+                .clicked()
+            {
+                self.make_polygons(ui);
+            }
             if ui.button("Merge Selected Brush ROIs").clicked() {
                 self.merge_brushes(ui);
             }
@@ -397,6 +447,39 @@ impl Rois {
                 }
             }
         });
+    }
+
+    /// Their parts are selected then.
+    pub fn make_polygons(&mut self, ui: &Ui) {
+        self.edit(ui, |r, ids, _| {
+            let made = edit::to_polygon(&mut r.document, ids)?;
+            let all = ids.iter().chain(&made.added).copied();
+            r.editor.select(all);
+            Ok(made)
+        });
+    }
+
+    /// The selected ones, each in its place.
+    pub fn flip(&mut self, ui: &Ui, flip: Flip) {
+        self.edit(ui, |r, ids, _| edit::flip(&mut r.document, ids, flip));
+    }
+
+    pub(super) fn structures_entry(&mut self, ui: &mut Ui) {
+        let button = ui.button("Contours of Structure Sets\u{2026}");
+        let hint = "Of the RT Structure Sets of this study: names, areas, and copies as ROIs";
+        if button.on_hover_text(hint).clicked() {
+            self.contours.panel = true;
+        }
+    }
+
+    /// What is written beside ROIs.
+    pub(super) fn text_menu(ui: &mut Ui, settings: &mut Settings) {
+        ui.checkbox(&mut settings.values, "Values")
+            .on_hover_text("Without them only the names");
+        ui.checkbox(&mut settings.only_selected, "Only of Selected ROIs")
+            .on_hover_text("And of the one under the pointer");
+        let size = DragValue::new(&mut settings.letters).range(8.0..=32.0);
+        ui.add(size.speed(0.1).max_decimals(0).prefix("Letters "));
     }
 
     /// "Merge Selected Brush ROIs".
@@ -649,6 +732,7 @@ impl Rois {
 
     pub(super) fn start_growing(&mut self) {
         self.set_tool(Some(viewer_roi_tools::Tool::Select));
+        self.saving_series.said = None;
         self.growing = Some(Growing::default());
     }
 
@@ -836,11 +920,18 @@ impl Rois {
         });
         if !open {
             self.volume = None;
-        } else if let (Some(name), Some((places, _))) =
-            (fill, self.volume.as_ref().and_then(|v| self.volume_rois(v)))
-        {
-            let images = places.iter().map(|p| self.images.key(p)).collect();
-            self.pending = Some(super::pixels::Waiting::Missing(images, name));
+        } else if let (Some(name), Some((series, places, here))) = (
+            fill,
+            self.volume.as_ref().and_then(|v| {
+                let (places, rois) = self.volume_rois(v)?;
+                Some((v.series, places, rois.first()?.0))
+            }),
+        ) {
+            let all: Vec<_> = places.iter().map(|p| self.images.key(p)).collect();
+            if let Some(here) = all.get(here).copied() {
+                let images = super::pixels::Images { series, all, here };
+                self.pending = Some(super::pixels::Waiting::Missing(images, name));
+            }
         }
     }
 
@@ -946,7 +1037,7 @@ impl Rois {
         let place = canvas.place.clone();
         let files = rfd::AsyncFileDialog::new()
             .set_title("ROI files of Horos, for the image that is shown")
-            .add_filter("ROIs of Horos", &["roi", "rois_series"])
+            .add_filter("ROIs of Horos", &["roi", "rois_series", "xml"])
             .pick_files();
         let view = self.view;
         self.on_thread("roi-dialog", move |bus| {
@@ -978,7 +1069,8 @@ impl Rois {
             let keyed = places.iter().map(|p| (self.images.key(p), p.clone()));
             Some(keyed.collect())
         });
-        self.ask(Job::Open(key, place, series, paths));
+        let style = self.editor.settings.style.clone();
+        self.ask(Job::Open(key, place, series, paths, style));
     }
 
     pub(super) fn files_opened(&mut self, result: Result<horos_file::Opened, String>) {
@@ -989,6 +1081,10 @@ impl Rois {
                 return;
             }
         };
+        if !opened.offered.is_empty() {
+            // Instead of an earlier one, which may be for another series.
+            self.offered = Some(opened.offered);
+        }
         if opened.rois.is_empty() {
             self.notes.extend(opened.notes);
             return;
@@ -998,10 +1094,15 @@ impl Rois {
             return;
         }
         self.notes.extend(opened.notes);
+        self.add_opened(opened.rois);
+    }
+
+    /// As one step.
+    pub(super) fn add_opened(&mut self, rois: Vec<(ImageKey, Roi)>) {
         // What is half drawn is given up, and the new ones can be moved at once.
         self.set_tool(Some(viewer_roi_tools::Tool::Select));
         let add = |(image, roi)| viewer_roi_tools::Change::Add { image, roi };
-        match self.document.apply(opened.rois.into_iter().map(add)) {
+        match self.document.apply(rois.into_iter().map(add)) {
             Ok(applied) => {
                 let text = "This step is too large to be undone.";
                 self.notes
@@ -1031,8 +1132,7 @@ impl Rois {
                 return;
             }
         };
-        self.for_horos = Some(order);
-        let (title, kind, ending) = if whole_series {
+        let texts = if whole_series {
             (
                 "Save All ROIs of this Series",
                 "ROIs of a series",
@@ -1041,6 +1141,58 @@ impl Rois {
         } else {
             ("Save Selected ROI(s)", "ROIs of an image", "roi")
         };
+        self.ask_for_path(order, texts);
+    }
+
+    /// "Export to XML" of the ROI window of Horos.
+    pub(super) fn start_xml(&mut self, ui: &Ui, which: Exported) {
+        self.finish_form();
+        match self.for_xml(which) {
+            Ok(order) => {
+                // Seen before the file is written.
+                let title = "Export to XML, with the names and comments of the ROIs";
+                self.ask_for_path(order, (title, "XML with ROIs", "xml"));
+            }
+            Err(why) => self.tell(ui, why),
+        }
+    }
+
+    pub(super) fn for_xml(&mut self, which: Exported) -> Result<horos_file::Order, &'static str> {
+        let ids = self.selected();
+        let name = ids.first().and_then(|id| self.document.get(*id));
+        let name = name.map(|r| r.name.clone());
+        if which != Exported::Series && name.is_none() {
+            return Err("Select an ROI first.");
+        }
+        if let ([_], Exported::Selected) = (&ids[..], which) {
+            return Ok(horos_file::Order {
+                xml: true,
+                ..self.selected_for_horos()?
+            });
+        }
+        let mut order = self.series_for_horos()?;
+        order.xml = true;
+        let mut left = false;
+        for image in &mut order.images {
+            let rois = self.document.rois(image.key);
+            let rois = rois.filter(|(id, roi)| match which {
+                Exported::Selected => ids.contains(id),
+                Exported::Named => Some(&roi.name) == name.as_ref(),
+                Exported::Series => true,
+            });
+            image.rois = rois.map(|r| Arc::clone(r.1)).collect();
+            left |= !image.rois.is_empty();
+        }
+        left.then_some(order)
+            .ok_or("The selected ROIs are not in the series that is shown.")
+    }
+
+    fn ask_for_path(
+        &mut self,
+        order: horos_file::Order,
+        (title, kind, ending): (&'static str, &'static str, &'static str),
+    ) {
+        self.for_horos = Some(order);
         let name = rfd::AsyncFileDialog::new()
             .set_title(title)
             .add_filter(format!("{kind}, for Horos"), &[ending])
@@ -1078,6 +1230,7 @@ impl Rois {
         Ok(horos_file::Order {
             images: vec![image],
             whole_series: false,
+            xml: false,
         })
     }
 
@@ -1101,12 +1254,20 @@ impl Rois {
         Ok(horos_file::Order {
             images,
             whole_series: true,
+            xml: false,
         })
     }
 
     /// All ROIs of the series, without a dialog, for `--flow`.
     pub fn save_for_horos(&mut self, path: PathBuf) -> Result<(), String> {
         self.for_horos = Some(self.series_for_horos()?);
+        self.write_for_horos(Some(path));
+        Ok(())
+    }
+
+    /// As XML, for `--flow`.
+    pub fn save_xml(&mut self, path: PathBuf) -> Result<(), String> {
+        self.for_horos = Some(self.for_xml(Exported::Series)?);
         self.write_for_horos(Some(path));
         Ok(())
     }
@@ -1147,7 +1308,10 @@ impl Rois {
         }
     }
 
-    pub fn windows(&mut self, ui: &Ui) {
+    /// True when the settings changed.
+    pub fn windows(&mut self, ui: &Ui, settings: &mut Settings) -> bool {
+        let before = settings.clone();
+        self.contours_window(ui, settings);
         self.growing_window(ui);
         self.range_window(ui);
         self.volume_window(ui);
@@ -1155,5 +1319,7 @@ impl Rois {
         self.calibrate_window(ui);
         self.pixels_window(ui);
         self.graph_windows(ui);
+        self.offered_window(ui);
+        *settings != before
     }
 }

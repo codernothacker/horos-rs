@@ -12,7 +12,7 @@ use viewer_engine::{CancelToken, Command, FrameSource};
 use viewer_roi::Shape;
 use viewer_types::{FrameRef, Pixels};
 
-fn show(p: &mut Program, series: &str) {
+pub fn show(p: &mut Program, series: &str) {
     let id = study(p).series_named(series).unwrap();
     let a = app(p);
     let v = view(a).unwrap().id;
@@ -273,7 +273,7 @@ fn pixel_values_are_set_and_brought_back_exactly() {
     rois(&mut p).start_pixels();
     let panel = rois(&mut p).set_pixels.as_mut().unwrap();
     assert_eq!(panel.which, Kind::Named);
-    (panel.value, panel.series) = (Some(-500.0), false);
+    (panel.value, panel.scope) = (Some(-500.0), super::pixels::Scope::Image);
     calm(&mut p);
     click(&mut p, "Set");
     calm(&mut p);

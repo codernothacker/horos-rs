@@ -209,6 +209,7 @@ impl StudyView {
             study: self.study,
             title: super::fusion::name(&content.row),
             places,
+            grown: None,
             view: Some(derived::View {
                 made,
                 images,

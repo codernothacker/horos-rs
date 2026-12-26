@@ -69,6 +69,12 @@ codes! {
 
     LENGTH = "410668003" "SCT" "Length";
     PATH_LENGTH = "121211" "DCM" "Path length";
+    DISTANCE = "121206" "DCM" "Distance";
+    AXIS_1 = "AXIS_1" "99VROISTORE" "Length of axis 1";
+    AXIS_2 = "AXIS_2" "99VROISTORE" "Length of axis 2";
+    LINE_A = "LINE_A" "99VROISTORE" "Length of line A";
+    LINE_B = "LINE_B" "99VROISTORE" "Length of line B, perpendicular to A";
+    LINE_C = "LINE_C" "99VROISTORE" "Length of line C, perpendicular to A";
     ANGLE = "1483009" "SCT" "Angle";
     COBB_ANGLE = "285285000" "SCT" "Cobb angle";
     AREA = "42798000" "SCT" "Area";

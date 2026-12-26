@@ -54,6 +54,7 @@ mod roi;
 mod shape;
 mod spline;
 mod stats;
+mod trace;
 pub mod typedstream;
 mod ultrasound;
 mod volume;
@@ -62,14 +63,17 @@ pub use layer::{Layer, Picture, PictureError};
 pub use mask::Mask;
 pub use measure::{
     LengthUnit, Spacing, SpacingOrigin, angle_degrees, area, calibrated, format_length_mm, length,
-    length_3d_mm, perimeter,
+    length_3d_mm, parts, perimeter,
 };
 pub use morph::{GENERATED, missing_rois};
 pub use profile::{Profile, Sample, profile};
 pub use roi::Roi;
-pub use shape::{Hit, HitParams, Point, Shape, hit_test};
+pub use shape::{Flip, Hit, HitParams, Point, Shape, axes, hit_test};
 pub use spline::CURVE_TOLERANCE;
-pub use stats::{Channel, Histogram, HistogramSpec, Stats, StatsError, histogram, statistics};
+pub use stats::{
+    Channel, Histogram, HistogramSpec, Stats, StatsError, histogram, pixel_values, statistics,
+};
+pub use trace::{outlines, with_holes};
 pub use ultrasound::UsSpacingError;
 pub use volume::{
     SeriesVolume, SliceArea, VolumeError, VolumeEstimate, volume_from_areas, volume_from_slices,

@@ -180,14 +180,14 @@ pub(crate) fn write(context: Context, before: &[Version]) -> Result<Saved, SaveE
                 let entry = &item.image.rois[item.index];
                 let hash = match segments.places.get(item.uid.as_str()) {
                     Some(place) => place.digest.clone(),
-                    None => geometry::digest(&item.graphics),
+                    None => geometry::digest_of_group(&item.graphics),
                 };
                 Entry::new(item.uid.clone(), item.label.clone(), hash, &entry.roi)
             })
             .collect(),
     };
     let mut report = sr::write(&context, &items, &segments, before);
-    private::write(&mut report, &block).map_err(|e| SaveError::Write(e.to_string()))?;
+    private::write(&mut report, block).map_err(|e| SaveError::Write(e.to_string()))?;
     // Curves with more than 8191 points do not fit Explicit VR.
     let long = items.iter().flat_map(|i| &i.graphics);
     let long = long.map(|g| g.points.len() * 8).max().unwrap_or(0) > MAX_SHORT_VALUE;
@@ -202,6 +202,8 @@ pub(crate) fn write(context: Context, before: &[Version]) -> Result<Saved, SaveE
 fn check_numbers(roi: &viewer_roi::Roi) -> Option<()> {
     let sizes = match roi.shape {
         Shape::Oval { rx, ry, .. } => [rx, ry],
+        // One that is not above 0 could not be read again.
+        Shape::Perpendicular { aspect, .. } => [aspect, aspect.ln()],
         _ => [0.0; 2],
     };
     let [r, g, b] = roi.color;

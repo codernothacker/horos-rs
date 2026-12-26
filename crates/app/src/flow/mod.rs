@@ -9,12 +9,14 @@ mod base;
 mod browser;
 mod combine;
 mod compare;
+mod contours;
 mod cpr;
 mod data;
 mod databases;
 mod fly;
 mod formats;
 mod fused3d;
+mod grow;
 mod guest;
 mod handover;
 mod home;
@@ -526,6 +528,8 @@ impl Flow {
             FlowPart::Roi => roi::steps(restarts),
             FlowPart::Measure => measure::steps(restarts),
             FlowPart::Regions => regions::steps(),
+            FlowPart::Contours => contours::steps(),
+            FlowPart::Grow => grow::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),

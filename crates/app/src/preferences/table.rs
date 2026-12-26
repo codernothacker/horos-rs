@@ -6,6 +6,7 @@ use crate::browser::{Comments, View};
 use crate::movie::{Format, Height};
 use crate::mpr::bar::Arrangement;
 use crate::print::printer::SIZES;
+use crate::roi::Names;
 use crate::settings::Settings;
 use crate::settings::file::Group;
 use crate::viewer::{Level, MouseTool, SyncBy};
@@ -297,6 +298,15 @@ pub static ENTRIES: &[Entry] = &[
     switch!(Rois, "ROIs on the images", "show hide", "", viewer.rois.shown),
     switch!(Rois, "Values beside the ROIs", "measurements text", "", viewer.rois.values),
     switch!(Rois, "List of all ROIs beside the images", "manager", "", viewer.rois.list),
+    switch!(Rois, "Values only beside the selected ROIs", "measurements text",
+        "Or the one under the pointer.", viewer.rois.only_selected),
+    number!(Rois, "Size of the letters beside ROIs", "font text", "",
+        viewer.rois.letters: f32, [8.0, 32.0], 0.1, " points"),
+    switch!(Rois, "Contours of RT Structure Sets", "rtstruct radiotherapy", "",
+        viewer.rois.contours),
+    choice!(Rois, "New ROIs get a name", "default label", "",
+        &["No", "Their kind and a number", "The one that you have given"],
+        [Names::None, Names::Numbered, Names::Own], viewer.rois.names),
     entry(Section::Rois, "Colour of new ROIs", "color", "",
         What::Color(|s| &mut s.viewer.rois.color)),
     entry(Section::Rois, "Opacity of new ROIs", "transparency", "", What::Number(Number {

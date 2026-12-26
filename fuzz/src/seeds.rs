@@ -61,6 +61,7 @@ fn main() {
     web(&mut out);
     albums(&mut out);
     nodes(&mut out);
+    roi_xml(&mut out);
     fetched(&mut out);
     plugins(&mut out);
     other_formats(&mut out);
@@ -592,6 +593,8 @@ fn rois(out: &mut Out) {
         let bytes = std::fs::read(fixtures.join("roi-store/tests/fixtures").join(name)).unwrap();
         out.put("roi_read", &pair(&bytes, &[]));
     }
+    let structures = fixtures.join("roi-store/tests/fixtures/structures.dcm");
+    out.put("structures", &std::fs::read(structures).unwrap());
     let mut random = rois::Random(21);
     let image = rois::ct(1, 24, 16);
     for i in 0..12 {
@@ -772,6 +775,36 @@ fn nodes(out: &mut Out) {
     out.put(
         "nodes",
         br#"{"format":"dicom-nodes","version":1,"nodes":[{"name":"A","host":"192.0.2.1","ae_title":"A"},{}]}"#,
+    );
+}
+
+/// "Export to XML" of Horos: one ROI, and those of a series.
+fn roi_xml(out: &mut Out) {
+    use viewer_migrate::{XmlRoi, write_roi_xml};
+    let roi = |slice, points: &[[f64; 2]]| XmlRoi {
+        slice,
+        name: "A & B".into(),
+        comments: "<\u{dc}bung>".into(),
+        points: points.to_vec(),
+        summary: vec![("AreaCM2", 1.25), ("Mean", -3.0)],
+        values: vec![-3.0, 0.1, 1e6],
+    };
+    let line = [[10.5, 20.0], [30.25, 20.0]];
+    let corners = [[1.0, 2.0], [1.0, 7.5], [9.125, 7.5], [9.125, 2.0]];
+    out.put(
+        "roi_xml",
+        write_roi_xml(&[roi(None, &corners)], false).as_bytes(),
+    );
+    let all = [
+        roi(Some(1), &line),
+        roi(Some(3), &corners[..1]),
+        roi(Some(70), &corners),
+    ];
+    out.put("roi_xml", write_roi_xml(&all, true).as_bytes());
+    // The binary form.
+    out.put(
+        "roi_xml",
+        include_bytes!("../../crates/migrate/tests/fixtures/plistlib.bin"),
     );
 }
 

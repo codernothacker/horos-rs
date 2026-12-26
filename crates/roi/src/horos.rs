@@ -664,6 +664,14 @@ impl ArchivedRoi {
                 first: [a, b],
                 second: [c, d],
             },
+            (Kind::Axis, &[a, b, c, d, ..]) => Shape::Axis([a, b, c, d]),
+            // Two lines from their feet, then the line that they stand on. Horos takes pixels
+            // for squares there.
+            (Kind::Tagt, &[_, first, _, second, a, b, ..]) => Shape::Perpendicular {
+                line: [a, b],
+                ends: [first, second],
+                aspect: 1.0,
+            },
             (Kind::Arrow, &[head, tail]) => Shape::Arrow { head, tail },
             (Kind::Layer, &[a, b, c, d]) => {
                 if self.layer_tinted {
@@ -689,6 +697,8 @@ impl ArchivedRoi {
                 Kind::Length
                 | Kind::Angle
                 | Kind::Cobb
+                | Kind::Axis
+                | Kind::Tagt
                 | Kind::Arrow
                 | Kind::OpenPolygon
                 | Kind::ClosedPolygon

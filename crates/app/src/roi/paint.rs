@@ -2,6 +2,7 @@
 
 use super::images::Facts;
 use super::places::{CHOSEN, IN_A_FRAME, MANY, Scene, Wanted};
+use super::settings::LETTERS;
 use super::sheet::{Kept, Sheet};
 use super::values::{self, Pixels};
 use super::{Canvas, Label, Place, Rois, Settings, icons};
@@ -16,7 +17,7 @@ use eframe::egui::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use viewer_render::memory::Reservation;
-use viewer_roi::{Mask, Point, Roi, Shape};
+use viewer_roi::{Mask, Point, Roi, Shape, axes};
 use viewer_roi_tools::{RoiId, Tool, View};
 
 /// Columns and rows of a brush in one texture.
@@ -202,7 +203,7 @@ impl Drawings {
 }
 
 /// Without the points that change nothing that can be seen: less than half a point of the screen.
-fn as_seen(points: &[Point], [x, y]: [f64; 2]) -> Vec<Point> {
+pub(super) fn as_seen(points: &[Point], [x, y]: [f64; 2]) -> Vec<Point> {
     const OFF: f64 = 0.4;
     /// Longer pieces are not looked for, so that the work stays small.
     const SKIPPED: usize = 32;
@@ -312,6 +313,15 @@ pub(super) fn paths(roi: &Roi) -> Vec<Path> {
         Shape::Arrow { head, tail } => vec![open(vec![*tail, *head])],
         Shape::Angle { a, vertex, b } => vec![open(vec![*a, *vertex, *b])],
         Shape::Cobb { first, second } => vec![open(first.to_vec()), open(second.to_vec())],
+        Shape::Axis(p) => {
+            let mut paths = vec![closed(p.to_vec())];
+            paths.extend(axes(p).map(|axis| open(axis.to_vec())));
+            paths
+        }
+        shape @ Shape::Perpendicular { .. } => {
+            let lines = shape.segments().into_iter();
+            lines.map(|line| open(line.to_vec())).collect()
+        }
         shape @ (Shape::Rect { .. } | Shape::Oval { .. }) => {
             vec![closed(shape.segments().iter().map(|s| s[0]).collect())]
         }
@@ -319,6 +329,20 @@ pub(super) fn paths(roi: &Roi) -> Vec<Path> {
         Shape::OpenPolygon(p) => vec![open(p.clone())],
         Shape::Layer(layer) => vec![closed(layer.corners.to_vec())],
         Shape::Point(_) | Shape::Text { .. } | Shape::Brush(_) => Vec::new(),
+    }
+}
+
+/// What is written at the lines of an ROI, so that each value beside it has its line.
+pub(super) fn letters(shape: &Shape) -> Vec<(Point, &'static str)> {
+    match shape {
+        Shape::Axis(p) => {
+            let [first, second] = axes(p);
+            vec![(first[0], "1"), (second[0], "2")]
+        }
+        Shape::Perpendicular { line, ends, .. } => {
+            vec![(line[1], "A"), (ends[0], "B"), (ends[1], "C")]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -331,8 +355,8 @@ pub(super) fn color_of(roi: &Roi) -> Color32 {
 const PLAIN: usize = 1000;
 
 /// Draws lines with a dark edge, so that they are seen on white as well.
-struct Pen<'a> {
-    painter: &'a Painter,
+pub(super) struct Pen<'a> {
+    pub painter: &'a Painter,
     /// All lines of an image with very many ROIs.
     sheet: Option<Sheet>,
 }
@@ -345,7 +369,7 @@ impl<'a> Pen<'a> {
         Pen { painter, sheet }
     }
 
-    fn stroke(&mut self, points: Vec<Pos2>, closed: bool, width: f32, color: Color32) {
+    pub fn stroke(&mut self, points: Vec<Pos2>, closed: bool, width: f32, color: Color32) {
         let edge = Color32::from_black_alpha(color.a() / 2);
         if let Some(sheet) = &mut self.sheet {
             let clip = self.painter.clip_rect().expand(width + 1.5);
@@ -376,7 +400,7 @@ impl<'a> Pen<'a> {
     }
 
     /// A ring with a dot in it.
-    fn point(&mut self, at: Pos2, r: f32, width: f32, color: Color32) {
+    pub fn point(&mut self, at: Pos2, r: f32, width: f32, color: Color32) {
         if self.sheet.is_some() {
             let corner = |i: u8| at + r * Vec2::angled(f32::from(i) * std::f32::consts::FRAC_PI_4);
             self.stroke((0..8).map(corner).collect(), true, width, color);
@@ -418,10 +442,10 @@ struct Now {
 
 impl Rois {
     /// Draws the ROIs of the images of one tile. [`Self::prepare`] comes before.
-    pub fn paint(&mut self, ui: &Ui, tile: usize, canvases: Vec<Canvas>, settings: &Settings) {
+    pub fn paint(&mut self, ui: &Ui, tile: usize, mut canvases: Vec<Canvas>, settings: &Settings) {
         let shown = settings.shown || self.tool.is_some();
         let mut sheets = std::mem::take(&mut self.sheets);
-        for (n, canvas) in canvases.iter().enumerate().filter(|_| shown) {
+        for (n, canvas) in canvases.iter_mut().enumerate().filter(|_| shown) {
             let painter = ui
                 .painter()
                 .with_clip_rect(canvas.rect.intersect(ui.clip_rect()));
@@ -438,7 +462,14 @@ impl Rois {
             });
             let shown: Vec<Now> = shown.collect();
             let many = shown.len() > MANY;
-            let mut pen = Pen::new(&painter, shown.len());
+            let contours = match settings.contours {
+                true => self.contours_on(canvas),
+                false => 0,
+            };
+            let mut pen = Pen::new(&painter, shown.len() + contours);
+            if contours > 0 {
+                self.paint_contours(&mut pen, canvas, settings, true);
+            }
             for now in &shown {
                 self.outline(ui, &mut pen, canvas, now, many);
             }
@@ -483,7 +514,7 @@ impl Rois {
         }
         let mut canvas = [canvas];
         self.prepare(&mut canvas);
-        let [canvas] = &canvas;
+        let [canvas] = &mut canvas;
         let painter = ui.painter().with_clip_rect(canvas.rect);
         let shown = self.document.rois(canvas.key);
         let shown = shown.map(|(id, roi)| Now {
@@ -495,7 +526,14 @@ impl Rois {
         let shown: Vec<Now> = shown.collect();
         // They are kept for another scale than those of the image.
         std::mem::swap(&mut self.drawings, &mut self.lens);
-        let mut pen = Pen::new(&painter, shown.len());
+        let contours = match settings.contours {
+            true => self.contours_on(canvas),
+            false => 0,
+        };
+        let mut pen = Pen::new(&painter, shown.len() + contours);
+        if contours > 0 {
+            self.paint_contours(&mut pen, canvas, settings, false);
+        }
         for now in &shown {
             self.outline(ui, &mut pen, canvas, now, shown.len() > MANY);
         }
@@ -561,6 +599,30 @@ impl Rois {
                 let ends = [middle(first), middle(second)];
                 painter.extend(Line::dashed_line(&ends, line, 4.0, 4.0));
             }
+            Shape::Axis(p) => {
+                // As far as in Horos, to compare them with other bones.
+                const BEYOND: f32 = 125.0;
+                let line = Stroke::new(1.0, color);
+                for axis in axes(p) {
+                    let [a, b] = axis.map(|p| canvas.to_screen(p));
+                    let on = (b - a).normalized() * BEYOND;
+                    painter.extend(Line::dashed_line(&[a, a - on], line, 6.0, 4.0));
+                    painter.extend(Line::dashed_line(&[b, b + on], line, 6.0, 4.0));
+                }
+            }
+            shape @ Shape::Perpendicular { line, .. } => {
+                // One can stand beside the end of the line.
+                let [a, b] = line.map(|p| canvas.to_screen(p));
+                let stroke = Stroke::new(1.0, color);
+                for foot in shape.feet().into_iter().flatten() {
+                    let foot = canvas.to_screen(foot);
+                    let along = (foot - a).dot(b - a) / (b - a).length_sq().max(1e-6);
+                    let end = if along < 0.0 { a } else { b };
+                    if !(0.0..=1.0).contains(&along) {
+                        painter.extend(Line::dashed_line(&[end, foot], stroke, 4.0, 4.0));
+                    }
+                }
+            }
             Shape::Point(p) => {
                 let at = canvas.to_screen(*p);
                 let r = width + 4.0;
@@ -613,6 +675,10 @@ impl Rois {
             }
             _ => {}
         }
+        for (at, letter) in letters(&roi.shape) {
+            let at = canvas.to_screen(at) + vec2(7.0, -5.0);
+            image_text(painter, at, Align2::LEFT_BOTTOM, letter, 13.0, color);
+        }
     }
 
     /// Of the selected ones, in one mesh: there may be thousands.
@@ -621,12 +687,19 @@ impl Rois {
         let active = self.editor.active_point(&self.document);
         let mut mesh = Mesh::default();
         for now in shown.iter().filter(|now| now.selected) {
+            let mut last: Option<Pos2> = None;
             for (i, p) in now.roi.shape.handles().iter().enumerate() {
-                let handle = Rect::from_center_size(canvas.to_screen(*p), Vec2::splat(HANDLE));
+                let center = canvas.to_screen(*p);
+                let handle = Rect::from_center_size(center, Vec2::splat(HANDLE));
                 if !handle.intersects(painter.clip_rect()) {
                     continue;
                 }
                 let on = now.id.is_some_and(|id| active == Some((id, i)));
+                // The line stays to be seen between them. All points can be taken.
+                if !on && last.is_some_and(|l| l.distance(center) < 1.5 * HANDLE) {
+                    continue;
+                }
+                last = Some(center);
                 let fill = if on { theme::WARN } else { Color32::WHITE };
                 pen.handle(&mut mesh, handle, fill);
             }
@@ -645,7 +718,11 @@ impl Rois {
         settings: &Settings,
     ) {
         let has_text = |now: &&Now| settings.values || !now.roi.name.is_empty();
-        let all: Vec<&Now> = shown.iter().filter(has_text).collect();
+        let mut all: Vec<&Now> = shown.iter().filter(has_text).collect();
+        if settings.only_selected {
+            let under = self.under_pointer(ui, canvas);
+            all.retain(|now| now.selected || now.id.is_none() || now.id == under);
+        }
         let chosen = if all.len() <= MANY && self.labels.len() + all.len() <= IN_A_FRAME {
             all
         } else {
@@ -688,6 +765,16 @@ impl Rois {
                 lines: card.lines,
             });
         }
+    }
+
+    /// The part of the screen with the selected ROIs of the active image, or some of them.
+    pub(super) fn selected_extent(&self) -> Option<Rect> {
+        let canvas = self.active_canvas()?;
+        let on = |id: &&RoiId| self.document.image_of(**id) == Some(canvas.key);
+        let selected = self.editor.selection().iter().filter(on).take(CHOSEN);
+        let all = selected.filter_map(|id| Some(extent(self.document.get(*id)?, canvas)));
+        let all = all.filter(|of| of.is_finite());
+        all.reduce(|a, b| a.union(b))
     }
 
     /// The ROI under the pointer, with or without a tool.
@@ -747,10 +834,13 @@ impl Rois {
         let room = canvas.room.intersect(canvas.rect).shrink(4.0);
         // Small images have no room for cards.
         let card = !self.plain && room.width() >= 380.0 && room.height() >= 280.0;
+        let scale = settings.letters() / LETTERS;
         let galley = if card {
-            card_text(painter, &lines, self.accent, room.width() * 0.5)
+            let named = !roi.name.is_empty();
+            let width = room.width() * 0.5;
+            card_text(painter, &lines, named, self.accent, width, scale)
         } else {
-            let font = theme::font(theme::SMALL);
+            let font = theme::font(theme::SMALL * scale);
             let width = room.width().max(80.0) - 12.0;
             painter.layout(lines.join("\n"), font, color, width)
         };
@@ -828,7 +918,11 @@ impl Rois {
         let at = said.at + vec2(14.0, -size.y - 6.0);
         let x = at.x.min(room.right() - size.x).max(room.left());
         let at = Rect::from_min_size(pos2(x, at.y.max(room.top())), size);
-        painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(220));
+        let mut taken: Vec<Rect> = self.labels.iter().map(|l| l.rect).collect();
+        taken.extend(crate::viewer::places_taken(ui.ctx()));
+        let at = super::places::beside(at, room, &taken);
+        self.said_at = Some(at);
+        painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(250));
         painter.galley(at.min + vec2(6.0, 4.0), galley, theme::WARN);
     }
 
@@ -861,6 +955,7 @@ impl Rois {
     pub fn end_paint(&mut self, ctx: &Context) {
         self.drawings.end_frame();
         self.lens.end_frame();
+        self.contours.end_frame();
         self.layers.end_frame();
         // The note about values that are left out is written before the ROIs.
         if self.places.end_frame() || self.crowded != self.crowded_before {
@@ -916,24 +1011,33 @@ impl Card {
 }
 
 /// The first value large, in the colour of the study, and all the rest small.
-fn card_text(painter: &Painter, lines: &[String], accent: Color32, width: f32) -> Arc<Galley> {
+fn card_text(
+    painter: &Painter,
+    lines: &[String],
+    named: bool,
+    accent: Color32,
+    width: f32,
+    scale: f32,
+) -> Arc<Galley> {
     use crate::look::{BODY, DIM, INK, Weight, text};
     let mut job = LayoutJob::default();
     job.wrap.max_width = width.max(120.0);
     let mut put = |words: &str, size: f32, weight: Weight, color: Color32| {
-        job.append(words, 0.0, TextFormat::simple(text(size, weight), color));
+        job.append(
+            words,
+            0.0,
+            TextFormat::simple(text(size * scale, weight), color),
+        );
     };
-    // Such as "Length 14.6 mm", but not a name with a number.
-    let is_value = |l: &String| {
-        let first = l.split(' ').nth(1).and_then(|w| w.chars().next());
-        l.starts_with(char::is_alphabetic) && first.is_some_and(|c| c.is_ascii_digit())
-    };
-    let large = lines.iter().position(is_value);
+    // The name can end with a number as well.
+    let name = usize::from(named);
+    let large = lines.iter().skip(name).position(|l| value_in(l).is_some());
+    let large = large.map(|i| i + name);
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
             put("\n", BODY, Weight::Medium, INK);
         }
-        match line.split_once(' ').filter(|_| large == Some(i)) {
+        match value_in(line).filter(|_| large == Some(i)) {
             Some((what, value)) => {
                 put(&format!("{value}  "), 22.0, Weight::Bold, accent);
                 put(what, 14.0, Weight::Medium, DIM);
@@ -942,6 +1046,22 @@ fn card_text(painter: &Painter, lines: &[String], accent: Color32, width: f32) -
         }
     }
     painter.layout_job(job)
+}
+
+/// Such as "Length" and "14.6 mm", and "Axis 1" and "30.0 mm".
+fn value_in(line: &str) -> Option<(&str, &str)> {
+    let is_number = |text: &str| text.starts_with(|c: char| c.is_ascii_digit());
+    let mut ends = line
+        .match_indices(' ')
+        .map(|(i, _)| (&line[..i], &line[i + 1..]));
+    let (what, value) = ends.find(|(_, rest)| {
+        let next = rest
+            .split_once(' ')
+            .is_some_and(|(_, next)| is_number(next));
+        is_number(rest) && !next
+    })?;
+    // The place of a point has two numbers.
+    (line.starts_with(char::is_alphabetic) && what != "X").then_some((what, value))
 }
 
 /// A light curve from a card to what it is about.
@@ -1063,6 +1183,21 @@ mod tests {
         // A pattern with too many parts.
         let data = (0..32 * 32_u32).map(|i| u8::from((i + i / 32) % 2 == 0));
         assert!(blocks(&Mask::new(0, 0, 32, 32, data.collect()).unwrap()).is_none());
+    }
+
+    #[test]
+    fn the_value_of_a_line() {
+        for (line, expected) in [
+            ("Length 14.6 mm", Some(("Length", "14.6 mm"))),
+            ("Axis 1 30.0 mm", Some(("Axis 1", "30.0 mm"))),
+            ("Cobb angle 12.5\u{b0}", Some(("Cobb angle", "12.5\u{b0}"))),
+            ("Values: \u{2026}", None),
+            ("10 ROIs", None),
+            ("X 110 Y 80", None),
+            ("", None),
+        ] {
+            assert_eq!(value_in(line), expected, "{line}");
+        }
     }
 
     #[test]

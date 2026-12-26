@@ -1,4 +1,4 @@
-use crate::{Point, Shape};
+use crate::{Point, Shape, axes};
 use std::f64::consts::PI;
 use viewer_dicom_core::{PixelSpacing, SpacingSource};
 use viewer_types::{Frame, PlaneGeometry};
@@ -207,8 +207,33 @@ pub fn format_length_mm(mm: f64) -> String {
     }
 }
 
-/// Angle in degrees: 0..=180 at the vertex, or for Cobb the acute angle (0..=90)
-/// between the two lines whatever way they were drawn, as in Horos. `None` for
+/// The lengths of a shape with several lines, each with what it is called: the two axes of
+/// [`Shape::Axis`]; or the line, the two that stand on it, and how far apart these are along it.
+/// Empty for others.
+pub fn parts(shape: &Shape, spacing: Spacing) -> Vec<(&'static str, f64)> {
+    let lines = match shape {
+        Shape::Axis(points) => {
+            let [first, second] = axes(points);
+            vec![("Axis 1", first), ("Axis 2", second)]
+        }
+        Shape::Perpendicular { line, ends, .. } => {
+            let feet = shape.feet().unwrap_or(*ends);
+            vec![
+                ("A", *line),
+                ("B", [feet[0], ends[0]]),
+                ("C", [feet[1], ends[1]]),
+                ("B-C", feet),
+            ]
+        }
+        _ => Vec::new(),
+    };
+    let long = |(name, line)| (name, spacing.distance(line));
+    lines.into_iter().map(long).collect()
+}
+
+/// Angle in degrees: 0..=180 at the vertex, or for Cobb and for the
+/// two axes the acute angle (0..=90) between the two lines whatever way they were drawn, as in
+/// Horos. `None` for
 /// other shapes and when a side has no length.
 pub fn angle_degrees(shape: &Shape, spacing: Spacing) -> Option<f64> {
     let (u, v, acute) = match shape {
@@ -218,6 +243,10 @@ pub fn angle_degrees(shape: &Shape, spacing: Spacing) -> Option<f64> {
             false,
         ),
         Shape::Cobb { first, second } => (spacing.vector(*first), spacing.vector(*second), true),
+        Shape::Axis(points) => {
+            let [first, second] = axes(points);
+            (spacing.vector(first), spacing.vector(second), true)
+        }
         _ => return None,
     };
     if u.0.hypot(u.1) == 0.0 || v.0.hypot(v.1) == 0.0 {

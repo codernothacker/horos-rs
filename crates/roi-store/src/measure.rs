@@ -1,4 +1,4 @@
-use viewer_roi::{LengthUnit, Roi, Shape, Spacing, Stats, angle_degrees};
+use viewer_roi::{LengthUnit, Roi, Shape, Spacing, Stats, angle_degrees, parts};
 
 use crate::codes::{self, Code};
 use crate::{RoiEntry, SourceImage, ValueUnit};
@@ -57,6 +57,22 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
         Shape::Brush(_) => codes::PIXEL_AREA,
         _ => codes::POLYGON_AREA,
     };
+    let angle = || {
+        let quantity = match roi.shape {
+            Shape::Cobb { .. } => codes::COBB_ANGLE,
+            Shape::Perpendicular { .. } => return None,
+            _ => codes::ANGLE,
+        };
+        let value = angle_degrees(&roi.shape, spacing);
+        // An angle does not change with the magnification, but it does with the ratio of the
+        // sides of a pixel.
+        let [col, row] = spacing.pixel();
+        let by_hand = spacing.is_by_hand() && (col / row - 1.0).abs() > 1e-6;
+        Some(Measurement {
+            method: scale.clone().filter(|_| by_hand),
+            ..make(quantity, value, &codes::DEGREE, None)
+        })
+    };
     match &roi.shape {
         Shape::Length { .. } => {
             vec![make(codes::LENGTH, roi.length(spacing), &length, None)]
@@ -64,23 +80,16 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
         Shape::OpenPolygon(_) => {
             vec![make(codes::PATH_LENGTH, roi.length(spacing), &length, None)]
         }
-        Shape::Angle { .. } | Shape::Cobb { .. } => {
-            let cobb = matches!(roi.shape, Shape::Cobb { .. });
-            let quantity = if cobb {
-                codes::COBB_ANGLE
-            } else {
-                codes::ANGLE
+        Shape::Axis(_) | Shape::Perpendicular { .. } => {
+            let names = match roi.shape {
+                Shape::Axis(_) => vec![codes::AXIS_1, codes::AXIS_2],
+                _ => vec![codes::LINE_A, codes::LINE_B, codes::LINE_C, codes::DISTANCE],
             };
-            let value = angle_degrees(&roi.shape, spacing);
-            // An angle does not change with the magnification, but it does with the ratio of
-            // the sides of a pixel.
-            let [col, row] = spacing.pixel();
-            let by_hand = spacing.is_by_hand() && (col / row - 1.0).abs() > 1e-6;
-            vec![Measurement {
-                method: scale.clone().filter(|_| by_hand),
-                ..make(quantity, value, &codes::DEGREE, None)
-            }]
+            let parts = parts(&roi.shape, spacing).into_iter().zip(names);
+            let lengths = parts.map(|((_, v), name)| make(name, Some(v), &length, None));
+            lengths.chain(angle()).collect()
         }
+        Shape::Angle { .. } | Shape::Cobb { .. } => angle().into_iter().collect(),
         Shape::Rect { .. }
         | Shape::Oval { .. }
         | Shape::ClosedPolygon(_)

@@ -5,12 +5,14 @@ use viewer_roi_tools::grow::{Criterion, Field, Options, grow};
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::*;
 
-const TOOLS: [Tool; 15] = [
+const TOOLS: [Tool; 17] = [
     Tool::Select,
     Tool::Length,
     Tool::Arrow,
     Tool::Angle,
     Tool::Cobb,
+    Tool::Axis,
+    Tool::Perpendicular,
     Tool::Rect,
     Tool::Oval,
     Tool::ClosedPolygon,
@@ -119,7 +121,7 @@ fn step(rng: &mut Rng, doc: &mut Document, editor: &mut Editor, images: &[ImageI
             editor.set_tool(if rng.chance(0.4) {
                 Tool::Select
             } else {
-                TOOLS[rng.below(14)]
+                TOOLS[rng.below(16)]
             });
             editor.handle(doc, view, Event::Down(pointer(at)));
             for _ in 0..rng.below(6) {
@@ -196,12 +198,12 @@ fn random_edits_undo_and_redo_exactly() {
         while doc.redo() {}
         assert_eq!(state(&doc), end);
     }
-    assert_eq!(kinds.len(), 12, "every kind of ROI was used");
+    assert_eq!(kinds.len(), 14, "every kind of ROI was used");
 }
 
 #[test]
 fn memory_stays_in_the_limit_and_the_rest_still_undoes() {
-    for seed in 50..60 {
+    for seed in 60..70 {
         let mut rng = Rng::new(seed);
         let images = images();
         let limits = Limits {

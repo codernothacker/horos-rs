@@ -107,6 +107,12 @@ pub fn all_kinds() -> Vec<Roi> {
             20,
         )),
         Shape::Brush(Mask::new(30, 100, 4, 2, vec![0, 1, 1, 0, 1, 1, 1, 1]).unwrap()),
+        Shape::Axis([p(10.0, 10.0), p(20.0, 11.0), p(24.0, 50.0), p(12.0, 52.0)]),
+        Shape::Perpendicular {
+            line: [p(10.0, 20.0), p(60.0, 25.0)],
+            ends: [p(20.0, 50.0), p(40.0, 40.0)],
+            aspect: 1.0,
+        },
     ];
     let shapes = shapes.into_iter().enumerate();
     shapes
@@ -114,7 +120,7 @@ pub fn all_kinds() -> Vec<Roi> {
             let mut roi = Roi::new(shape);
             roi.name = format!("Region {i}");
             roi.comments = "Seen again".into();
-            roi.color = [1.0, i as f32 / 12.0, 0.25];
+            roi.color = [1.0, i as f32 / 14.0, 0.25];
             roi.thickness = 1.5;
             roi.opacity = 0.75;
             roi.smooth = Some(i % 2 == 0);
@@ -183,7 +189,7 @@ fn every_kind_comes_back_as_it_was() {
     assert_eq!(versions(&mut p), 1);
     let before = drawn(&mut p);
     let uids = rois(&mut p).uids.len();
-    assert_eq!((before.len(), uids), (13, 13));
+    assert_eq!((before.len(), uids), (15, 15));
     close(&mut p);
     open(&mut p, "Regions");
     assert_eq!(drawn(&mut p), before);
@@ -197,7 +203,7 @@ fn every_kind_comes_back_as_it_was() {
     line(&mut p, 130.0);
     close(&mut p);
     open(&mut p, "Regions");
-    assert_eq!(drawn(&mut p).len(), 15);
+    assert_eq!(drawn(&mut p).len(), 17);
     assert_eq!(versions(&mut p), 2);
 
     // All deleted is a version, too.
@@ -560,6 +566,10 @@ fn rois_of_all_kinds_make_a_table_with_units() {
         "Region 4|Image 1|Perimeter|3.600 cm",
         "Region 5|Image 1|Area|2.513 cm²",
         "Region 5|Image 1|Maximum|151 HU",
+        // Between the middles (15, 10.5) and (18, 51), and from (10, 20) to (60, 25), with
+        // columns of 0.5 mm and rows of 0.8 mm.
+        "Region 13|Image 1|Length of axis 1|3.243 cm",
+        "Region 14|Image 1|Length of line A|2.532 cm",
     ] {
         assert!(rows.iter().any(|r| r == wanted), "{wanted}: {rows:#?}");
     }
@@ -574,7 +584,7 @@ fn rois_of_all_kinds_make_a_table_with_units() {
 
     // The picture says the same.
     let sheet = measured.sheet;
-    assert_eq!((sheet.len(), sheet.left_out), (13, 0));
+    assert_eq!((sheet.len(), sheet.left_out), (15, 0));
     let place = &snapshot.images[0].place;
     let cancel = CancelToken::default();
     let images = films::source();
@@ -605,6 +615,12 @@ fn rois_of_all_kinds_make_a_table_with_units() {
             ("Minimum", number) => format!("Min {number}"),
             ("Maximum", _) => format!("Max {value}"),
             ("Path length", _) => format!("Length {value}"),
+            ("Length of axis 1", _) => format!("Axis 1 {value}"),
+            ("Length of axis 2", _) => format!("Axis 2 {value}"),
+            ("Length of line A", _) => format!("A {value}"),
+            ("Length of line B, perpendicular to A", _) => format!("B {value}"),
+            ("Length of line C, perpendicular to A", _) => format!("C {value}"),
+            ("Distance", _) => format!("B-C {value}"),
             _ => format!("{what} {value}"),
         };
         // Whole, and not the beginning of a longer number.
