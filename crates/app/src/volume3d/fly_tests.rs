@@ -548,6 +548,7 @@ fn a_flight_becomes_a_film_and_a_series() {
     let begin = |p: &mut Program, goal: Goal| {
         let done = app(p).with_features(|f, cx| {
             let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+            scene.turning.slow = std::time::Duration::from_millis(100);
             scene.film((goal, Route::Flight), 1.0, None, &gfx, &cx.services)
         });
         assert_eq!(done, Some(Ok(())));
@@ -563,6 +564,22 @@ fn a_flight_becomes_a_film_and_a_series() {
         (eye(&mut p, tab), scene(&mut p, tab).fly.frame),
         (before, 2)
     );
+    // Each is the one of its place, although the disk was slower than the window.
+    for i in 0..5 {
+        scene(&mut p, tab).go_to_frame(i);
+        p.step();
+        until(&mut p, "the picture", settled);
+        let drawing = scene(&mut p, tab).drawing(&gfx, 1.0, None).unwrap();
+        let wanted = super::turning::even(drawing.pixels(&gfx).unwrap());
+        let path = to.join("Movie").join(format!("{:04}.png", i + 1));
+        let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+        let mut reader = png::Decoder::new(file).read_info().unwrap();
+        let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgb).unwrap();
+        assert!(rgb == wanted.rgb, "picture {i} is another one");
+    }
+    scene(&mut p, tab).go_to_frame(2);
+    p.step();
 
     until(&mut p, "the picture", settled);
     begin(&mut p, Goal::Study(ids.0, ids.1));
