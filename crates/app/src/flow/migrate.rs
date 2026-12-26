@@ -161,7 +161,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                     ];
                     match (is, r.adds_up(), r.source_unchanged) {
                         // The library has eight of the images already.
-                        ([91, 1, 1, 14], true, true) => Ok(true),
+                        ([91, 1, 1, 16], true, true) => Ok(true),
                         _ => Err(format!("imported, missing, reports, ROIs: {is:?}")),
                     }
                 }
@@ -216,7 +216,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     steps.push(Box::new(RoisOf {
         name: "rois-of-every-kind",
         image: 3,
-        count: 12,
+        count: 14,
     }));
     steps.push(Box::new(RoisOf {
         name: "rois-of-two-files",
