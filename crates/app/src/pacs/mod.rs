@@ -34,6 +34,7 @@ use eframe::egui::{Ui, ViewportId};
 pub use files::Purpose;
 pub use form::Reach;
 pub use nodes::Test;
+pub use query::Row as QueryRow;
 pub use retrieve::State as RetrieveState;
 use send::Next;
 pub use send::{Send, When};

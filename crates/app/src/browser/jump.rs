@@ -122,6 +122,11 @@ impl Browser {
         ui.painter().galley(at + vec2(10.0, 5.0), galley, color);
     }
 
+    /// For the tests and `--flow`: the line with the focus.
+    pub fn focus_place(&self) -> Option<u32> {
+        self.selection.focus().map(|f| f.0)
+    }
+
     /// For the tests and `--flow`: no name begins with what was typed.
     pub fn nobody_named(&self) -> bool {
         self.jump.nobody
