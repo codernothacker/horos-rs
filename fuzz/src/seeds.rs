@@ -570,6 +570,8 @@ fn rois(out: &mut Out) {
         let bytes = std::fs::read(fixtures.join("roi-store/tests/fixtures").join(name)).unwrap();
         out.put("roi_read", &pair(&bytes, &[]));
     }
+    let structures = fixtures.join("roi-store/tests/fixtures/structures.dcm");
+    out.put("structures", &std::fs::read(structures).unwrap());
     let mut random = rois::Random(21);
     let image = rois::ct(1, 24, 16);
     for i in 0..12 {

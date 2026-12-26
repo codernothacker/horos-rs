@@ -128,6 +128,11 @@ path = "targets/roi_read.rs"
 test = false
 
 [[bin]]
+name = "structures"
+path = "targets/structures.rs"
+test = false
+
+[[bin]]
 name = "media"
 path = "targets/media.rs"
 test = false
