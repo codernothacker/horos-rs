@@ -5,6 +5,7 @@ mod attack;
 mod files;
 mod limits;
 mod pages;
+mod persons;
 mod sharing;
 mod tls;
 mod upload;

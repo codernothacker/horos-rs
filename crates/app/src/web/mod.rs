@@ -4,6 +4,8 @@
 //! off until somebody switches it on, open to other computers only after a second question, and
 //! as long as it is open every window says so.
 
+#[cfg(test)]
+mod change_tests;
 mod page;
 mod share;
 #[cfg(test)]

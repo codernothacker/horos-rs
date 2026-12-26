@@ -266,6 +266,54 @@ fn a_broken_connection_leaves_nothing() {
 }
 
 /// Whoever may see little does not get more, and changes nothing for others, by bringing files.
+/// Whoever breaks off after the last byte does not hide that the file was taken.
+#[test]
+fn a_file_is_in_the_log_also_when_nobody_waits_for_the_answer() {
+    let house = House::new();
+    let (_, browser) = house.bringer("bringer", None);
+    let site = house.server.site.clone();
+    let events = house.server.events();
+    let all = site.uploads.available_permits();
+    let bytes = image(9, 1, 1);
+    let held = crate::store::lock(&site.storing);
+    loop {
+        let port = house.port;
+        let request = format!(
+            "POST /api/upload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nContent-Type: application/dicom\r\n\
+             Content-Length: {}\r\n{}\r\n",
+            bytes.len(),
+            browser.headers()
+        );
+        let mut stream = connect(port);
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.write_all(&bytes).unwrap();
+        let folder = house.library.incoming_dir().join(".upload");
+        wait_for("the file", || {
+            let files = folder.read_dir().into_iter().flatten().flatten();
+            files.map(|f| f.metadata().map_or(0, |m| m.len())).max() == Some(bytes.len() as u64)
+        });
+        drop(stream);
+        wait_for("the end", || site.uploads.available_permits() == all);
+        // Otherwise the connection has ended before anybody looked at the file.
+        if house.left() == 1 {
+            break;
+        }
+    }
+    drop(held);
+    wait_for("the line", || {
+        let log = house.server.access(100).unwrap();
+        log.iter()
+            .any(|l| l.action == Action::Upload && l.account.as_deref() == Some("bringer"))
+    });
+    assert_eq!((house.count(), house.left()), (4, 0));
+    assert!(
+        events
+            .try_iter()
+            .any(|e| e == WebEvent::Stored(house.id(9)))
+    );
+}
+
 #[test]
 fn what_was_brought_is_in_no_album_by_itself() {
     let house = House::new();

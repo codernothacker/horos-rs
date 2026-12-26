@@ -27,7 +27,6 @@ use crate::matching::{is_open, is_sound, matches, pieces, range};
 use crate::model::{ActivityCounts, ActivityKind, Node};
 use crate::service::Shared;
 
-/// Retired, but what Horos answers with.
 /// Studies that are read at a time.
 const PAGE: u32 = 200;
 
@@ -147,7 +146,13 @@ impl Answers {
             let mut about = About::of(question.level, study);
             if question.level == Level::Patient {
                 let nobody = study.patient_id.trim().is_empty();
-                if nobody || !patients.insert(study.patient) {
+                // As the files say: here `study.patient` is one for all that the user has joined.
+                let who = [
+                    &study.patient_name,
+                    &study.patient_id,
+                    &study.patient_birth_date,
+                ];
+                if nobody || !patients.insert(who.map(String::clone)) {
                     return Ok(ControlFlow::Continue(()));
                 }
                 return Ok(tell(&about));
@@ -213,7 +218,9 @@ impl Answers {
         let level = question.level;
         self.each_study(question, &mut |study| {
             let theirs = question.value(tags::PATIENT_ID).trim() == study.patient_id.trim();
-            if level != Level::Patient || theirs {
+            // As in Horos a name counts as well, where the request has one.
+            let fits = About::of(Level::Patient, study).fits(question);
+            if fits && (level != Level::Patient || theirs) {
                 studies.push(study.id);
             }
             ControlFlow::Continue(())

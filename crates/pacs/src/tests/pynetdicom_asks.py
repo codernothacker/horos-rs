@@ -132,6 +132,8 @@ def move(name, root, ds):
 
 move("study root move", "study root", keys("STUDY", **one))
 move("patient root move", "patient root", keys("PATIENT", PatientID="ID1"))
+move("patient root move of a name", "patient root", keys("PATIENT", PatientID="ID1", PatientName="Test^Patient1"))
+move("patient root move of another name", "patient root", keys("PATIENT", PatientID="ID1", PatientName="Test"))
 status, _ = fetch(assoc.send_c_move(keys("STUDY", **one), "ELSEWHERE", ROOTS["study root"][MOVE]))
 print(f"move elsewhere: {status.Status:04X}")
 assoc.release()

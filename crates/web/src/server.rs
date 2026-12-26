@@ -46,7 +46,7 @@ const HANDSHAKE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 })
 /// The web server with its settings, accounts and access log. It owns its threads, and
 /// listens only while the settings say so.
 pub struct WebServer {
-    site: Arc<Site>,
+    pub(crate) site: Arc<Site>,
     settings: Mutex<WebSettings>,
     wanted: watch::Sender<WebSettings>,
     state: Arc<Mutex<WebState>>,

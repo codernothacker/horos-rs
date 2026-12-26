@@ -27,7 +27,7 @@ use viewer_dicom_core::DicomFile;
 use viewer_library::{Error, Received, StudyRow};
 
 use crate::body::{Answer, SLOWEST, STALLED, json};
-use crate::model::{Account, Action, WebEvent};
+use crate::model::Account;
 use crate::parse::{Outcome, Refusal};
 use crate::password::random;
 use crate::route::Asked;
@@ -184,10 +184,13 @@ pub(crate) async fn take(
     }
     let _permit = asked.site.upload(account.id).await?;
     let part = receive(asked, body, length).await?;
-    let (site, own) = (asked.site.clone(), account.clone());
-    let (study, what) = on_disk(move || store(&site, &own, part)).await?;
-    asked.log(account, Action::Upload, Some(study)).await;
-    asked.site.emit(WebEvent::Stored(study));
+    let (site, own, from) = (asked.site.clone(), account.clone(), asked.line.from);
+    let what = on_disk(move || {
+        let (study, what) = store(&site, &own, part)?;
+        site.brought(&own.name, from, study);
+        Ok(what)
+    });
+    let what = what.await?;
     Ok(json(&serde_json::json!({ "stored": what })))
 }
 

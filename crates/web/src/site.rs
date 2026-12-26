@@ -83,7 +83,7 @@ pub(crate) struct Site {
     room: Arc<Semaphore>,
     room_of: Mutex<HashMap<AccountId, Arc<Semaphore>>>,
     /// Files that accounts bring at the same time.
-    uploads: Arc<Semaphore>,
+    pub uploads: Arc<Semaphore>,
     uploads_of: Mutex<HashMap<AccountId, Arc<Semaphore>>>,
     /// One file after the other goes into the library, see `upload`.
     pub storing: Mutex<()>,
@@ -252,6 +252,18 @@ impl Site {
             study,
         };
         self.journal.add(line).await;
+    }
+
+    /// A file that an account has brought. Written where it was stored, as whoever sent it, and
+    /// the connection, can be gone by then.
+    pub fn brought(&self, account: &str, from: IpAddr, study: StudyId) {
+        self.journal.add_here(Line {
+            account: Some(account.to_owned()),
+            from,
+            action: Action::Upload,
+            study: Some(study),
+        });
+        self.emit(WebEvent::Stored(study));
     }
 
     /// After something about an account was changed.

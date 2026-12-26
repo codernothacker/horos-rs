@@ -68,6 +68,21 @@ impl Journal {
         }
     }
 
+    /// As [`Self::add`], for threads.
+    pub fn add_here(&self, mut line: Line) {
+        let Some(queue) = &self.queue else {
+            return;
+        };
+        let since = Instant::now();
+        while let Err(TrySendError::Full(back)) = queue.try_send(line) {
+            if since.elapsed() > PATIENCE {
+                return tracing::warn!("a line of the access log was lost");
+            }
+            line = back;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Costs nothing but a number, as anybody can cause it as often as they like.
     pub fn held(&self, from: IpAddr) {
         let mut held = lock(&self.held);

@@ -261,6 +261,156 @@ fn patients_are_found_once_each() {
     assert_eq!(files(Root::Study, "STUDY", &keys[1..]), 1);
 }
 
+/// Meier and Maier with one ID and one day of birth, and Meyer with another ID: three patients
+/// that the user has joined to one person.
+fn joined() -> Side {
+    let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
+    let mut paths = Vec::new();
+    for (study, name, id) in [
+        (1, "Meier^Hanna", "M-1"),
+        (2, "Maier^Hanna", "M-1"),
+        (3, "Meyer^Hanna", "OLD-7"),
+        (4, "Meier^Hanna", "M-1"),
+    ] {
+        for image in 1..=study {
+            let mut object = slice(study, 1, image);
+            set(&mut object, tags::PATIENT_NAME, VR::PN, name);
+            set(&mut object, tags::PATIENT_ID, VR::LO, id);
+            set(&mut object, tags::PATIENT_BIRTH_DATE, VR::DA, "19610517");
+            let file = format!("{study}-{image}");
+            paths.push(write(dir.path(), &file, &object, EXPLICIT));
+        }
+    }
+    side.import(&paths);
+    let patients = [1, 2, 3].map(|n| {
+        let found = side.library.studies_by_study_instance_uid(&study_uid(n));
+        let study = found.unwrap()[0].id;
+        side.library.spellings(study).unwrap()[0].patient
+    });
+    side.library.join_patients(&patients).unwrap();
+    let one = side.library.studies(&StudyQuery {
+        one_of_each_patient: true,
+        ..StudyQuery::default()
+    });
+    assert_eq!(one.unwrap().rows.len(), 1);
+    side
+}
+
+/// Joining is for the user of this program: whoever asks finds what the files say.
+#[test]
+fn joined_patients_are_found_by_their_own_names() {
+    let side = joined();
+    let [meier, maier] = ["Meier^Hanna", "Maier^Hanna"].map(|n| (n, "M-1"));
+    let meyer = ("Meyer^Hanna", "OLD-7");
+    let name = |value| (tags::PATIENT_NAME, VR::PN, value);
+    let id = |value| (tags::PATIENT_ID, VR::LO, value);
+    let born = |value| (tags::PATIENT_BIRTH_DATE, VR::DA, value);
+    type Who = (&'static str, &'static str);
+    let cases: &[(Keys<'_>, &[Who], &[u32])] = &[
+        (&[name(meier.0), id(""), born("")], &[meier], &[1, 4]),
+        (&[name("maier*"), id(""), born("")], &[maier], &[2]),
+        (&[name(meyer.0), id(""), born("")], &[meyer], &[3]),
+        (&[name(meier.0), id("OLD-7"), born("")], &[], &[]),
+        // One line for each spelling: the names are what tells them apart for who asks.
+        (
+            &[name(""), id("M-1"), born("")],
+            &[maier, meier],
+            &[1, 2, 4],
+        ),
+        (&[name(""), id("OLD-7"), born("")], &[meyer], &[3]),
+        (
+            &[name("*hanna"), id(""), born("19610517")],
+            &[maier, meier, meyer],
+            &[1, 2, 3, 4],
+        ),
+    ];
+    let own = |study: &str| match study.rsplit('.').next().unwrap() {
+        "2" => maier,
+        "3" => meyer,
+        _ => meier,
+    };
+    for (keys, patients, studies) in cases {
+        let who = |m: &Match| {
+            assert_eq!(text(&m.object, tags::PATIENT_BIRTH_DATE), "19610517");
+            let told = |tag| text(&m.object, tag);
+            (told(tags::PATIENT_NAME), told(tags::PATIENT_ID))
+        };
+        let all = ask(&side, Root::Patient, "PATIENT", keys);
+        let mut all: Vec<_> = all.iter().map(who).collect();
+        all.sort();
+        let expected: Vec<_> = patients.iter().map(|w| (w.0.into(), w.1.into())).collect();
+        assert_eq!(all, expected, "{keys:?}");
+
+        let uid = tags::STUDY_INSTANCE_UID;
+        let mut roots = vec![Root::Study];
+        // Below a patient the ID has to be there.
+        roots.extend((!keys[1].2.is_empty()).then_some(Root::Patient));
+        for root in roots {
+            let with: Vec<_> = keys.iter().copied().chain([(uid, VR::UI, "")]).collect();
+            let mut found = Vec::new();
+            for m in ask(&side, root, "STUDY", &with) {
+                let study = text(&m.object, uid);
+                assert_eq!(who(&m), (own(&study).0.into(), own(&study).1.into()));
+                found.push(study);
+            }
+            found.sort();
+            let expected: Vec<_> = studies.iter().map(|n| study_uid(*n)).collect();
+            assert_eq!(found, expected, "{keys:?}");
+        }
+    }
+}
+
+/// Only the studies that the name, the ID and the day of birth of the request all cover.
+#[test]
+fn joined_patients_are_fetched_by_their_own_names() {
+    let side = joined();
+    let files = |root, level, keys: Keys<'_>| {
+        let question = question(root, level, keys, true);
+        let files = answers(&side).files(&caller("ASKER"), &question).unwrap();
+        let of = |path: &PathBuf| {
+            let object = dicom_object::open_file(path).unwrap();
+            text(&object, tags::PATIENT_NAME)
+        };
+        let mut names: Vec<_> = files.paths.iter().map(of).collect();
+        names.sort();
+        let count = names.len();
+        names.dedup();
+        (names.join(" "), count)
+    };
+    let name = |value| (tags::PATIENT_NAME, VR::PN, value);
+    let id = |value| (tags::PATIENT_ID, VR::LO, value);
+    let born = |value| (tags::PATIENT_BIRTH_DATE, VR::DA, value);
+    let nothing = (String::new(), 0);
+    for (keys, expected) in [
+        (vec![id("M-1"), name("Meier^Hanna")], ("Meier^Hanna", 5)),
+        (vec![id("M-1"), name("MAIER*")], ("Maier^Hanna", 2)),
+        (vec![id("M-1"), name("Meier")], ("", 0)),
+        (vec![id("OLD-7")], ("Meyer^Hanna", 3)),
+        (vec![id("OLD-7"), name("Meier^Hanna")], ("", 0)),
+        (
+            vec![id("M-1"), born("19610517")],
+            ("Maier^Hanna Meier^Hanna", 7),
+        ),
+        (vec![id("M-1"), born("19610518")], ("", 0)),
+        // The ID alone names all who have it, joined or not.
+        (vec![id("M-1"), name("")], ("Maier^Hanna Meier^Hanna", 7)),
+    ] {
+        let got = files(Root::Patient, "PATIENT", &keys);
+        assert_eq!((got.0.as_str(), got.1), expected, "{keys:?}");
+    }
+    let second = study_uid(2);
+    let study = (tags::STUDY_INSTANCE_UID, VR::UI, second.as_str());
+    let maier = ("Maier^Hanna".to_owned(), 2);
+    assert_eq!(files(Root::Study, "STUDY", &[study]), maier);
+    for root in [Root::Study, Root::Patient] {
+        let with = |value| [id("M-1"), study, name(value)];
+        assert_eq!(files(root, "STUDY", &with("Maier^Hanna")), maier);
+        assert_eq!(files(root, "STUDY", &with("Meier^Hanna")), nothing);
+    }
+    let of_other = [id("OLD-7"), study];
+    assert_eq!(files(Root::Patient, "STUDY", &of_other), nothing);
+}
+
 #[test]
 fn texts_come_in_a_character_set_that_the_node_has() {
     let side = filled();
@@ -652,6 +802,8 @@ fn pynetdicom_searches_and_fetches() {
             "series without a study: , A900",
             "study root move: 0000 completed 4 failed 0 warning 0, by ASKER, 1.1.1 1.1.2 1.1.3 1.2.1",
             "patient root move: 0000 completed 5 failed 0 warning 0, by ASKER, 1.1.1 1.1.2 1.1.3 1.2.1 2.1.1",
+            "patient root move of a name: 0000 completed 5 failed 0 warning 0, by ASKER, 1.1.1 1.1.2 1.1.3 1.2.1 2.1.1",
+            "patient root move of another name: 0000 completed 0 failed 0 warning 0, by , ",
             "move elsewhere: A801",
             "study root get: 0000 completed 3 failed 0 warning 0, 1.1.1 1.1.2 1.1.3",
             "patient root get: 0000 completed 1 failed 0 warning 0, 1.1.2",

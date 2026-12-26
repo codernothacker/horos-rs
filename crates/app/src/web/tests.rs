@@ -18,7 +18,7 @@ fn with_page<R>(p: &mut Program, work: impl FnOnce(&mut Page, &Link) -> R) -> R 
     work(&mut desk.page, &desk.link)
 }
 
-fn settled(app: &App) -> bool {
+pub(super) fn settled(app: &App) -> bool {
     page(app).is_some_and(Page::settled)
 }
 
