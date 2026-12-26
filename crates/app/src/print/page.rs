@@ -18,9 +18,9 @@ use crate::theme;
 use crate::viewer::SavedView;
 use eframe::egui::text::FontDefinitions;
 use eframe::egui::{
-    self, Color32, ColorImage, ComboBox, DragValue, Frame, Margin, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportId, WidgetInfo,
-    pos2, vec2,
+    self, Color32, ColorImage, ComboBox, DragValue, Frame, Label, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportId,
+    WidgetInfo, pos2, vec2,
 };
 use egui_system_font_provider::SystemFontProvider;
 use std::path::PathBuf;
@@ -1562,6 +1562,7 @@ impl PrintPage {
                 self.page = self.page.saturating_sub(1);
             }
         }
+        let whole = ui.available_rect_before_wrap();
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.set_min_height(theme::CONTROL + 8.0);
@@ -1577,16 +1578,17 @@ impl PrintPage {
                 self.page += 1;
             }
             ui.checkbox(&mut self.large, "Enlarge");
-            if let Some(c) = &self.collecting {
-                ui.colored_label(
-                    theme::DIM,
-                    format!("Reading images, {} of {}", c.done, c.total),
-                );
-            } else if self.drawing.is_some() {
-                ui.colored_label(theme::DIM, "Drawing the page");
-            }
+            let busy = match &self.collecting {
+                Some(c) => format!("Reading images, {} of {}", c.done, c.total),
+                None if self.drawing.is_some() => "Drawing the page".into(),
+                None => String::new(),
+            };
+            // Never a second line, see below.
+            ui.add(Label::new(RichText::new(busy).color(theme::DIM)).truncate());
         });
-        let area = ui.available_rect_before_wrap();
+        // What the row above says while the page is drawn must not change the size of the page, or
+        // it would be drawn again and again.
+        let area = whole.with_min_y(ui.cursor().top());
         let Some(paper) = self.film().map(|f| *f.paper()) else {
             match self.trouble() {
                 Some(why) => theme::notice(ui, area, why, "", theme::WARN),
