@@ -353,6 +353,7 @@ const VALUE: Color32 = Color32::from_rgb(0xdc, 0xe1, 0xe8);
 
 impl Browser {
     pub(super) fn table(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        self.in_place.list_had_keys = ui.memory(|m| m.has_focus(focus_id()));
         self.columns = if cx.settings.columns.is_empty() {
             let bar = ui.spacing().scroll.allocated_width();
             self.fit_columns(ui);
@@ -749,9 +750,17 @@ impl Browser {
                 check.on_hover_text("A locked study cannot be deleted");
             }
         }
+        let cells: Vec<(Column, Rect)> = input
+            .places
+            .iter()
+            .filter_map(|p| Some((p.column, input.cell(ui, rect, p)?)))
+            .collect();
         if !handled {
+            let was_alone = self.is_alone(study);
             self.row_input(ui, &response, index, study, cx);
+            self.second_click(ui, &response, study, was_alone, &cells);
         }
+        self.in_place_ui(ui, study, &cells);
     }
 
     fn series_row(
@@ -989,7 +998,7 @@ impl Browser {
         // Such as the one for sending, which is not one of the list.
         let covered = ui.memory(|m| m.top_modal_layer().is_some());
         let covered = covered || self.dialog.is_some() || Popup::is_any_open(ui.ctx());
-        if !cx.keys || elsewhere || covered {
+        if !cx.keys || elsewhere || covered || self.in_place.is_writing() {
             return;
         }
         let page = (body.height() / row).max(2.0) as u32 - 1;
@@ -1002,6 +1011,9 @@ impl Browser {
             return;
         }
         self.letters(ui);
+        if self.view == View::Table && pressed(Modifiers::NONE, Key::F2) {
+            self.write_comment();
+        }
         if pressed(Modifiers::COMMAND, Key::A) {
             self.select_all();
         }
@@ -1111,7 +1123,7 @@ impl Browser {
     }
 }
 
-fn focus_id() -> egui::Id {
+pub(super) fn focus_id() -> egui::Id {
     egui::Id::unique("list-of-studies")
 }
 

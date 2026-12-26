@@ -1800,3 +1800,92 @@ fn many_studies_and_all_tools_are_in_the_window() {
         }
     }
 }
+
+/// The middle of a cell of a line.
+fn cell(p: &mut Program, index: u32, title: &str) -> egui::Pos2 {
+    let label = format!("Sort by {title}");
+    let x = p.get_by_label(&label).rect().center().x;
+    let id = row_label(p, index);
+    let y = p.get_by_label_contains(&id).rect().center().y;
+    egui::pos2(x, y)
+}
+
+fn click_at(p: &mut Program, at: egui::Pos2) {
+    for pressed in [true, false] {
+        p.event(egui::Event::PointerMoved(at));
+        p.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        });
+        p.step();
+    }
+}
+
+fn is_written(p: &mut Program, index: u32, comment: &str) {
+    until(p, "the comment", |a| {
+        a.browser.row(index).is_some_and(|r| r.comment == comment)
+    });
+}
+
+#[test]
+fn comments_and_status_are_changed_in_the_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    p.set_size(egui::vec2(2000.0, 900.0));
+    p.run_steps(4);
+    click_row(&mut p, 1, NONE);
+    idle(&mut p);
+    p.key_press(Key::F2);
+    p.run_steps(2);
+    assert!(app(&mut p).browser.in_place.is_writing());
+    p.event(egui::Event::Text("Call back".into()));
+    p.run_steps(2);
+    p.key_press(Key::Enter);
+    is_written(&mut p, 1, "Call back");
+    assert!(opened(&mut p).is_empty());
+
+    // Escape leaves it as it was, and the list has the keys again.
+    p.key_press(Key::F2);
+    p.run_steps(2);
+    p.event(egui::Event::Text(" never".into()));
+    p.run_steps(2);
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    assert!(!app(&mut p).browser.in_place.is_writing());
+    idle(&mut p);
+    is_written(&mut p, 1, "Call back");
+
+    // The first click on another study selects it, and the second one writes.
+    let at = cell(&mut p, 0, "Comments");
+    click_at(&mut p, at);
+    p.run_steps(40);
+    assert!(!app(&mut p).browser.in_place.is_writing());
+    click_at(&mut p, at);
+    p.run_steps(40);
+    assert!(app(&mut p).browser.in_place.is_writing());
+    p.event(egui::Event::Text("Second".into()));
+    p.run_steps(2);
+    // A click elsewhere keeps what was written.
+    let at = cell(&mut p, 2, "Comments");
+    click_at(&mut p, at);
+    is_written(&mut p, 0, "Second");
+
+    let at = cell(&mut p, 2, "Status");
+    p.run_steps(40);
+    click_at(&mut p, at);
+    p.run_steps(40);
+    p.get_by_label("Reviewed").click();
+    until(&mut p, "the status", |a| {
+        a.browser
+            .row(2)
+            .is_some_and(|r| r.status == StudyStatus::Reviewed)
+    });
+    // Several have one dialog.
+    app(&mut p).browser.select_all();
+    p.run_steps(2);
+    p.key_press(Key::F2);
+    p.run_steps(2);
+    assert!(app(&mut p).browser.dialog.is_some());
+}

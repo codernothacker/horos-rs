@@ -127,7 +127,7 @@ impl Browser {
     }
 
     /// Each study by itself, so that one that is gone does not hold up the others.
-    fn change_all(
+    pub(super) fn change_all(
         &mut self,
         what: &'static str,
         ids: Vec<StudyId>,

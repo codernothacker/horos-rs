@@ -564,6 +564,20 @@ const FIXED: &[(Scope, &str, Line)] = &[
         ("list.open", "Open", &[(NONE, Key::Enter)]),
     ),
     (
+        Scope::List,
+        "List of studies",
+        ("list.comment", "Write the comment", &[(NONE, Key::F2)]),
+    ),
+    (
+        Scope::List,
+        "List of studies",
+        (
+            "list.results",
+            "Retrieve the selected results of a search",
+            &[(NONE, Key::Space)],
+        ),
+    ),
+    (
         Scope::Viewer,
         "View",
         (

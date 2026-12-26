@@ -18,6 +18,7 @@ pub mod formats;
 mod history;
 mod icons;
 mod importing;
+mod in_place;
 pub mod incoming;
 mod jump;
 mod list_file;
@@ -315,6 +316,7 @@ pub struct Browser {
     rows: RowSize,
     fit: fit::Fit,
     jump: jump::Jump,
+    in_place: in_place::InPlace,
     /// That of all studies, and of the albums that have one of their own.
     order: (StudySort, bool),
     album_orders: Vec<settings::AlbumOrder>,
@@ -391,6 +393,7 @@ impl Browser {
             rows: RowSize::default(),
             fit: Default::default(),
             jump: Default::default(),
+            in_place: Default::default(),
             order: (StudyQuery::default().sort, StudyQuery::default().descending),
             album_orders: Vec::new(),
         }
@@ -929,6 +932,7 @@ impl Browser {
         self.follow_faces(services);
         self.go_on_finding();
         self.go_on_jumping();
+        self.follow_edit();
         self.go_on_opening();
         self.follow_large(services);
         if self.overview_due && !self.overview_waits {
