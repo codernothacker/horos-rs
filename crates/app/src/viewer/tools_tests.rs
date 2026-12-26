@@ -656,6 +656,9 @@ fn two_series_are_multiplied_or_become_colours_of_one_image() {
 
     join(&mut p, Mode::Times);
     says(&mut p, "Multiplied by CT Without contrast");
+    // The button is called after what is on.
+    p.run_steps(3);
+    p.get_by_label_contains("Multiplied: tools");
     let product = values(&mut p);
     let mut seen = 0;
     for ((product, image), less) in product.iter().zip(&file).zip(&less) {
@@ -682,6 +685,8 @@ fn two_series_are_multiplied_or_become_colours_of_one_image() {
         .unwrap();
     join(&mut p, Mode::Colour(Primary::Red, None));
     says(&mut p, "CT Without contrast in red");
+    p.run_steps(3);
+    p.get_by_label_contains("In red: tools");
     // The window of a CT is a LINEAR one: 100 and 400 is from -100 to 299, both included.
     let exact = Window {
         center: 99.5,

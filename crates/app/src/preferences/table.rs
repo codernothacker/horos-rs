@@ -103,6 +103,14 @@ pub enum What {
     /// Fields of DICOM files, see [`Comments`].
     Fields(fn(&mut Settings) -> &mut Vec<String>),
     Page(Page),
+    /// Several settings at once.
+    Set(Set),
+}
+
+pub struct Set {
+    pub button: &'static str,
+    pub is_so: fn(&Settings) -> bool,
+    pub set: fn(&mut Settings),
 }
 
 const LEVELS: [Level; 5] = [
@@ -270,6 +278,15 @@ pub static ENTRIES: &[Entry] = &[
         viewer.smooth),
     switch!(Images, "Use the VOI LUT of the files", "window lookup table",
         "Otherwise the window level and width of the files.", viewer.use_voi_lut),
+    entry(Section::Images, "Colours, window and opacity of PET",
+        "horos osirix defaults positron nuclear inverse",
+        "Inverted grey alone, the lower end of the window stays at 0, and over other images the \
+         logarithmic opacity.",
+        What::Set(Set {
+            button: "As in Horos",
+            is_so: |s| s.viewer.pet.is_as_in_horos(),
+            set: |s| s.viewer.pet.set_as_in_horos(),
+        })),
     switch!(Images, "PET begins with a window in SUV", "positron nuclear uptake",
         "Where the files say what is needed for it. Otherwise with the window of the file.",
         viewer.pet.in_suv),
@@ -410,7 +427,7 @@ impl Entry {
     /// None for what has a page of its own.
     pub fn group(&self) -> Option<Group> {
         match self.what {
-            What::Page(_) => None,
+            What::Page(_) | What::Set(_) => None,
             _ if self.computer => Some(Group::Computer),
             _ => Some(Group::Listed),
         }
@@ -441,7 +458,7 @@ impl Entry {
                     false => names.join(" / "),
                 }
             }
-            What::Page(_) => String::new(),
+            What::Page(_) | What::Set(_) => String::new(),
         }
     }
 
@@ -457,7 +474,7 @@ impl Entry {
             What::Choice(c) => (c.set)(settings, (c.get)(usual)),
             What::Color(field) => *field(settings) = *field(&mut usual.clone()),
             What::Fields(field) => *field(settings) = field(&mut usual.clone()).clone(),
-            What::Page(_) => {}
+            What::Page(_) | What::Set(_) => {}
         }
     }
 
@@ -489,7 +506,7 @@ impl Entry {
                 }
             }
             What::Fields(field) => Comments::tidy(field(settings)),
-            What::Switch(_) | What::Choice(_) | What::Page(_) => {}
+            What::Switch(_) | What::Choice(_) | What::Page(_) | What::Set(_) => {}
         }
     }
 
@@ -527,7 +544,7 @@ impl Entry {
                 .map(|i| with(&|s| field(s)[i] = (field(s)[i] + 0.5) % 1.0))
                 .collect(),
             What::Fields(field) => vec![with(&|s| field(s).push("0018,0015".into()))],
-            What::Page(_) => Vec::new(),
+            What::Page(_) | What::Set(_) => Vec::new(),
         }
     }
 }

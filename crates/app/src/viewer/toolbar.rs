@@ -398,6 +398,10 @@ impl StudyView {
         cx: &mut ViewContext,
     ) {
         let on = item.active;
+        let joined = self.active().and_then(Content::less).unwrap_or_default();
+        let joined = joined.mode.title();
+        let of_joined =
+            format!("{joined}: tools for a subtraction, and for two series in one image");
         let mut show = |glyph, name: &str, hint: &str| {
             widgets::dock_tool(ui, size, glyph, on, name, hint, "").clicked()
         };
@@ -465,10 +469,7 @@ impl StudyView {
                         (Panel::Fusion, Glyph::Layers, "Fusion", "Tools for a fusion")
                     }
                     InDock::Filter => (Panel::Filter, Glyph::Brush, "Filter", "Tools for filters"),
-                    InDock::Subtract => {
-                        let hint = "Tools for a subtraction";
-                        (Panel::Subtract, Glyph::Contrast, "Subtraction", hint)
-                    }
+                    InDock::Subtract => (Panel::Subtract, Glyph::Contrast, joined, &*of_joined),
                     InDock::Phases => {
                         let hint = "4D Player: the phases of this series";
                         (Panel::Phases, Glyph::Clock, "Phases", hint)

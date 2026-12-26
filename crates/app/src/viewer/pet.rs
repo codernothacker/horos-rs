@@ -38,10 +38,11 @@ pub const ON_TOP: &[&str] = &[
 ];
 const BY_VALUE: &str = "With the value over CT, the same over others";
 const EVERYWHERE: &str = "The same everywhere";
+const LOGARITHMIC: &str = "Logarithmic Table";
 pub const OPACITIES: &[&str] = &[
     BY_VALUE,
     EVERYWHERE,
-    "Logarithmic Table",
+    LOGARITHMIC,
     "Logarithmic Inverse Table",
     "Smooth Table",
     "High-Low-High Table",
@@ -80,6 +81,19 @@ impl Default for PetDefaults {
 }
 
 impl PetDefaults {
+    /// The three things in which Horos begins otherwise.
+    pub fn set_as_in_horos(&mut self) {
+        self.alone = INVERTED.into();
+        (self.fixed_minimum, self.from) = (true, 0.0);
+        self.opacity = LOGARITHMIC.into();
+    }
+
+    pub fn is_as_in_horos(&self) -> bool {
+        let mut other = self.clone();
+        other.set_as_in_horos();
+        *self == other
+    }
+
     /// In SUV, when the numbers can be used.
     fn window(&self) -> Option<Window> {
         let (from, to) = (self.from, self.to);

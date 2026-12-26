@@ -249,3 +249,29 @@ fn fields_for_comments_are_chosen_and_typed() {
     typed(&mut p, "0002,0016");
     assert_eq!(fields(&mut p), ["0018,0015"]);
 }
+
+/// Three settings that somebody who comes from Horos would have to look for.
+#[test]
+fn pet_begins_as_in_horos_with_one_button() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).settings_mut().viewer.pet.from = 2.0;
+    let to = app(&mut p).settings_mut().viewer.pet.to;
+    shown(&mut p);
+    app(&mut p).preferences.search("PET horos");
+    p.run_steps(3);
+    // The control has the name of its line.
+    let name = "Colours, window and opacity of PET";
+    click(&mut p, Role::Button, name);
+    let pet = app(&mut p).settings_mut().viewer.pet.clone();
+    assert!(pet.is_as_in_horos());
+    assert_eq!(
+        (&*pet.alone, &*pet.opacity),
+        ("Inverted grey", "Logarithmic Table")
+    );
+    assert_eq!((pet.fixed_minimum, pet.from, pet.to), (true, 0.0, to));
+    // Nothing is left to do.
+    use egui_kittest::kittest::NodeT;
+    let button = p.get_by_role_and_label(Role::Button, name);
+    assert!(button.accesskit_node().is_disabled());
+}

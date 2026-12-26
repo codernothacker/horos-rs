@@ -69,6 +69,15 @@ impl Mode {
         }
     }
 
+    /// Of the tool while it is on.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Less => "Subtraction",
+            Self::Times => "Multiplied",
+            Self::Colour(..) => self.name(),
+        }
+    }
+
     /// What the image is then, in a word.
     pub fn done(self) -> &'static str {
         match self {

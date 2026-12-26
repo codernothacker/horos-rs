@@ -7,6 +7,7 @@ use super::tools::{content, series};
 use super::viewer::Act;
 use super::{Stage, Step};
 use crate::app::App;
+use crate::browser::Request;
 use crate::viewer::less::Mode;
 use crate::viewer::pet::{INVERTED, PetDefaults};
 use eframe::egui;
@@ -51,8 +52,31 @@ fn join(stage: &Stage, app: &mut App, tile: usize, mode: Mode) -> Check {
 pub fn steps() -> Steps {
     let mut steps: Steps = vec![
         act(
+            "settings-page",
+            |_, app, _| {
+                app.browser_request(Request::Settings);
+                app.preferences.search("PET");
+                Ok(())
+            },
+            |_, app| {
+                app.preferences
+                    .is_shown()
+                    .then_some(())
+                    .ok_or("no page".into())
+            },
+        ),
+        act(
+            "as-in-horos",
+            |_, app, _| {
+                app.settings_mut().viewer.pet.set_as_in_horos();
+                Ok(())
+            },
+            |_, _| Ok(()),
+        ),
+        act(
             "settings-for-pet",
             |_, app, _| {
+                app.preferences.close();
                 app.settings_mut().viewer.pet = PetDefaults {
                     in_suv: true,
                     from: 1.0,

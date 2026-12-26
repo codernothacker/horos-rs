@@ -300,7 +300,14 @@ impl ImageText<'_> {
                 corner.clear();
             }
         }
-        bottom_left.splice(0..0, self.more.iter().cloned());
+        // What it says must be readable as a whole, for example why there is no SUV.
+        let more = self.more.iter().flat_map(|l| {
+            let parts = whole_lines(painter, &l.text, size, inner.width());
+            let rank = l.rank;
+            let parts = parts.into_iter();
+            parts.map(move |text| AnnotationLine { text, rank })
+        });
+        bottom_left.splice(0..0, more);
         let phase = self.phase.clone();
         // Left out last, after everything but who it is and which image.
         bottom_left.extend(self.covered.then(|| AnnotationLine {
@@ -542,10 +549,21 @@ impl ImageText<'_> {
             more.push(day + &series);
             more.extend(annotation_field(AnnotationField::ImageTime, &input));
         }
+        let first = more.len();
         more.extend(self.more.iter().map(|l| l.text.clone()));
+        let last = more.len();
         more.extend(self.probe.clone().filter(|p| !p.trim().is_empty()));
         for (i, words) in more.into_iter().enumerate() {
-            let galley = line(&words, body, Weight::Medium, dim, room);
+            let mut galley = line(&words, body, Weight::Medium, dim, room);
+            if (first..last).contains(&i) && galley.elided {
+                // Over several lines, when there is room.
+                let font = look::text(body, Weight::Medium);
+                let whole = painter.layout(words, font, dim, room.max(20.0));
+                let place = Rect::from_min_size(pos2(left, top), whole.size());
+                if out.is_free(place) && place.bottom() < inner.bottom() {
+                    galley = whole;
+                }
+            }
             let mut place = Rect::from_min_size(pos2(left, top), galley.size());
             if i == 0 && !self.repeated {
                 // The name of the series tells what was computed, so it is not left out as long
