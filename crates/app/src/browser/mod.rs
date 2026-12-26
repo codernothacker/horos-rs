@@ -66,9 +66,9 @@ pub use papers::Papers;
 #[cfg(test)]
 pub use papers::copy_to;
 pub use patients::View;
-pub use settings::{COMMENT_FIELDS, Clean, Comments, Settings};
+pub use settings::{COMMENT_FIELDS, Clean, Comments, Settings, Shown};
 pub use side::{Activity, Source};
-pub use table::more_columns;
+pub use table::{Column, more_columns};
 pub use thumbnails::Thumbnails;
 pub use tools::TOOLBAR;
 pub use words::{
