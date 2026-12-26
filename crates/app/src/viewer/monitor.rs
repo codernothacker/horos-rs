@@ -1,6 +1,7 @@
 //! The monitor that a window is on, and what it says about its size.
 
 use eframe::egui;
+#[cfg(not(windows))]
 use viewer_engine::Reported;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
