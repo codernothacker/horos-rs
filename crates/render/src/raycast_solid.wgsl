@@ -140,21 +140,34 @@ fn walk(p: vec2f, seek: bool) -> Walk {
     // The volume is read for itself, for its surfaces, and for the value at what is looked for.
     let reads = solids.alone == 0u || any(surface_seen) || seek;
     let ends = select(among, vec2i(0, ray.count), reads);
+    // Its surfaces are also where it is clear, and what is looked for has a value there.
+    let only_seen = !any(surface_seen) && !seek;
     var met = array<f32, 6>();
     for (var j = ends.x; j < ends.y; j++) {
         let t = distance_of(ray, j);
         let v = ray.start + t * ray.move_by;
+        let is_among = j >= among.x && j < among.y;
+        var clear_here = false;
+        if reads && only_seen {
+            let next = next_seen(ray, j, v);
+            clear_here = next > j;
+            if clear_here && !is_among {
+                // No body was left here: they end before what is among them does.
+                j = select(next, min(next, among.x), j < among.x) - 1;
+                continue;
+            }
+        }
         // Hiding parts of the volume leaves the bodies.
         var there = false;
         var x = 0.0;
-        if reads {
+        if reads && !clear_here {
             there = !hidden(v);
             if there {
                 x = sample_volume(v);
             }
         }
         var body = vec4f(-0.5);
-        if j >= among.x && j < among.y {
+        if is_among {
             body = bodies_at(to_body(v));
         }
         let surface = select(vec2f(-1.0), x - solids.values, there);

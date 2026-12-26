@@ -17,6 +17,20 @@ enum Count {
 thread_local! {
     /// What the shaders that this thread makes write.
     static WANTED: Cell<Option<Count>> = const { Cell::new(None) };
+    /// Whether its pictures read also what is clear.
+    static ALL: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn reads_all() -> bool {
+    ALL.get()
+}
+
+/// Without leaving out blocks in which nothing is seen.
+fn reading_all<T>(work: impl FnOnce() -> T) -> T {
+    ALL.set(true);
+    let out = work();
+    ALL.set(false);
+    out
 }
 
 /// The same shader, or one whose pixels have a number in place of a colour.
@@ -223,7 +237,8 @@ fn a_body_costs_only_what_is_read_of_it() {
     let (volume, bodies) = (volume(&gpu), body(&gpu));
     let all = CASES.map(|case| {
         let job = job(&case, &volume, &bodies);
-        let [samples, texels] = [Count::Samples, Count::Texels].map(|what| count(&gpu, &job, what));
+        let [samples, texels] =
+            [Count::Samples, Count::Texels].map(|what| reading_all(|| count(&gpu, &job, what)));
         eprintln!(
             "{}: {samples:.2} samples and {texels:.1} texels in a pixel",
             case.name
@@ -278,6 +293,175 @@ fn job_with<'a>(job: &RaycastJob<'a>, draft: bool) -> RaycastJob<'a> {
         draft,
         ..job.clone()
     }
+}
+
+/// Whatever is in the volume: with and without it, the same bytes.
+#[test]
+fn leaving_out_what_is_clear_changes_no_picture() {
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no adapter");
+        return;
+    };
+    let dims = [45, 38, 59];
+    let shape = VolumeShape {
+        dims,
+        first_slice: PlaneGeometry {
+            origin: [-20.0, -30.0, 5.0],
+            row_dir: [0.8, 0.6, 0.0],
+            col_dir: [-0.6, 0.8, 0.0],
+            col_spacing: 0.7,
+            row_spacing: 0.9,
+        },
+        slice_step: [0.0, 0.2, 1.3],
+    };
+    // Four balls of different size and strength, two of them at the edge.
+    let balls = [
+        ([9.0, 10.0, 12.0], 6.0, 900.0),
+        ([30.0, 25.0, 30.0], 3.0, 400.0),
+        ([44.0, 5.0, 50.0], 8.0, 700.0),
+        ([22.0, 37.0, 0.0], 5.0, 300.0),
+    ];
+    let value = |i: u32| {
+        let v = [i % 45, i / 45 % 38, i / (45 * 38)].map(f64::from);
+        let of = |(center, radius, peak): &([f64; 3], f64, f64)| {
+            let d = minus(v, *center);
+            peak * (1.0 - dot(d, d).sqrt() / (2.0 * radius)).max(0.0)
+        };
+        balls.iter().map(of).sum::<f64>() as f32
+    };
+    let voxels: Vec<f32> = (0..dims.iter().product()).map(value).collect();
+    let upload = |max_axis, format| {
+        let options = VolumeOptions {
+            max_axis,
+            format,
+            ..Default::default()
+        };
+        let go_on = |_| ControlFlow::Continue(());
+        GpuVolume::from_slices(&gpu.device, &gpu.queue, &shape, options, [&voxels], go_on).unwrap()
+    };
+    let volumes = [
+        upload(None, ScalarFormat::R32Float),
+        upload(Some(30), ScalarFormat::R16Float),
+    ];
+    let shown = |i: usize, _: f32| i % 45 > 12;
+    let whole = Volume {
+        dims,
+        first_slice: shape.first_slice,
+        slice_step: shape.slice_step,
+        voxels: voxels.clone().into(),
+    };
+    let mask = VolumeMask::from_volume(&gpu.device, &gpu.queue, &whole, shown).unwrap();
+    let body = body(&gpu);
+    let size = [96, 80];
+    let caster = Raycaster::new(&gpu.device).unwrap();
+    let mut different = 0;
+    for volume in &volumes {
+        for (view, turn) in [
+            (ViewFrom::Anterior, 0.0),
+            (ViewFrom::Left, 0.4),
+            (ViewFrom::Head, 1.1),
+        ] {
+            for (from, opacity) in [(-1.0, 0.01), (150.0, 0.05), (420.0, 1.0), (5000.0, 1.0)] {
+                for extra in 0..7 {
+                    let projection = match extra {
+                        1 => Projection::Perspective { distance: 90.0 },
+                        _ => Projection::Orthographic,
+                    };
+                    let camera = Camera::fit(&shape, view, projection, size);
+                    let camera = camera.orbited(turn, turn / 3.0).unwrap();
+                    let mut job = RaycastJob::new(volume, camera, look(from, opacity), FULL);
+                    let quality = FULL;
+                    match extra {
+                        2 => job.mask = Some(&mask),
+                        3 => {
+                            let mut cut = CropBox::whole(&shape);
+                            cut.half_axes = cut.half_axes.map(|a| a.map(|v| v * 0.6));
+                            job.crop = Some(cut);
+                        }
+                        4 => {
+                            let RayMode::Volume(look) = look(250.0, 0.1) else {
+                                unreachable!()
+                            };
+                            let volume = &volumes[0];
+                            let transfer = look.transfer;
+                            job = job.with_top(Top { volume, transfer }, quality);
+                        }
+                        5 => job.solids = Some(solids(Some(&body), 0.5)),
+                        6 => {
+                            job.mode = RayMode::Projection {
+                                mode: SlabMode::Max,
+                                outside: -1000.0,
+                            }
+                        }
+                        _ => {}
+                    }
+                    let picture = || {
+                        let target = caster.target(&gpu.device, &job.mode, size).unwrap();
+                        caster
+                            .submit_job(&gpu.device, &gpu.queue, &job, &target)
+                            .unwrap();
+                        let texture = target.texture();
+                        let bytes = crate::headless::read_texture(&gpu.device, &gpu.queue, texture);
+                        let pixels = [[48.0, 40.0], [30.0, 20.0], [61.0, 55.0]];
+                        let picks = pixels.map(|pixel| {
+                            let (device, queue) = (&gpu.device, &gpu.queue);
+                            caster.pick(device, queue, &job, size, pixel).unwrap()
+                        });
+                        (bytes.unwrap(), picks)
+                    };
+                    let (some, all) = (picture(), reading_all(picture));
+                    let what = format!("{view:?} from {from} with {opacity}, {extra}");
+                    assert!(some.0 == all.0, "the picture: {what}");
+                    assert_eq!(some.1, all.1, "{what}");
+                    different += usize::from(some.0.iter().any(|v| ![0, 255].contains(v)));
+                }
+            }
+        }
+    }
+    assert!(different > 60, "only {different} pictures show something");
+}
+
+/// A ball in the middle of nothing costs little more than the ball.
+#[test]
+fn what_is_clear_costs_nothing() {
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no adapter");
+        return;
+    };
+    let (volume, bodies) = (volume(&gpu), body(&gpu));
+    for i in [0, 1] {
+        let job = job(&CASES[i], &volume, &bodies);
+        let texels = || count(&gpu, &job, Count::Texels);
+        let (some, all) = (texels(), reading_all(texels));
+        eprintln!("{}: {some:.0} texels in place of {all:.0}", CASES[i].name);
+        assert!(some < all / 3.0, "{some} {all}");
+    }
+}
+
+/// It would hold up the next draft.
+#[test]
+fn a_draft_never_begins_another_trial() {
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no adapter");
+        return;
+    };
+    let (volume, bodies) = (volume(&gpu), body(&gpu));
+    let caster = Raycaster::new(&gpu.device).unwrap();
+    let full = job(&CASES[0], &volume, &bodies);
+    let target = caster.target(&gpu.device, &full.mode, SIZE).unwrap();
+    let again = |job: &RaycastJob| {
+        let places = Places::for_job(job, Kind::Render).unwrap();
+        let volumes = (&volume, None);
+        let made = caster
+            .made(&gpu.device, &gpu.queue, Kind::Render, volumes, places)
+            .unwrap();
+        // As if the first trial had been a slow one.
+        lock(&made.limit).pass_samples = 1000;
+        let passes = caster.start(&gpu.device, &gpu.queue, job, &target).unwrap();
+        passes.retrial.is_some()
+    };
+    assert!(again(&full));
+    assert!(!again(&job_with(&full, true)));
 }
 
 /// The same pictures on this adapter.

@@ -20,6 +20,7 @@ pub use scene::{Camera, CropBox, Projection, Ray, ViewFrom};
 pub use solid::{Bodies, Isosurface, MOST_BODIES, MOST_SURFACES, Paint, Solids};
 pub use transfer::{Preset, Shading, TransferFunction, TransferPoint, VolumeLook};
 
+use crate::blocks::{WORDS, everything};
 use crate::device::{checked, create_texture, wait};
 use crate::memory::Reservation;
 use crate::reslice::{
@@ -407,6 +408,8 @@ struct Params {
     scale: f32,
     steep: f32,
     unmasked: u32,
+    blocks: [i32; 3],
+    block_shift: u32,
 }
 
 /// `Top` in raycast_top.wgsl.
@@ -558,12 +561,27 @@ impl RaycastJob<'_> {
             scale,
             steep: (steep(self.volume.range) / voxel_distance(self.volume)) as f32,
             unmasked: 0,
+            blocks: self.volume.blocks.grid.map(|n| n as i32),
+            block_shift: self.volume.blocks.shift,
         };
         let mut numbers = params.origin.iter().chain(&params.crop).flatten();
         if !numbers.all(|v| v.is_finite()) {
             return Err(RenderError::DegenerateGeometry);
         }
         Ok((params, table))
+    }
+
+    /// The blocks of the volume that a picture shows something of. All in a projection, where also
+    /// what is dark has a value.
+    fn seen(&self, params: &Params, table: &[[f32; 4]]) -> Vec<u32> {
+        #[cfg(test)]
+        if counting::reads_all() {
+            return everything();
+        }
+        match self.mode {
+            RayMode::Projection { .. } => everything(),
+            RayMode::Volume(_) => self.volume.blocks.seen(table, params.first, params.scale),
+        }
     }
 
     /// Of one sample, compared with one of a reslice.
@@ -850,12 +868,24 @@ impl Places {
         self.bricks + 2 + u32::from(self.masked)
     }
 
+    /// The binding of the blocks that are seen.
+    fn after_all(self) -> u32 {
+        let top = if self.top > 0 { 2 + self.top } else { 0 };
+        self.beside_top() + top + 2 * u32::from(self.solids)
+    }
+
     fn source(self, kind: Kind) -> String {
         let source = match self.top {
             _ if self.solids => shader_with_solids(kind, self),
             0 => shader(kind, self.bricks, self.masked),
             _ => shader_with_top(self),
         };
+        let source = source
+            + &format!(
+                "\n@group(0) @binding({}) var<uniform> seen: array<vec4u, {}>;\n",
+                self.after_all(),
+                WORDS / 4
+            );
         #[cfg(test)]
         let source = counting::counted(source);
         source
@@ -1105,13 +1135,15 @@ impl Raycaster {
             attachment: target.attachment.clone(),
             pipeline: made.pipeline.clone(),
             group,
+            _memory: Reservation::new("a 3D view", 4 * WORDS as u64)?,
             size,
             next: [0, 0],
             pixel_samples: u64::from(params.max_count as u32 * job.cost()),
             now: pass_samples,
             limit: Arc::clone(&made.limit),
             early: 0,
-            retrial: (pass_samples < self.pass_samples).then(|| {
+            // Not beside drafts: somebody turns the volume, and the next one would wait for it.
+            retrial: (pass_samples < self.pass_samples && !job.draft).then(|| {
                 Arc::new(Retrial {
                     volume: job.volume.clone(),
                     top: job.top.as_ref().map(|t| t.volume.clone()),
@@ -1425,8 +1457,9 @@ impl Raycaster {
             Some(solids) => Some(solids.params(&job.volume.shape)?),
             None => None,
         };
+        let seen = job.seen(params, table);
         let group = checked(device, "a 3D view", || {
-            let uniforms = (params, table, over.as_ref());
+            let uniforms = (params, table, over.as_ref(), &seen[..]);
             let bodies = job.solids.as_ref().map(|s| match s.bodies {
                 Some(bodies) => bodies.view.clone(),
                 None => small(device, wgpu::TextureFormat::Rgba8Unorm, [1; 3]),
@@ -1477,6 +1510,7 @@ fn pipeline(
         entries.push(crate::display::uniform_entry(first));
         entries.push(brick_entry(first + 1));
     }
+    entries.push(crate::display::uniform_entry(places.after_all()));
     crate::display::fullscreen_pipeline(
         device,
         "a 3D view",
@@ -1493,6 +1527,9 @@ type Others<'a> = (
     Option<&'a wgpu::TextureView>,
     Option<(&'a SolidParams, &'a wgpu::TextureView)>,
 );
+
+/// The parameters, the table, those of the volume on top, and the blocks that are seen.
+type Uniforms<'a> = (&'a Params, &'a [[f32; 4]], Option<&'a Above>, &'a [u32]);
 
 /// An empty texture in place of one that is not there. Outside the memory budget.
 fn small(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 3]) -> wgpu::TextureView {
@@ -1516,7 +1553,7 @@ fn group(
     (volume, top): Volumes,
     places: Places,
     (mask, solids): Others,
-    (params, table, over): (&Params, &[[f32; 4]], Option<&Above>),
+    (params, table, over, seen): Uniforms,
 ) -> wgpu::BindGroup {
     let buffer = |bytes: &[u8]| {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1536,6 +1573,7 @@ fn group(
             buffer(bytemuck::cast_slice(table)),
         ]
     });
+    let seen = buffer(bytemuck::cast_slice(seen));
     let solid = solids.map(|(params, _)| buffer(bytemuck::bytes_of(params)));
     // Unused places need some texture. The shader never picks them.
     let views = volume.views.iter().cycle().take(places.bricks as usize);
@@ -1551,7 +1589,8 @@ fn group(
                 .map(wgpu::BindingResource::TextureView),
         )
         .chain(solid.iter().map(wgpu::Buffer::as_entire_binding))
-        .chain(solids.map(|(_, view)| wgpu::BindingResource::TextureView(view)));
+        .chain(solids.map(|(_, view)| wgpu::BindingResource::TextureView(view)))
+        .chain([seen.as_entire_binding()]);
     let entries: Vec<_> = (0..)
         .zip(resources)
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
@@ -1808,7 +1847,9 @@ impl Trial {
             let body = || small(device, wgpu::TextureFormat::Rgba8Unorm, [Self::BODY; 3]);
             let bodies = places.solids.then(body);
             let volumes = (volume, top);
-            let uniforms = (&params, &table[..], over.as_ref());
+            // As if there was something everywhere.
+            let seen = everything();
+            let uniforms = (&params, &table[..], over.as_ref(), &seen[..]);
             let others = (mask.as_ref(), solids.as_ref().zip(bodies.as_ref()));
             let group = group(device, queue, layout, volumes, places, others, uniforms);
             // What waits in the queue must not be counted.
@@ -2006,6 +2047,8 @@ pub struct RaycastPasses {
     attachment: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
+    /// Of the blocks that are seen.
+    _memory: Reservation,
     size: [u32; 2],
     next: [u32; 2],
     /// At most.
@@ -2046,6 +2089,17 @@ impl RaycastPasses {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
+        self.submit_part(device, queue, u64::MAX)
+    }
+
+    /// The same with at most `samples`, counted as in [`Raycaster::with_pass_limit`], but at least
+    /// a pixel. A submission also costs time of its own, so a few large ones are faster than many.
+    pub fn submit_part(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        samples: u64,
+    ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
         if self.next[1] == self.size[1] {
             return Ok(None);
         }
@@ -2066,7 +2120,11 @@ impl RaycastPasses {
                 retrial.start(device, queue);
             }
         }
-        let area = next_area(self.size, self.next, self.now / self.pixel_samples);
+        let area = next_area(
+            self.size,
+            self.next,
+            self.now.min(samples) / self.pixel_samples,
+        );
         let [x, y, width, height] = area;
         let samples = u64::from(width) * u64::from(height) * self.pixel_samples;
         let clock = self.clock.clone();

@@ -26,6 +26,7 @@
 //!
 //! Window, view, slab and camera settings are plain data and stay valid.
 
+mod blocks;
 mod device;
 mod display;
 mod error;

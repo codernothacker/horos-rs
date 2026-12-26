@@ -79,7 +79,7 @@ fn render_with_top(p: vec2f) -> vec4f {
         if ray.count > 0 {
             let inside = vec2f(max(part.x, base.x), min(part.y, base.y));
             let v = ray.start + 0.5 * (inside.x + inside.y) * ray.move_by;
-            if inside.y > inside.x && !hidden(v) {
+            if inside.y > inside.x && is_seen(block_of(v)) && !hidden(v) {
                 let material = classify(sample_volume(v));
                 if material.a > 0.0 {
                     var lit = material.rgb;

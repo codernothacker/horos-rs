@@ -1,4 +1,4 @@
-// raycast.rs adds the textures of the volume, `interpolate`, `hidden` and `fs_main`, which
+// raycast.rs adds the textures of the volume, `seen`, `interpolate`, `hidden` and `fs_main`, which
 // calls one of `project`, `render` and `pick`.
 
 struct Params {
@@ -42,6 +42,9 @@ struct Params {
     steep: f32,
     // Not 0 while the speed is measured: the mask must not save any work.
     unmasked: u32,
+    // Blocks of the volume per axis, and the voxels of one as a power of two; see blocks.rs.
+    blocks: vec3i,
+    block_shift: u32,
 }
 
 const MEAN: u32 = 0u;
@@ -146,6 +149,38 @@ fn distance_of(ray: Ray, j: i32) -> f32 {
     return ray.enter + (f32(j) + 0.5) * ray.gap;
 }
 
+fn block_of(v: vec3f) -> vec3i {
+    return clamp(vec3i(floor(v)), vec3i(0), params.dims - 1) >> vec3u(params.block_shift);
+}
+
+// Whether a sample here can show anything of the volume.
+fn is_seen(block: vec3i) -> bool {
+    let n = u32(block.x + params.blocks.x * (block.y + params.blocks.y * block.z));
+    return ((seen[n >> 7u][(n >> 5u) & 3u] >> (n & 31u)) & 1u) == 1u;
+}
+
+// The next sample that can show something: `j`, or a later one when all of its block is clear.
+fn next_seen(ray: Ray, j: i32, v: vec3f) -> i32 {
+    let block = block_of(v);
+    if is_seen(block) {
+        return j;
+    }
+    // To where the ray leaves the block, less a hundredth of a voxel, whatever is rounded. A
+    // block at the end of the volume has no wall there.
+    let side = f32(1u << params.block_shift);
+    var leaves = 1e9;
+    for (var i = 0; i < 3; i++) {
+        let speed = ray.move_by[i];
+        if speed > 1e-7 && block[i] + 1 < params.blocks[i] {
+            leaves = min(leaves, (f32(block[i] + 1) * side - 0.01 - ray.start[i]) / speed);
+        } else if speed < -1e-7 && block[i] > 0 {
+            leaves = min(leaves, (f32(block[i]) * side + 0.01 - ray.start[i]) / speed);
+        }
+    }
+    let samples = ceil((leaves - ray.enter) / ray.gap - 0.5);
+    return max(j + 1, i32(min(samples, f32(ray.count))));
+}
+
 fn classify(x: f32) -> vec4f {
     let at = clamp((x - params.first) * params.scale, 0.0, f32(TABLE_LAST));
     let i = i32(at);
@@ -230,6 +265,11 @@ fn render(p: vec2f) -> vec4f {
     var part = -1;
     for (var j = 0; j < ray.count; j++) {
         let v = ray.start + distance_of(ray, j) * ray.move_by;
+        let next = next_seen(ray, j, v);
+        if next > j {
+            j = next - 1;
+            continue;
+        }
         if hidden(v) {
             continue;
         }
@@ -270,6 +310,12 @@ fn pick(pixel: i32) -> vec4f {
     for (var j = 0; j < ray.count; j++) {
         let t = distance_of(ray, j);
         let v = ray.start + t * ray.move_by;
+        // Every block is seen in a projection.
+        let next = next_seen(ray, j, v);
+        if next > j {
+            j = next - 1;
+            continue;
+        }
         if hidden(v) {
             continue;
         }

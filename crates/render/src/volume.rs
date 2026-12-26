@@ -1,3 +1,4 @@
+use crate::blocks::Blocks;
 use crate::device::{checked, texture_bytes, wait};
 use crate::memory::Reservation;
 use crate::upload::{CHUNK_BYTES, element_count, extent, scalar_bytes};
@@ -115,6 +116,7 @@ pub struct GpuVolume {
     pub(crate) shape: VolumeShape,
     /// Smallest and largest voxel.
     pub(crate) range: [f32; 2],
+    pub(crate) blocks: Arc<Blocks>,
     bytes: u64,
     _memory: Reservation,
 }
@@ -192,7 +194,7 @@ struct Upload<'a> {
     textures: Vec<wgpu::Texture>,
     bytes: u64,
     memory: Reservation,
-    range: [f32; 2],
+    blocks: Blocks,
     done: u32,
     /// Bytes written since the last submission.
     pending: usize,
@@ -253,7 +255,7 @@ impl<'a> Upload<'a> {
             textures,
             bytes,
             memory,
-            range: [f32::INFINITY, f32::NEG_INFINITY],
+            blocks: Blocks::new(shape),
             done: 0,
             pending: 0,
             submitted: None,
@@ -279,9 +281,7 @@ impl<'a> Upload<'a> {
             let count = (chunk.len() / slice) as u32;
             let index = first as usize * slice;
             let bytes = scalar_bytes(chunk, index, self.format, &mut self.halves)?;
-            self.range = chunk
-                .iter()
-                .fold(self.range, |[lo, hi], &v| [lo.min(v), hi.max(v)]);
+            self.blocks.add(first, chunk);
             checked(self.device, "a volume", || {
                 for (at, texture) in self.bricks.all().zip(&self.textures) {
                     let [x, y, z] = self.bricks.start(at);
@@ -347,7 +347,8 @@ impl<'a> Upload<'a> {
         if self.done != self.shape.dims[2] {
             return Err(self.wrong_size(0));
         }
-        if self.format == ScalarFormat::R16Float && !reslice::fits_half(self.range) {
+        let range = self.blocks.range();
+        if self.format == ScalarFormat::R16Float && !reslice::fits_half(range) {
             return Err(RenderError::Unsupported {
                 what: "storing this volume, whose values need R32Float, as R16Float",
             });
@@ -363,7 +364,8 @@ impl<'a> Upload<'a> {
             views,
             bricks: self.bricks,
             shape: self.shape,
-            range: self.range,
+            range,
+            blocks: Arc::new(self.blocks.stored(self.format)),
             bytes: self.bytes,
             _memory: self.memory,
         })
