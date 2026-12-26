@@ -35,7 +35,7 @@ pub struct Input<'a> {
 }
 
 /// Pixels of the picture and points of the window.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Place {
     pub rect: Rect,
     scale: f32,
@@ -44,7 +44,7 @@ pub(super) struct Place {
 impl Place {
     /// Where the picture is that is shown: all of `rect`, or its middle while one of another
     /// size waits for the next. It is never distorted.
-    fn of(scene: &Scene, rect: Rect, scale: f32) -> Self {
+    pub fn of(scene: &Scene, rect: Rect, scale: f32) -> Self {
         let (now, then) = (scene.size(), scene.seen_size());
         if now == then {
             return Self { rect, scale };
@@ -66,7 +66,7 @@ impl Place {
         self.rect.min + vec2(pixel[0] as f32 + 0.5, pixel[1] as f32 + 0.5) / self.scale
     }
 
-    fn pixel(&self, point: Pos2) -> [f64; 2] {
+    pub fn pixel(&self, point: Pos2) -> [f64; 2] {
         let d = (point - self.rect.min) * self.scale;
         [d.x - 0.5, d.y - 0.5].map(f64::from)
     }
@@ -75,6 +75,12 @@ impl Place {
 #[cfg(test)]
 pub fn shown_in(scene: &Scene, rect: Rect, scale: f32) -> Rect {
     Place::of(scene, rect, scale).rect
+}
+
+/// Where a pixel of the picture is on the screen.
+#[cfg(test)]
+pub fn spot(scene: &Scene, pixel: [f64; 2]) -> Pos2 {
+    scene.drawn_at.expect("it was drawn").point(pixel)
 }
 
 /// Text that stays readable on any image.
@@ -137,6 +143,8 @@ pub fn mouse(
     };
     // Where things are in the picture that the user sees.
     let seen = Place::of(scene, rect, place.scale);
+    // And where they were when the user aimed: `rect` can be another one since then.
+    let before = scene.drawn_at.unwrap_or(seen);
     let id = ui.scope_id().with("view3d");
     let whole = right.map_or(rect, |r| r.union(rect));
     let response = ui.interact(whole, id, Sense::click_and_drag());
@@ -211,16 +219,17 @@ pub fn mouse(
     if scene.outline.as_ref().is_some_and(useless) {
         scene.outline = None;
     }
-    if response.contains_pointer() && ui.input(|i| i.pointer.primary_pressed()) {
-        scene.press();
+    if ui.input(|i| i.pointer.primary_pressed()) {
+        let at = ui.input(|i| i.pointer.press_origin());
+        let at = at.filter(|at| response.contains_pointer() && before.rect.contains(*at));
+        scene.press(at.map(|at| before.pixel(at)));
     }
     if response.clicked()
         && !scene.stereo.is_on()
         && let (Some(at), Some(gfx)) = (response.interact_pointer_pos(), gfx)
-        && seen.rect.contains(at)
-        && handle_at(scene, seen, at).is_none()
+        && handle_at(scene, before, at).is_none()
     {
-        scene.pick(gfx, seen.pixel(at));
+        scene.pick(gfx);
     }
     let Some(pointer) = response.hover_pos().map(left) else {
         return response;

@@ -218,13 +218,15 @@ pub struct Scene {
     pub picture: Picture,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
+    /// The picture in the last frame, which is the one that the user aims at.
+    pub(super) drawn_at: Option<super::draw::Place>,
     pub tool: Tool,
     pub grab: Option<Grab>,
     pub chosen: Option<Chosen>,
     pub panel: Option<Panel>,
     pub marked: Option<Marked>,
     /// The picture that the button of the mouse went down on.
-    pressed: Option<Wanted>,
+    pressed: Option<(Option<Wanted>, [f64; 2])>,
     picking: Option<(Picking, Why)>,
     pub measures: Measuring,
     pub cuts: Cuts,
@@ -289,6 +291,7 @@ impl Scene {
             chosen: None,
             panel: None,
             marked: None,
+            drawn_at: None,
             pressed: None,
             picking: None,
             measures: Measuring::default(),
@@ -529,16 +532,19 @@ impl Scene {
         }
     }
 
-    /// The button of the mouse went down on the picture that is on the screen.
-    pub fn press(&mut self) {
-        self.pressed = self.picture.shown().map(|s| s.wanted.clone());
+    /// The button of the mouse went down on a pixel of the picture that is on the screen, or
+    /// beside it.
+    pub fn press(&mut self, pixel: Option<[f64; 2]>) {
+        let shown = self.picture.shown().map(|s| s.wanted.clone());
+        self.pressed = pixel.map(|pixel| (shown, pixel));
     }
 
-    /// Looks for the point under a pixel of the picture that is on the screen: with its camera,
-    /// mode, curve, crop box and cuts, whatever is wanted by now, and with all samples, also when
+    /// Looks for the point under the pixel that the button went down on: with the camera, mode, curve, crop box and cuts, whatever is wanted by now, and with all samples, also when
     /// it is a draft. Nothing is said when it is not the picture that the button went down on.
-    pub fn pick(&mut self, gfx: &Arc<Gfx>, pixel: [f64; 2]) {
-        let pressed = self.pressed.take();
+    pub fn pick(&mut self, gfx: &Arc<Gfx>) {
+        let Some((pressed, pixel)) = self.pressed.take() else {
+            return;
+        };
         let Some(shown) = self.picture.shown() else {
             return;
         };

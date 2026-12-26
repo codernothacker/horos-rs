@@ -1,10 +1,11 @@
 //! Lengths and points in the volume, against the places that the test data were made with.
 
 use super::curve::Curve;
+use super::draw::spot;
 use super::gpu::Pace;
 use super::measure::{DRAWN, End};
 use super::scene::Marked;
-use super::tests::{at, close, gfx, open, pixel_of, program, scene, series, settled};
+use super::tests::{close, gfx, open, pixel_of, program, scene, series, settled};
 use super::*;
 use crate::app::App;
 use crate::testing::make_test_data::volume3d as data;
@@ -34,8 +35,11 @@ fn draw_as(p: &mut Program, tab: u32, window: viewer_types::Window) {
 }
 
 fn press(p: &mut Program, tab: u32, point: Vec3) {
+    // A picture that comes between down and up would refuse the click.
+    until(p, "the picture", settled);
+    p.run_steps(2);
     let s = scene(p, tab);
-    let to = at(s, pixel_of(s, point));
+    let to = spot(s, pixel_of(s, point));
     p.hover_at(to);
     for pressed in [true, false] {
         p.event(Event::PointerButton {

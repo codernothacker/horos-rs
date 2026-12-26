@@ -509,6 +509,7 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
         taken,
     };
     draw::view(ui, scene, rect, &response, &input);
+    scene.drawn_at = Some(draw::Place::of(scene, rect, scale));
     if let Some(right) = right {
         scene.swap_eyes();
         draw::view(ui, scene, right, &response, &input);

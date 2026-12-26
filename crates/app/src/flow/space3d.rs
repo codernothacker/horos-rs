@@ -139,8 +139,8 @@ impl Step for Click {
         let view = scene.view();
         let pixel = view.camera.pixel_of(view.size, self.at);
         let pixel = pixel.map_err(|e| e.to_string())?;
-        scene.press();
-        scene.pick(&gfx, pixel.ok_or("it is behind the eye")?);
+        scene.press(Some(pixel.ok_or("it is behind the eye")?));
+        scene.pick(&gfx);
         Ok(())
     }
 
