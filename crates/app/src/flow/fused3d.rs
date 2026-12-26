@@ -65,7 +65,9 @@ pub fn steps() -> Steps {
         equal("pixels-after-mip-drag"),
         look("volume-rendering", |s| {
             s.mode = Mode::Volume;
-            // As glass, so that the PET is seen in the body.
+            // As glass, so that the PET is seen in the body, and grey, because the PET is
+            // yellow.
+            s.curve.use_table(0);
             s.curve.set_window(Levels {
                 center: 700.0,
                 width: 600.0,

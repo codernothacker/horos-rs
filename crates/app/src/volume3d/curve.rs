@@ -214,7 +214,11 @@ impl Curve {
                 })
                 .collect(),
             shading: look.shading.is_some(),
-            light: Light::default(),
+            // With its colours Horos has this light.
+            light: match preset {
+                Preset::CtMuscles => Light::PRESETS[1].1,
+                _ => Light::default(),
+            },
         })
     }
 
@@ -484,6 +488,7 @@ impl OwnPreset {
 pub fn presets(hounsfield: bool) -> &'static [Preset] {
     if hounsfield {
         &[
+            Preset::CtMuscles,
             Preset::CtBone,
             Preset::CtVessels,
             Preset::CtSkin,
@@ -497,6 +502,7 @@ pub fn presets(hounsfield: bool) -> &'static [Preset] {
 /// Without the modality, because those of MR are also offered for PET and others.
 pub fn preset_name(preset: Preset) -> &'static str {
     match preset {
+        Preset::CtMuscles => "Muscles, vessels, bone",
         Preset::CtBone => "Bone",
         Preset::CtVessels => "Vessels and bone",
         Preset::CtSkin => "Skin",

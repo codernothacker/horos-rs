@@ -106,6 +106,7 @@ fn two_surfaces_lie_where_the_values_change() {
     s.bodies.alone = true;
     let [first, _] = &mut s.appearance.surfaces;
     (first.on, first.value, first.color) = (true, 600.0, [1.0, 0.0, 0.0]);
+    s.curve.light = Light::default();
     drawn(&mut p);
     let [r, g, b] = pixel(&mut p, tab, CUBE);
     assert!(r > 200 && g < 90 && b < 90, "{r} {g} {b}");

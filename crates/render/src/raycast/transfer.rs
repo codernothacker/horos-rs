@@ -171,6 +171,9 @@ pub struct VolumeLook {
 /// Ready-made looks. They are starting points for the reader, not measurements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
+    /// Muscles dark and nearly clear, vessels with contrast medium red to yellow, and bone
+    /// white. The colours and the opacity with which volume rendering begins in Horos.
+    CtMuscles,
     CtBone,
     /// Vessels with contrast medium, and bone.
     CtVessels,
@@ -182,17 +185,19 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CtBone,
         Self::CtVessels,
         Self::CtSkin,
         Self::CtLungs,
         Self::MrSurface,
         Self::MrVessels,
+        Self::CtMuscles,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::CtMuscles => "CT muscles, vessels and bone",
             Self::CtBone => "CT bone",
             Self::CtVessels => "CT vessels",
             Self::CtSkin => "CT skin",
@@ -208,6 +213,22 @@ impl Preset {
         // Value, colour, opacity of 1 mm.
         type Row = (f32, [f32; 3], f32);
         let rows: &[Row] = match self {
+            Self::CtMuscles => &[
+                // Fat is clear, and muscles and organs are a dark red veil.
+                (20.0, [0.8, 0.12, 0.12], 0.0),
+                (60.0, [0.8, 0.12, 0.12], 0.003),
+                (110.0, [0.8, 0.12, 0.12], 0.006),
+                (162.5, [0.336, 0.028, 0.036], 0.052),
+                (225.0, [0.671, 0.055, 0.071], 0.111),
+                (286.3, [1.0, 0.082, 0.106], 0.177),
+                (350.0, [1.0, 0.462, 0.062], 0.26),
+                (388.2, [1.0, 0.69, 0.035], 0.32),
+                (450.0, [1.0, 0.839, 0.104], 0.432),
+                (494.1, [1.0, 0.945, 0.153], 0.537),
+                (540.0, [1.0, 0.967, 0.513], 0.682),
+                (575.0, [1.0, 0.984, 0.788], 0.839),
+                (600.0, [1.0, 0.996, 0.984], 1.0),
+            ],
             Self::CtBone => &[
                 (140.0, [0.62, 0.32, 0.22], 0.0),
                 (260.0, [0.84, 0.62, 0.44], 0.12),
@@ -272,6 +293,33 @@ impl Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// By eye: muscle can hardly be seen, a vessel with contrast medium is red to orange, and
+    /// bone is white. None of them can be taken for another.
+    #[test]
+    fn muscles_vessels_and_bone_are_told_apart() {
+        let window = Window {
+            center: 40.0,
+            width: 400.0,
+        };
+        let look = Preset::CtMuscles.look(window).unwrap();
+        // Hundreds of HU: tissue, contrast medium in the abdomen, compact bone.
+        for hu in [-1000.0, -100.0, 0.0, 60.0, 90.0] {
+            assert!(look.transfer.at(hu)[3] < 0.01, "{hu}");
+        }
+        // Fat hides nothing. A hundred millimetres of muscle are a veil.
+        assert_eq!(look.transfer.at(-60.0)[3], 0.0);
+        let clear = (1.0 - look.transfer.at(60.0)[3]).powi(100);
+        assert!((0.6..0.85).contains(&clear), "{clear}");
+        for hu in [250.0, 300.0, 350.0] {
+            let [r, g, b, _] = look.transfer.at(hu);
+            assert!(r > 1.5 * g && r > 3.0 * b, "{hu}: {r} {g} {b}");
+        }
+        for hu in [600.0, 1000.0, 3000.0] {
+            let [r, g, b, opacity] = look.transfer.at(hu);
+            assert!(r.min(g).min(b) > 0.95 && opacity > 0.95, "{hu}");
+        }
+    }
 
     fn point(value: f32, opacity: f32) -> TransferPoint {
         TransferPoint {

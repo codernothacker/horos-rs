@@ -120,7 +120,9 @@ fn saved_rois_are_a_body_that_can_be_measured() {
 
     // It is green, and in front of everything there.
     let middle = [AXIS[0], AXIS[1], 106.0];
-    scene(&mut p, tab).look_from(ViewFrom::Anterior);
+    let s = scene(&mut p, tab);
+    s.look_from(ViewFrom::Anterior);
+    s.curve.light = super::curve::Light::default();
     p.step();
     until(&mut p, "the picture", settled);
     let [r, g, b] = pixel(&mut p, tab, middle);

@@ -263,6 +263,9 @@ fn both_series_equal_the_reference_and_are_in_their_places() {
             s.mode = mode;
             // Glass, so that the PET is seen in the body.
             if mode == Mode::Volume {
+                // Without yellow, which is for the PET here.
+                let bone = viewer_render::Preset::CtBone;
+                s.curve = super::curve::Curve::of(bone, s.look.window).unwrap();
                 s.curve.set_window(Levels {
                     center: 700.0,
                     width: 600.0,
