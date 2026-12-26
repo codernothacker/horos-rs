@@ -723,3 +723,66 @@ fn a_report_never_takes_the_patient_of_a_merged_study() {
     let error = new_report(&library, &drafts, wish).err().unwrap();
     assert!(error.contains("merged into this one"), "{error}");
 }
+
+/// Also when they were imported for a study that is merged into the one of the page. The
+/// answer comes later, as the window does not wait for the database.
+#[test]
+fn a_page_is_read_again_after_an_import() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    quiet(&mut p);
+    let library = app(&mut p).library().unwrap().clone();
+    let shown = study(&mut p).id;
+    let [other, stranger] = [1, 2].map(|i| app(&mut p).browser.row(i).unwrap().id);
+    library.merge_studies(shown, &[other]).unwrap();
+    app(&mut p).request(Request::To(Kind::Report, Command::Reports(shown)));
+    until(&mut p, "tab", |a| {
+        !a.features.report.pages.is_empty() && a.features.report.settled()
+    });
+    let imported = |p: &mut Program, study| {
+        app(p).with_features(|f, cx| f.get_mut(Kind::Report).imported(&[study], cx));
+    };
+    library.set_study_comment(shown, "Later").unwrap();
+    imported(&mut p, stranger);
+    p.run_steps(20);
+    assert_ne!(page(app(&mut p)).comment(), Some("Later"));
+    imported(&mut p, other);
+    until(&mut p, "the page", |a| page(a).comment() == Some("Later"));
+}
+
+/// Each batch of an import is told to all features. While it goes on, an answer of the database
+/// can take seconds, and the window would stand still. An open study asks in the background.
+#[test]
+fn an_import_does_not_ask_the_database_on_the_windows_thread() {
+    use viewer_library::questions_of_this_thread as asked;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    quiet(&mut p);
+    let ids: Vec<StudyId> = (0..3)
+        .map(|i| app(&mut p).browser.row(i).unwrap().id)
+        .collect();
+    let tell = |p: &mut Program| {
+        let before = asked();
+        app(p).with_features(|f, cx| {
+            for kind in Kind::ALL {
+                f.get_mut(*kind).imported(&ids, cx);
+            }
+        });
+        asked() - before
+    };
+    assert_eq!(tell(&mut p), 0);
+    // Nor for an open page of a report.
+    show(&mut p);
+    assert_eq!(tell(&mut p), 0);
+    until(&mut p, "the page", |a| a.features.report.settled());
+    // And neither does anything else while files are imported.
+    app(&mut p).open(ids[0], None);
+    until(&mut p, "the study", |a| a.pictures_ready());
+    let more = folder.path().join("more");
+    make_test_data::browser::make_some(&more, 40).unwrap();
+    let before = asked();
+    app(&mut p).import(vec![more]);
+    until(&mut p, "import", |a| a.report.is_some());
+    p.run_steps(20);
+    assert_eq!(asked() - before, 0);
+}

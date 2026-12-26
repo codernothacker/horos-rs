@@ -72,7 +72,7 @@ pub use import::{
     FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary, MADE,
     Received, StopReason, WatchOptions,
 };
-pub use inner::FilesHeld;
+pub use inner::{FilesHeld, questions_of_this_thread};
 pub use library::Library;
 pub use model::*;
 pub use objects::ObjectRow;
