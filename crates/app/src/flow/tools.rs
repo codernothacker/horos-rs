@@ -373,6 +373,7 @@ fn legs() -> Vec<Box<dyn Step>> {
             begin: |stage, app, _| {
                 let how = crate::viewer::less::How {
                     limits: Some(viewer_engine::Limits::default()),
+                    ..Default::default()
                 };
                 stage.view_mut(app)?.content_in(1)?.set_less(Some(how));
                 Ok(())

@@ -27,6 +27,7 @@ mod fit;
 mod layout;
 mod less;
 mod loader;
+mod mix;
 mod order;
 mod own;
 mod pair;
@@ -67,6 +68,7 @@ pub use fit::{Corner, FitLine, Fitted, fit_text};
 pub use layout::{Grid, Rect, Tiling};
 pub use less::{Limits, OUTSIDE, less_series};
 pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
+pub use mix::{Primary, Steps, series_as_colour, times_series};
 pub use order::{SortBy, SortKey, sorted};
 pub use own::{
     ColorStop, LONGEST_NAME, MOST_OWN, Own, OwnColorTable, OwnOpacityTable, OwnWindow, Texts,

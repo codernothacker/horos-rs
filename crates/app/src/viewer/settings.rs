@@ -2,6 +2,7 @@ use super::hanging::Protocols;
 use super::link::SyncBy;
 use super::magnifier::Magnifier;
 use super::mouse::{Buttons, Scrolling};
+use super::pet::PetDefaults;
 use super::true_size::Measured;
 use crate::toolbar::Look;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,8 @@ pub struct Settings {
     pub overlays: bool,
     /// The shutters of the files are on. A tile can have its own choice.
     pub shutter: bool,
+    /// How PET begins.
+    pub pet: PetDefaults,
     /// Smooth pixels, or squares.
     pub smooth: bool,
     pub rois: crate::roi::Settings,
@@ -84,6 +87,7 @@ impl Default for Settings {
             reference_ends: false,
             overlays: true,
             shutter: true,
+            pet: PetDefaults::default(),
             smooth: true,
             rois: Default::default(),
             cine_rate: Cine::DEFAULT_RATE,

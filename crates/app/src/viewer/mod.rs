@@ -41,6 +41,9 @@ mod pair;
 mod pair_tests;
 #[cfg(test)]
 mod patients_tests;
+pub mod pet;
+#[cfg(test)]
+mod pet_tests;
 mod phases;
 #[cfg(test)]
 mod phases_tests;
@@ -581,6 +584,7 @@ impl StudyView {
                         }
                         if before.is_none() {
                             content.middle_soon = !has_a_place && content.may_begin_inside();
+                            content.pet_soon = true;
                             new = Some((content.row.id, i));
                         }
                         if let Some((_, kept)) = before {
@@ -931,6 +935,7 @@ impl StudyView {
         if std::mem::take(&mut self.library_changed) {
             cx.requests.push(ViewRequest::LibraryChanged);
         }
+        self.begin_pets(&cx.settings.pet);
         self.follow_protocol(cx);
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {

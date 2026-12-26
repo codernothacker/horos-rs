@@ -178,10 +178,7 @@ impl Content {
             let scale = f64::from(ui.pixels_per_point());
             let command = match drag.tool {
                 MouseTool::Window if self.window_over(by) => None,
-                MouseTool::Window => Some(Command::DragWindow {
-                    dx: by.x.into(),
-                    dy: by.y.into(),
-                }),
+                MouseTool::Window => Some(self.drag_window(by.x.into(), by.y.into())),
                 MouseTool::Move => Some(Command::Pan {
                     dx: f64::from(by.x) * scale,
                     dy: f64::from(by.y) * scale,

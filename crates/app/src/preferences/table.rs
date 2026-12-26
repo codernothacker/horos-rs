@@ -9,6 +9,7 @@ use crate::print::printer::SIZES;
 use crate::roi::Names;
 use crate::settings::Settings;
 use crate::settings::file::Group;
+use crate::viewer::pet::{ALONE, ON_TOP, OPACITIES};
 use crate::viewer::{Level, MouseTool, SyncBy};
 
 pub struct Entry {
@@ -191,6 +192,17 @@ macro_rules! choice {
     };
 }
 
+/// One of the names of a list.
+macro_rules! table {
+    ($name:literal, $words:literal, $names:ident, $($field:ident).+) => {
+        entry(Section::Images, $name, $words, "", What::Choice(Choice {
+            names: $names,
+            get: |s| $names.iter().position(|n| *n == s.$($field).+).unwrap_or(0),
+            set: |s, i| s.$($field).+ = $names[i].into(),
+        }))
+    };
+}
+
 macro_rules! page {
     ($section:ident, $name:literal, $words:literal, $hint:literal, $page:ident) => {
         entry(
@@ -258,6 +270,21 @@ pub static ENTRIES: &[Entry] = &[
         viewer.smooth),
     switch!(Images, "Use the VOI LUT of the files", "window lookup table",
         "Otherwise the window level and width of the files.", viewer.use_voi_lut),
+    switch!(Images, "PET begins with a window in SUV", "positron nuclear uptake",
+        "Where the files say what is needed for it. Otherwise with the window of the file.",
+        viewer.pet.in_suv),
+    number!(Images, "This window begins at", "PET SUV minimum lower",
+        "Also the lower end that stays while the window is dragged.",
+        viewer.pet.from: f64, [0.0, 100.0], 0.05, " SUV"),
+    number!(Images, "This window ends at", "PET SUV maximum upper", "",
+        viewer.pet.to: f64, [0.1, 1000.0], 0.05, " SUV"),
+    switch!(Images, "Dragging moves only the upper end of the window of PET",
+        "window level width minimum fixed SUV", "", viewer.pet.fixed_minimum),
+    table!("Colours of PET alone", "color table CLUT inverse black white", ALONE, viewer.pet.alone),
+    table!("Colours of PET over other images", "color table CLUT fusion", ON_TOP,
+        viewer.pet.on_top),
+    table!("Opacity of PET over other images", "fusion blending transparency table", OPACITIES,
+        viewer.pet.opacity),
     switch!(Images, "Lines where the active image cuts the others", "reference cross", "",
         viewer.reference_lines),
     switch!(Images, "Lines of its first and last image too", "reference", "",

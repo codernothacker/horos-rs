@@ -206,6 +206,7 @@ impl Mpr {
             needs_gpu: self.has_gpu,
             room,
             start: start(&cx.settings.mpr),
+            pet: &cx.settings.viewer.pet,
             post,
         };
         Some(work(self.windows.get_mut(&tab)?, &env))
@@ -223,6 +224,7 @@ impl Mpr {
                 needs_gpu: self.has_gpu,
                 room,
                 start: start(&cx.settings.mpr),
+                pet: &cx.settings.viewer.pet,
                 post,
             };
             self.windows
@@ -330,6 +332,7 @@ impl Feature for Mpr {
                 needs_gpu: self.has_gpu,
                 room,
                 start: start(&cx.settings.mpr),
+                pet: &cx.settings.viewer.pet,
                 post,
             },
             hide_identity: cx.settings.viewer.hide_identity,
@@ -418,6 +421,7 @@ impl Feature for Mpr {
             needs_gpu: self.has_gpu,
             room,
             start: start(&cx.settings.mpr),
+            pet: &cx.settings.viewer.pet,
             post,
         };
         for window in saved {

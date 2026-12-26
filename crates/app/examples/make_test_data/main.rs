@@ -73,7 +73,7 @@ fn main() {
         }
         Some("output") => Some(output::make(&folder)),
         Some("report") => Some(report::make(&folder)),
-        Some("tools" | "images") => Some(tools::make(&folder)),
+        Some("tools" | "images" | "pet") => Some(tools::make(&folder)),
         Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
         Some("contours") => Some(contours::make(&folder)),
         Some("shutter") => Some(shutter::make(&folder)),

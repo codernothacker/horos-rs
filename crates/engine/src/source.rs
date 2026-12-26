@@ -107,6 +107,8 @@ pub struct FrameHeader {
     /// Factor from the returned pixel values to SUVbw, when it is known. It is 1 when they
     /// are SUV already.
     pub suv_factor: Option<f64>,
+    /// Of a PET: why there is no factor.
+    pub suv_fault: Option<Arc<str>>,
     /// Windows of the file, in the unit of the returned pixel values.
     pub presets: Vec<WindowPreset>,
     /// The pixels are decoded to colour.
@@ -144,6 +146,10 @@ pub enum JoinedHow {
     Less,
     /// Only what lies between limits is left of the difference.
     LessWithinLimits,
+    /// The image is multiplied by it.
+    Times,
+    /// It is one of the three colours of the image.
+    Colour,
 }
 
 impl Default for FrameHeader {
@@ -162,6 +168,7 @@ impl Default for FrameHeader {
             slice_location: None,
             unit: PixelUnit::Unspecified,
             suv_factor: None,
+            suv_fault: None,
             presets: Vec::new(),
             color: false,
             shutter: None,
@@ -352,6 +359,7 @@ struct OpenFile {
     header: Arc<FileHeader>,
     /// Factor to SUVbw, and whether the values are SUVbw already.
     suv: Option<(f64, bool)>,
+    suv_fault: Option<Arc<str>>,
 }
 
 type Opening = Arc<OnceLock<Result<Arc<OpenFile>, LoadError>>>;
@@ -479,6 +487,7 @@ impl DicomSource {
                 Some(_) => Some(1.0),
                 None => open.suv.map(|(factor, _)| factor),
             },
+            suv_fault: open.suv_fault.clone(),
             presets,
             color: image.photometric.is_color(),
             shutter,
@@ -557,6 +566,12 @@ fn suv_window(window: Window, function: VoiFunction, factor: f64) -> Windowing {
 impl OpenFile {
     fn new(file: DicomFile) -> Self {
         let m = file.metadata();
+        let suv = (m.modality.as_deref() == Some("PT")).then(|| file.suv_factor());
+        let (suv, suv_fault) = match suv {
+            None => (None, None),
+            Some(Ok(s)) => (Some((s.factor, s.basis == SuvBasis::AlreadySuv)), None),
+            Some(Err(e)) => (None, Some(e.to_string().into())),
+        };
         let mut open = Self {
             header: Arc::new(FileHeader {
                 study_uid: m.study_instance_uid.clone(),
@@ -584,10 +599,8 @@ impl OpenFile {
                 lossy: m.lossy,
                 lossy_ratio: m.lossy_ratio,
             }),
-            suv: (m.modality.as_deref() == Some("PT"))
-                .then(|| file.suv_factor().ok())
-                .flatten()
-                .map(|s| (s.factor, s.basis == SuvBasis::AlreadySuv)),
+            suv,
+            suv_fault,
             file,
         };
         let cine = open.cine();
