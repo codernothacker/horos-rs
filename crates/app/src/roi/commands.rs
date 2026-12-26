@@ -12,6 +12,7 @@ use crate::tasks::{Bus, Message};
 use crate::theme;
 use crate::viewer;
 use eframe::egui::{self, Button, DragValue, Ui};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use viewer_library::SeriesId;
@@ -365,33 +366,31 @@ impl Rois {
     /// What is about all ROIs of the series, as in Horos.
     pub(super) fn all_entries(&mut self, ui: &mut Ui) {
         let edits = self.can_edit();
-        let one = !self.editor.selection().is_empty();
+        let some = !self.editor.selection().is_empty();
         if ui.button("Select All ROIs in this Series").clicked() {
             self.select_series(ui);
         }
         let named = Button::new("Delete All ROIs with the Same Name");
-        if ui.add_enabled(one && edits, named).clicked() {
-            let name = self.selected_name();
-            self.remove_series(ui, name.as_deref());
+        if ui.add_enabled(some && edits, named).clicked() {
+            self.remove_named(ui);
         }
         let all = Button::new("Delete All ROIs in this Series");
         if ui.add_enabled(edits, all).clicked() {
-            self.remove_series(ui, None);
+            self.remove_series(ui);
         }
     }
 
-    /// Of all images of the active series, or those with this name.
-    fn of_series(&mut self, name: Option<&str>) -> Vec<(RoiId, Arc<Roi>)> {
+    /// Of all images of the active series.
+    fn of_series(&mut self) -> Vec<(RoiId, Arc<Roi>)> {
         let images = self.active_series().map(|s| s.1).unwrap_or_default();
         let rois = images.into_iter().flat_map(|key| self.document.rois(key));
-        let named = rois.filter(|(_, roi)| name.is_none_or(|n| roi.name == n));
-        named.map(|(id, roi)| (id, Arc::clone(roi))).collect()
+        rois.map(|(id, roi)| (id, Arc::clone(roi))).collect()
     }
 
     /// "Select All ROIs in this Series".
     pub fn select_series(&mut self, ui: &Ui) {
         self.finish_form();
-        let rois = self.of_series(None);
+        let rois = self.of_series();
         let ids: Vec<RoiId> = rois
             .iter()
             .filter(|r| r.1.selectable)
@@ -404,24 +403,48 @@ impl Rois {
             self.set_tool(Some(Tool::Select));
         }
         let images = ids.iter().filter_map(|id| self.document.image_of(*id));
-        let images = images.collect::<std::collections::BTreeSet<_>>().len();
+        let images = images.collect::<BTreeSet<_>>().len();
         let rois = crate::browser::words::count(ids.len() as u64, "ROI", "ROIs");
         let images = crate::browser::words::count(images as u64, "image", "images");
         self.tell(ui, format!("{rois} on {images} selected."));
         self.editor.select(ids);
     }
 
-    /// "Delete All ROIs in this Series", or those with this name. Those that are locked stay.
-    pub fn remove_series(&mut self, ui: &Ui, name: Option<&str>) {
+    /// "Delete All ROIs in this Series".
+    pub fn remove_series(&mut self, ui: &Ui) {
+        let rois = self.of_series();
+        self.remove_unlocked(ui, rois, "");
+    }
+
+    /// "Delete All ROIs with the Same Name", for the names of all that are selected.
+    pub fn remove_named(&mut self, ui: &Ui) {
+        let selected = self.editor.selection().iter();
+        let selected = selected.filter_map(|id| self.document.get(*id));
+        let names: BTreeSet<String> = selected.map(|roi| roi.name.clone()).collect();
+        if names.is_empty() {
+            return self.tell(ui, "Select an ROI with this name first.");
+        }
+        let mut rois = self.of_series();
+        rois.retain(|(_, roi)| names.contains(&roi.name));
+        let said = names.iter().map(|name| match name.as_str() {
+            "" => "without a name".to_owned(),
+            name => format!("\u{201c}{name}\u{201d}"),
+        });
+        let said = format!(" ({})", said.collect::<Vec<_>>().join(", "));
+        self.remove_unlocked(ui, rois, &said);
+    }
+
+    /// Those that are locked stay. `which` is said behind the number.
+    fn remove_unlocked(&mut self, ui: &Ui, rois: Vec<(RoiId, Arc<Roi>)>, which: &str) {
         if let Some(why) = self.refusal() {
             return self.tell(ui, why);
         }
-        let rois = self.of_series(name);
         let ids: Vec<RoiId> = rois.iter().filter(|r| !r.1.locked).map(|r| r.0).collect();
         let kept = rois.len() - ids.len();
         if ids.is_empty() {
             let why = match kept {
-                0 => "There are no ROIs in this series.",
+                0 if which.is_empty() => "There are no ROIs in this series.",
+                0 => "There are no ROIs with this name in this series.",
                 _ => "All of these ROIs are locked.",
             };
             return self.tell(ui, why);
@@ -430,8 +453,9 @@ impl Rois {
             let why = "These ROIs are too large to be brought back. Delete some of them first.";
             return self.tell(ui, why);
         }
-        let mut done =
-            crate::browser::words::count(ids.len() as u64, "ROI is", "ROIs are") + " deleted.";
+        let mut done = crate::browser::words::count(ids.len() as u64, "ROI", "ROIs") + which;
+        done += if ids.len() == 1 { " is" } else { " are" };
+        done += " deleted.";
         if kept > 0 {
             done += &format!(" {kept} locked stay.");
         }

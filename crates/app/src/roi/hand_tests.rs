@@ -703,10 +703,57 @@ fn all_rois_of_the_series_are_deleted_and_come_back() {
     command(&mut p, |r, ui| {
         r.select_series(ui);
         assert_eq!(r.editor.selection().len(), 3);
-        // The name of the one that is selected.
-        r.remove_series(ui, Some("Aorta"));
+        // The names of those that are selected, here of the first one.
+        r.editor.select(Vec::new());
+        r.remove_named(ui);
+        assert_eq!(
+            r.document
+                .images()
+                .map(|k| r.document.rois(k).count())
+                .sum::<usize>(),
+            3
+        );
+    });
+    p.run_steps(2);
+    assert!(has(
+        &on_image(&mut p),
+        "Select an ROI with this name first."
+    ));
+    // One that is gone has no name, and that is not the name of all.
+    command(&mut p, |r, ui| {
+        let on = r.active_canvas().unwrap().key;
+        let ids: Vec<_> = r.document.rois(on).map(|x| x.0).collect();
+        viewer_roi_tools::edit::remove(&mut r.document, &ids).unwrap();
+        r.editor.select(ids);
+        r.remove_named(ui);
+    });
+    assert_eq!(count(&mut p), 2);
+    rois(&mut p).document.undo();
+    let select = |r: &mut super::Rois, names: &[&str]| {
+        let all: Vec<_> = r.document.images().collect();
+        let all = all.iter().flat_map(|k| r.document.rois(*k));
+        let ids = all
+            .filter(|x| names.contains(&x.1.name.as_str()))
+            .map(|x| x.0);
+        let ids: Vec<_> = ids.collect();
+        r.editor.select(ids);
+    };
+    command(&mut p, |r, ui| {
+        select(r, &["Aorta", "Liver"]);
+        r.remove_named(ui);
+    });
+    assert_eq!(count(&mut p), 0);
+    rois(&mut p).document.undo();
+    command(&mut p, |r, ui| {
+        select(r, &["Aorta"]);
+        let first = r.editor.selection().iter().next().copied();
+        r.editor.select(first);
+        r.remove_named(ui);
     });
     assert_eq!(count(&mut p), 1);
+    p.run_steps(2);
+    let said = "2 ROIs (\u{201c}Aorta\u{201d}) are deleted.";
+    assert!(has(&on_image(&mut p), said), "{:?}", on_image(&mut p));
     assert!(rois(&mut p).undoes());
     rois(&mut p).document.undo();
     assert_eq!(count(&mut p), 3);
@@ -717,7 +764,7 @@ fn all_rois_of_the_series_are_deleted_and_come_back() {
         let ids: Vec<_> = r.document.rois(on).map(|x| x.0).collect();
         viewer_roi_tools::edit::set_locked(&mut r.document, &ids, true).unwrap();
         r.set_tool(None);
-        r.remove_series(ui, None);
+        r.remove_series(ui);
     });
     assert_eq!(count(&mut p), 1);
     p.run_steps(2);
