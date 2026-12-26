@@ -62,12 +62,23 @@ impl Way {
         self.press(to, button, keys, false);
     }
 
-    pub fn click(&mut self, at: Pos2, button: Button, times: usize) {
+    pub fn click(&mut self, at: Pos2, button: Button) {
         self.move_to(at, Modifiers::NONE);
-        for _ in 0..times {
-            self.press(at, button, Modifiers::NONE, true);
-            self.press(at, button, Modifiers::NONE, false);
-        }
+        self.press(at, button, Modifiers::NONE, true);
+        self.press(at, button, Modifiers::NONE, false);
+    }
+
+    /// In one frame, as slow machines would make two clicks of it.
+    pub fn double_click(&mut self, at: Pos2) {
+        self.move_to(at, Modifiers::NONE);
+        let click = |pressed| Event::PointerButton {
+            pos: at,
+            button: Button::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let events = [true, false, true, false].map(click);
+        self.at(Modifiers::NONE, events.into());
     }
 
     pub fn wheel(&mut self, at: Pos2, notches: i32, keys: Modifiers) {
@@ -141,6 +152,8 @@ struct Hand {
     go: Go,
     check: Check,
     way: std::vec::IntoIter<Moment>,
+    /// Clicks of the step before are no part of a double click of this one.
+    from: f64,
     /// Frames after the last one of the way.
     rest: u32,
     before: Seen,
@@ -153,6 +166,7 @@ fn hand(name: &'static str, go: Go, check: Check) -> Box<dyn Step> {
         go,
         check,
         way: Vec::new().into_iter(),
+        from: 0.0,
         rest: 0,
         before: Seen::default(),
         after: Seen::default(),
@@ -184,6 +198,7 @@ impl Step for Hand {
         (self.go)(stage, app, &mut way)?;
         self.way = way.moments();
         self.rest = 0;
+        self.from = ctx.input(|i| i.time) + APART;
         Ok(())
     }
 
@@ -194,6 +209,9 @@ impl Step for Hand {
         ctx: &egui::Context,
     ) -> Result<bool, String> {
         ctx.request_repaint();
+        if ctx.input(|i| i.time) < self.from {
+            return Ok(false);
+        }
         if let Some(now) = self.way.next() {
             stage.input();
             now.send(ctx);
@@ -244,14 +262,17 @@ fn center(v: &ViewTransform) -> Vec2 {
     pos2(v.center[0] as f32, v.center[1] as f32).to_vec2()
 }
 
-/// Both images have moved by the same way, and nothing else has changed.
+/// Both images have moved by the same way, and nothing else of the first one has changed. The
+/// second one takes its size, too, and with it the exact place.
 fn both_moved(a: &Seen, b: &Seen) -> bool {
     let by = |i: usize| center(&b.views[i]) - center(&a.views[i]);
     by(0).length() > 3.0
-        && (by(0) - by(1)).length() < 0.1
+        && (by(0) - by(1)).length() < 0.5
         && a.windows == b.windows
         && a.images == b.images
-        && (a.views[0].zoom - b.views[0].zoom).abs() < 1e-9
+        && [0, 1]
+            .iter()
+            .all(|i| (b.views[*i].zoom - a.views[0].zoom).abs() < 1e-9)
 }
 
 fn lengths(seen: &Seen) -> Vec<[Point; 2]> {
@@ -275,6 +296,9 @@ fn near(a: Point, b: [f64; 2]) -> bool {
     // A step of the pointer is less than a pixel of the image here.
     (a.x - b[0]).abs() < 1.0 && (a.y - b[1]).abs() < 1.0
 }
+
+/// Longer than a double or triple click, in seconds.
+const APART: f64 = 0.8;
 
 const LEFT: (Button, Modifiers) = (Button::Primary, Modifiers::NONE);
 
@@ -344,7 +368,7 @@ fn viewer_steps() -> Vec<Box<dyn Step>> {
         hand(
             "double-click",
             |stage, app, way| {
-                way.click(at(stage, app, [60.0, 60.0])?, Button::Primary, 2);
+                way.double_click(at(stage, app, [60.0, 60.0])?);
                 Ok(())
             },
             |a, b| want(!a.alone && b.alone, "one tile alone", a, b),
@@ -352,7 +376,7 @@ fn viewer_steps() -> Vec<Box<dyn Step>> {
         hand(
             "double-click-again",
             |stage, app, way| {
-                way.click(at(stage, app, [60.0, 60.0])?, Button::Primary, 2);
+                way.double_click(at(stage, app, [60.0, 60.0])?);
                 Ok(())
             },
             |a, b| want(a.alone && !b.alone, "all tiles again", a, b),
@@ -360,7 +384,7 @@ fn viewer_steps() -> Vec<Box<dyn Step>> {
         hand(
             "menu-on-an-image",
             |stage, app, way| {
-                way.click(at(stage, app, [40.0, 40.0])?, Button::Secondary, 1);
+                way.click(at(stage, app, [40.0, 40.0])?, Button::Secondary);
                 Ok(())
             },
             |a, b| want(b.menu && a.views == b.views, "a menu", a, b),
@@ -455,7 +479,7 @@ fn roi_steps() -> Vec<Box<dyn Step>> {
         hand(
             "menu-on-an-roi",
             |stage, app, way| {
-                way.click(at(stage, app, [55.0, 67.5])?, Button::Secondary, 1);
+                way.click(at(stage, app, [55.0, 67.5])?, Button::Secondary);
                 Ok(())
             },
             |a, b| want(b.menu && a.rois == b.rois, "a menu", a, b),

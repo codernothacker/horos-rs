@@ -174,9 +174,9 @@ fn way(view: &StudyView, tile: usize, hold: &[String], moves: &[Gesture]) -> Res
         match *gesture {
             Gesture::Drag([from, to]) => way.drag(at(from)?, at(to)?, Primary, keys),
             Gesture::RightDrag([from, to]) => way.drag(at(from)?, at(to)?, Secondary, keys),
-            Gesture::Click(p) => way.click(at(p)?, Primary, 1),
-            Gesture::RightClick(p) => way.click(at(p)?, Secondary, 1),
-            Gesture::DoubleClick(p) => way.click(at(p)?, Primary, 2),
+            Gesture::Click(p) => way.click(at(p)?, Primary),
+            Gesture::RightClick(p) => way.click(at(p)?, Secondary),
+            Gesture::DoubleClick(p) => way.double_click(at(p)?),
             Gesture::Wheel(p, notches) => way.wheel(at(p)?, notches, keys),
             Gesture::Key(key) => way.key(key, egui::Modifiers::NONE),
         }
