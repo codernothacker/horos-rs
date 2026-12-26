@@ -3,6 +3,7 @@
 use super::fusion::{Over, Slice, Wanted};
 use super::gpu::{Fused, Gfx, OnTop, TileGpu, TilePaint, Upload, has_room, is_short_of_memory};
 use super::made::{Maker, Recipe};
+use super::text::Choice;
 use super::tile::State;
 use crate::tasks::lock;
 use eframe::egui::{Rect, Ui};
@@ -93,6 +94,8 @@ pub struct Cell {
     pub notice: Option<[f32; 2]>,
     /// Texts and their places.
     pub written: Vec<(String, Rect)>,
+    /// Those that something can be chosen with.
+    pub choices: Vec<(Choice, Rect)>,
 }
 
 impl Cell {

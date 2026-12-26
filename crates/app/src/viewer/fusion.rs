@@ -452,12 +452,16 @@ impl Content {
         let window = window.replace(' ', "\u{a0}").replace("\u{a0}WW", " WW");
         let middle = shown.frame.header.slab.as_ref().filter(|s| s.images > 1);
         let middle = middle.map_or("", |_| ", in the middle of the slab");
-        let text = format!("{name} on top, {opacity}{middle}  {window}");
+        let text = format!("{name} on top, {opacity}{middle}");
+        let whole = format!("{text}\n{window}");
         let text = match self.is_flat() {
             true => format!("Flattened: {name} is in the pixels"),
             false => text,
         };
-        let mut hint = vec![text.clone()];
+        let mut hint = vec![match self.is_flat() {
+            true => text.clone(),
+            false => whole,
+        }];
         hint.extend(notes(volume));
         let hint = hint.join("\n");
         let mut marks = vec![Mark {
@@ -487,6 +491,18 @@ impl Content {
             });
         }
         marks
+    }
+
+    /// The window of the series on top, for above that of the image.
+    pub(super) fn window_on_top(&self, cell: &Cell) -> Option<String> {
+        let over = self.over.as_ref()?;
+        let laid = cell.slice()?.laid();
+        let is_seen = matches!(laid, Laid::Shown | Laid::Despite(_));
+        if !is_seen || self.is_flat() || self.changes.less.is_some() {
+            return None;
+        }
+        let window = unit_of(over.volume()?).window(over.look.as_ref()?.window);
+        Some(format!("{} {window}", over.row.modality))
     }
 
     /// The choice of the user is needed because of an image on the screen.

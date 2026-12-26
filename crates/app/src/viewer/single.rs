@@ -3,7 +3,7 @@
 use super::cine::clock;
 use super::key_images::KeyImages;
 use super::mouse::Buttons;
-use super::tile::TileInput;
+use super::tile::{ActiveMark, TileInput};
 use super::{Content, Gfx, Settings, Tile};
 use eframe::egui::{Rect, Response, Ui};
 use std::sync::Arc;
@@ -53,7 +53,7 @@ impl Single {
             gfx,
             settings,
             active: false,
-            mark_active: false,
+            mark: ActiveMark::None,
             title: None,
         };
         self.0.draw(ui, rect, response, &input);

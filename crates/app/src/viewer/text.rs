@@ -1,6 +1,7 @@
 //! Text on images.
 
 use super::Settings;
+use super::settings::Annotations;
 use crate::look::{self, Weight};
 use crate::theme::{self, font};
 use eframe::egui::text::{LayoutJob, TextWrapping};
@@ -88,6 +89,8 @@ pub struct Title {
     pub other: f32,
     /// Of merged studies: each image says itself which study and whose it is.
     pub by_image: bool,
+    /// The images differ by their series and not by the day, so that is large.
+    pub series_first: bool,
 }
 
 impl Title {
@@ -200,6 +203,8 @@ pub struct ImageText<'a> {
     pub series: String,
     /// What floats above the images.
     pub obstacles: Vec<Rect>,
+    /// Where the image begins, which can be beside the controls at the top.
+    pub above: f32,
     /// Where the lowest text ends at most.
     pub line: f32,
     /// The texts are as large as for this width at most.
@@ -218,6 +223,13 @@ pub struct ImageText<'a> {
     pub covered: bool,
     /// The value under the pointer.
     pub probe: Option<String>,
+    /// Its place in the patient, where the short texts have room for it.
+    pub pointed: Option<String>,
+    /// The name of its window and of its table of colours, when they are not the plain ones.
+    pub preset: Option<String>,
+    pub clut: Option<String>,
+    /// The window of the series on top.
+    pub on_top: Option<String>,
     /// Lines above the others at the bottom left.
     pub more: Vec<AnnotationLine>,
     /// Places that something else needs, in points.
@@ -231,7 +243,53 @@ pub struct ImageText<'a> {
 /// Space between texts beside each other.
 const GAP: f64 = 6.0;
 
+/// What a click on a text lets the user choose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Window,
+    Clut,
+    Slab,
+    OnTop,
+}
+
+/// Which image of how many, or which of them are in a thick slab.
+pub fn image_number(header: &FrameHeader, viewport: &Viewport) -> String {
+    let (frame, count) = (viewport.state().frame, viewport.frame_count());
+    match header.slab.as_ref().and_then(|s| s.place(frame, count)) {
+        Some((images, thick)) => format!("{images} of {count}, {thick}"),
+        None => format!("{} of {count}", frame + 1),
+    }
+}
+
+/// Whether the texts say all about the thick slab, so that no notice is needed.
+pub fn tells_slab(header: &FrameHeader, settings: &Settings) -> bool {
+    if header.slab.as_ref().is_none_or(|s| s.is_unusual()) {
+        return false;
+    }
+    match settings.level() {
+        Annotations::Simple => true,
+        Annotations::Full => {
+            let modality = header.file.modality.as_deref();
+            settings
+                .own
+                .texts
+                .layout(modality)
+                .has(AnnotationField::Image)
+        }
+        _ => false,
+    }
+}
+
 impl ImageText<'_> {
+    /// The window with its name, and what stands above it.
+    pub fn about_window(&self, window: String) -> [Option<String>; 3] {
+        let window = match &self.preset {
+            Some(name) => format!("{name}, {window}"),
+            None => window,
+        };
+        [Some(window), self.on_top.clone(), self.clut.clone()]
+    }
+
     /// Returns every text that was drawn and its place.
     pub fn draw(&self, painter: &Painter, rect: Rect) -> Vec<(String, Rect)> {
         let Some(view) = self.viewport.view() else {
@@ -293,6 +351,11 @@ impl ImageText<'_> {
 
         if !self.repeated {
             let (label, places) = self.rulers(&out, rect, size, raised);
+            // The rulers have no words, but nothing may cover them either.
+            let bare = places
+                .iter()
+                .filter(|p| label.as_ref().is_none_or(|l| l.1 != **p));
+            written.extend(bare.map(|p| (String::new(), *p)));
             taken.extend(places);
             written.extend(label);
         }
@@ -326,6 +389,28 @@ impl ImageText<'_> {
             ] {
                 corner.clear();
             }
+        }
+        let window = annotation_field(AnnotationField::Window, &input);
+        for corner in [
+            &mut top_left,
+            &mut top_right,
+            &mut bottom_left,
+            &mut bottom_right,
+        ] {
+            let is_window = |l: &AnnotationLine| Some(&l.text) == window.as_ref();
+            let Some(at) = corner.iter().position(is_window) else {
+                continue;
+            };
+            let line = corner.remove(at);
+            let all = self.about_window(line.text).into_iter().flatten();
+            // From below as in the other corner.
+            // The window itself is left out last of them.
+            let all = all.enumerate().map(|(i, text)| AnnotationLine {
+                text,
+                rank: if i == 0 { line.rank } else { 5 },
+            });
+            let all: Vec<_> = all.collect();
+            corner.splice(at..at, all.into_iter().rev());
         }
         // What it says must be readable as a whole, for example why there is no SUV.
         let more = self.more.iter().flat_map(|l| {
@@ -450,11 +535,24 @@ impl ImageText<'_> {
             top += height;
         }
 
+        let series_first = title.series_first && !self.series.trim().is_empty();
         // When, at the other side, or below where both have no room.
         let mut left = inner.left();
         let mut room = whole;
         if !self.repeated {
-            let day = line(&title.title, large, Weight::Bold, white, whole - 24.0);
+            let day = if series_first {
+                let large = large * 0.8;
+                let wide = |words: &str| {
+                    let galley = line(words, large, Weight::Bold, white, f32::INFINITY);
+                    galley.size().x
+                };
+                // Beside the name, when at least half of the width is left there.
+                let room = (whole - widest - 52.0).max(whole * 0.5).min(whole - 24.0);
+                let series = without_middle(&self.series, room, wide);
+                line(&series, large, Weight::Bold, white, whole - 24.0)
+            } else {
+                line(&title.title, large, Weight::Bold, white, whole - 24.0)
+            };
             let dot = (large * 0.24).max(3.5);
             left += 2.0 * dot + large * 0.4;
             let beside = (widest + day.size().x + 48.0).max(title.other)
@@ -505,7 +603,12 @@ impl ImageText<'_> {
         let each = [AnnotationField::Lossy, AnnotationField::Instance];
         let fields = fields.iter().filter(|f| !self.repeated || each.contains(f));
         for field in fields {
-            lines.extend(annotation_field(*field, &input).map(|w| (w, Weight::Medium, dim)));
+            let text = annotation_field(*field, &input);
+            let all = match text {
+                Some(window) if *field == AnnotationField::Window => self.about_window(window),
+                text => [text, None, None],
+            };
+            lines.extend(all.into_iter().flatten().map(|w| (w, Weight::Medium, dim)));
             if *field == AnnotationField::Window {
                 // One line, of what has room beside the scale.
                 let mut words = slice_words(self.header, self.viewport);
@@ -515,15 +618,23 @@ impl ImageText<'_> {
                     galley.size().x
                 };
                 // Not as far as the letter of the side in the middle, which would go up for it.
-                let most = whole / 2.0 - self.right - 14.0;
+                // Nor into a control beside it, such as the dock, or all would go above that.
+                let end = low.right_bottom() - vec2(self.right, 0.0);
+                let beside = self.obstacles.iter().chain(&self.taken);
+                let beside = beside.filter(|r| {
+                    r.y_range().contains(end.y - 1.0)
+                        && r.right() + 100.0 < end.x
+                        && !r.is_negative()
+                });
+                let beside = beside.map(|r| end.x - r.right() - 12.0);
+                let most = beside.fold(whole / 2.0 - self.right - 40.0, f32::min);
                 while !words.is_empty() && wide(&words) > most {
                     words.pop();
                 }
                 lines.extend((!words.is_empty()).then(|| (words.join(", "), Weight::Medium, dim)));
             }
         }
-        let state = self.viewport.state();
-        let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
+        let number = image_number(self.header, self.viewport);
         lines.push((number, Weight::Semi, white));
         lines.extend(self.phase.clone().map(|words| (words, Weight::Semi, white)));
         // A mammogram of the left breast has an "R" at one edge too, so this is on every image.
@@ -564,11 +675,18 @@ impl ImageText<'_> {
             }
             let galley = line(&text, letter, Weight::Semi, white, whole);
             let mut inner = inner;
+            if align == Align2::CENTER_TOP {
+                *inner.top_mut() = inner.top().min(self.above + edge);
+            }
             if align == Align2::RIGHT_CENTER {
                 // Beside the bar with the colours.
                 *inner.right_mut() -= self.right;
             }
-            let place = align.anchor_size(align.pos_in_rect(&inner), galley.size());
+            let mut place = align.anchor_size(align.pos_in_rect(&inner), galley.size());
+            if matches!(align, Align2::CENTER_BOTTOM | Align2::CENTER_TOP) {
+                // Not so near to a text that it reads as its first word.
+                place = place.expand2(vec2(14.0, 0.0));
+            }
             let mut free = out.make_room(place, step, inner);
             if !out.is_free(free) {
                 free = out.make_room(place, -step, inner);
@@ -583,11 +701,16 @@ impl ImageText<'_> {
                 "Today" => format!("{}, ", title.day),
                 _ => String::new(),
             };
+            // The one of both that is not large.
+            let small = match series_first {
+                true => title.title.as_str(),
+                false => self.series.as_str(),
+            };
             let wide = |words: &str| {
                 let galley = line(words, body, Weight::Medium, dim, f32::INFINITY);
                 galley.size().x
             };
-            let series = without_middle(&self.series, room - wide(&day), wide);
+            let series = without_middle(small, room - wide(&day), wide);
             more.push(day + &series);
             let time = annotation_field(AnnotationField::ImageTime, &input);
             let day = self.header.file.study_date.as_deref().unwrap_or_default();
@@ -597,6 +720,7 @@ impl ImageText<'_> {
         more.extend(self.more.iter().map(|l| l.text.clone()));
         let last = more.len();
         more.extend(self.probe.clone().filter(|p| !p.trim().is_empty()));
+        more.extend(self.pointed.clone());
         for (i, words) in more.into_iter().enumerate() {
             let mut galley = line(&words, body, Weight::Medium, dim, room);
             if (first..last).contains(&i) && galley.elided {
@@ -654,8 +778,7 @@ impl ImageText<'_> {
             viewport: self.viewport,
             identity: Identity::Hide,
         };
-        let state = self.viewport.state();
-        let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
+        let number = image_number(self.header, self.viewport);
         let at = inner.right_bottom() - vec2(self.right, 0.0);
         out.put(at, Align2::RIGHT_BOTTOM, line(&number, BODY, white), white);
         let covered = self.covered.then_some(COVERED_BY_FILE);
@@ -757,6 +880,10 @@ impl ImageText<'_> {
             }
         }
         out.put(place.left_bottom(), Align2::LEFT_BOTTOM, label, color);
+        if let Some((_, text)) = out.written.last_mut() {
+            // Its line is as important as its length.
+            *text = text.union(Rect::from_points(&[a - vec2(0.0, 6.0), b]));
+        }
     }
 
     /// Below the middle of the image and at its left. Returns the text and the places.
@@ -847,18 +974,29 @@ impl Out<'_> {
         place
     }
 
-    /// Up, until nothing else is there.
-    fn dodge(&self, mut place: Rect) -> Rect {
-        for _ in 0..8 {
-            let near = place.expand(4.0);
-            let mut there = self.obstacles.iter().filter(|o| o.intersects(near));
-            let Some(top) = there.next().map(|o| o.top()) else {
-                break;
-            };
-            place = place.translate(vec2(0.0, top - 6.0 - place.bottom()));
-        }
-        place
+    fn dodge(&self, place: Rect) -> Rect {
+        aside(place, self.obstacles)
     }
+}
+
+/// Up, until nothing else is there. A little lower, when that is enough: between a wide bar and
+/// the edge of the window a few points decide.
+fn aside(mut place: Rect, obstacles: &[Rect]) -> Rect {
+    let hit = |at: Rect| obstacles.iter().find(|o| o.intersects(at));
+    if hit(place.expand(4.0)).is_none() {
+        return place;
+    }
+    let lower = [0.0, 2.0, 4.0, 6.0, 8.0].map(|by| place.translate(vec2(0.0, by)));
+    if let Some(lower) = lower.into_iter().find(|p| hit(p.expand(1.0)).is_none()) {
+        return lower;
+    }
+    for _ in 0..8 {
+        let Some(top) = hit(place.expand(4.0)).map(|o| o.top()) else {
+            break;
+        };
+        place = place.translate(vec2(0.0, top - 6.0 - place.bottom()));
+    }
+    place
 }
 
 /// A line with eleven marks, the first, middle and last of them longer.
@@ -877,7 +1015,21 @@ fn ruler(painter: &Painter, from: Pos2, to: Pos2) {
 
 #[cfg(test)]
 mod tests {
-    use super::without_middle;
+    use super::{aside, without_middle};
+    use eframe::egui::{Rect, pos2};
+
+    #[test]
+    fn a_block_goes_a_little_down_before_it_goes_far_up() {
+        let at = |x: [f32; 2], y: [f32; 2]| Rect::from_min_max(pos2(x[0], y[0]), pos2(x[1], y[1]));
+        let bar = at([60.0, 940.0], [480.0, 556.0]);
+        let block = at([820.0, 986.0], [554.0, 622.0]);
+        assert_eq!(aside(block, &[]), block);
+        let moved = aside(block, &[bar]);
+        assert!(moved.top() > bar.bottom() && moved.top() < bar.bottom() + 4.0);
+        // Not when that is in the way in earnest.
+        let dock = at([200.0, 900.0], [570.0, 630.0]);
+        assert_eq!(aside(block, &[bar, dock]).bottom(), bar.top() - 6.0);
+    }
 
     #[test]
     fn a_long_description_loses_its_middle() {

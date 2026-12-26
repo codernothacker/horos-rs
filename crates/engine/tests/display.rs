@@ -678,3 +678,42 @@ fn window_text_for_narrow_windows() {
     assert_eq!(text(0.25, 0.5), "WL: 0.2500 WW: 0.5000");
     assert_eq!(text(40.2, 350.7), "WL: 40 WW: 351");
 }
+
+#[test]
+fn the_function_of_the_file_is_told_and_can_be_left() {
+    let mut v = Viewport::new(1, [100.0, 100.0]);
+    let mut breast = image([10, 10]);
+    breast.function = VoiFunction::Sigmoid;
+    v.set_image(breast);
+    let header = FrameHeader::default();
+    let text = |v: &Viewport| {
+        let input = AnnotationInput {
+            header: &header,
+            viewport: v,
+            identity: Identity::Show,
+        };
+        annotation_field(AnnotationField::Window, &input).unwrap()
+    };
+    let before = v.windowing().unwrap();
+    let numbers = format!("WL: {} WW: {}", before.window.center, before.window.width);
+    assert_eq!(text(&v), format!("{numbers} SIGMOID"));
+
+    v.apply(v.with_sigmoid(false).unwrap());
+    let other = format!("{numbers} linear, not SIGMOID as in the file");
+    assert_eq!(text(&v), other);
+    let now = v.windowing().unwrap();
+    assert_eq!(
+        (now.window, now.function),
+        (before.window, VoiFunction::Linear)
+    );
+    // Also when it was lost with another window.
+    v.apply(Command::SetWindow(WindowChoice::Default));
+    v.apply(Command::SetWindowValues(before.window));
+    assert_eq!(text(&v), other);
+
+    v.apply(v.with_sigmoid(true).unwrap());
+    assert_eq!(v.windowing(), Some(before));
+    // Nothing to choose for others.
+    v.set_image(image([10, 10]));
+    assert!(v.with_sigmoid(true).is_none());
+}

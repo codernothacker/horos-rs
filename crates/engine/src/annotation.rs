@@ -6,9 +6,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use viewer_dicom_core::{ImageSides, LocalTime};
-use viewer_types::{Pixels, PlaneGeometry, Vec3, dot, person_name};
+use viewer_types::{Pixels, PlaneGeometry, Vec3, VoiFunction, dot, person_name};
 
-use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
+use crate::source::{FrameHeader, JoinedHow, LoadedFrame, PixelUnit};
 use crate::spatial::Slice;
 use crate::unit::DisplayUnit;
 use crate::view::ViewTransform;
@@ -173,6 +173,19 @@ pub struct AnnotationLayout {
     pub bottom_right: Vec<Vec<AnnotationField>>,
 }
 
+impl AnnotationLayout {
+    /// In one of the corners.
+    pub fn has(&self, field: AnnotationField) -> bool {
+        let corners = [
+            &self.top_left,
+            &self.top_right,
+            &self.bottom_left,
+            &self.bottom_right,
+        ];
+        corners.into_iter().flatten().flatten().any(|f| *f == field)
+    }
+}
+
 impl Default for AnnotationLayout {
     /// As in Horos: sizes and window at the top left, patient, study and series at the top
     /// right, zoom, image and position at the bottom left, its time at the bottom right.
@@ -302,11 +315,13 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
         AnnotationField::Modality => file.modality.clone()?,
         AnnotationField::SeriesDescription => file.series_description.clone()?,
         AnnotationField::SeriesNumber => format!("Se: {}", file.series_number?),
-        AnnotationField::Image => format!(
-            "Im: {}/{}",
-            viewport.state().frame + 1,
-            viewport.frame_count()
-        ),
+        AnnotationField::Image => {
+            let (frame, count) = (viewport.state().frame, viewport.frame_count());
+            match header.slab.as_ref().and_then(|s| s.place(frame, count)) {
+                Some((images, thick)) => format!("Im: {images}/{count} {thick}"),
+                None => format!("Im: {}/{count}", frame + 1),
+            }
+        }
         AnnotationField::Instance => instance(header, viewport)?,
         AnnotationField::ImageSize => {
             format!("Image size: {} x {}", header.width, header.height)
@@ -316,6 +331,14 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
             format!("View size: {width:.0} x {height:.0}")
         }
         AnnotationField::Window => {
+            // The numbers of a product have no meaning for anybody.
+            if header
+                .joined
+                .as_ref()
+                .is_some_and(|j| j.how == JoinedHow::Times)
+            {
+                return None;
+            }
             let w = viewport.windowing()?.window;
             if let Some(unit) = DisplayUnit::of_pet(header) {
                 return Some(unit.window(w));
@@ -327,7 +350,16 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
                 width if width >= 1.0 => 2,
                 _ => 4,
             };
-            format!("WL: {:.decimals$} WW: {:.decimals$}", w.center, w.width)
+            // The same numbers look different with another function.
+            let sigmoid = |f| f == Some(VoiFunction::Sigmoid);
+            let used = viewport.windowing().map(|w| w.function);
+            let function = match (sigmoid(viewport.file_function()), sigmoid(used)) {
+                (_, true) => " SIGMOID",
+                (true, false) => " linear, not SIGMOID as in the file",
+                (false, false) => "",
+            };
+            let (center, width) = (w.center, w.width);
+            format!("WL: {center:.decimals$} WW: {width:.decimals$}{function}")
         }
         AnnotationField::Zoom => format!("Zoom: {:.0}%", viewport.view()?.zoom * 100.0),
         AnnotationField::Rotation => {

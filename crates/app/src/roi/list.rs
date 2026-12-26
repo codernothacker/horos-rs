@@ -6,7 +6,7 @@ use super::values::{self, Pixels, number};
 use super::{Rois, paint};
 use crate::theme;
 use eframe::egui::epaint::Mesh;
-use eframe::egui::{self, Align2, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::PixelUnit;
@@ -53,6 +53,23 @@ pub fn kind(shape: &Shape) -> &'static str {
 
 pub fn has_area(shape: &Shape) -> bool {
     values::shows_pixels(shape) && !matches!(shape, Shape::Point(_))
+}
+
+/// The first value without its name, when the ROI is called the same.
+fn once<'a>(name: &str, value: &'a str) -> &'a str {
+    match value.strip_prefix(name) {
+        Some(rest) if !name.is_empty() && rest.starts_with(' ') => rest.trim_start(),
+        _ => value,
+    }
+}
+
+#[test]
+fn the_kind_is_told_once() {
+    assert_eq!(once("Length", "Length 2.561 cm"), "2.561 cm");
+    assert_eq!(once("Cobb angle", "Cobb angle 29.8\u{b0}"), "29.8\u{b0}");
+    assert_eq!(once("Lesion", "Length 2.561 cm"), "Length 2.561 cm");
+    assert_eq!(once("Len", "Length 2.561 cm"), "Length 2.561 cm");
+    assert_eq!(once("", "Area 1 cm\u{b2}"), "Area 1 cm\u{b2}");
 }
 
 impl Rois {
@@ -189,6 +206,7 @@ impl Rois {
         };
         // A name can have several lines.
         let name = name.lines().next().unwrap_or_default();
+        let short = once(name, short);
         response.widget_info(|| {
             let text = format!("{name}, {short}, {place}");
             egui::WidgetInfo::selected(egui::Role::Button, true, on, text)
@@ -267,7 +285,7 @@ impl Rois {
                     (histogram, matches!(roi.shape, Shape::Point(_)))
                 {
                     let look = Bars {
-                        height: 90.0,
+                        size: vec2(WIDTH, 90.0),
                         chosen: None,
                     };
                     let unit = values::unit_of(&facts);
@@ -332,7 +350,8 @@ fn table(ui: &mut Ui, stats: &Stats, facts: &Facts) {
 
 /// How a histogram is drawn.
 pub struct Bars {
-    pub height: f32,
+    /// Not wider than there is room.
+    pub size: Vec2,
     /// In another colour.
     pub chosen: Option<usize>,
 }
@@ -345,12 +364,23 @@ pub fn bars(
     look: Bars,
 ) -> (Response, Option<usize>) {
     ui.add_space(4.0);
-    let size = vec2(ui.available_width().min(WIDTH), look.height);
+    let size = vec2(ui.available_width().min(look.size.x), look.size.y);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, theme::IMAGE);
-    let inner = rect.shrink(3.0);
+    // The largest count is written above the bars.
+    let mut inner = rect.shrink(3.0);
+    inner.min.y += theme::SMALL + 2.0;
     let most = histogram.counts.iter().copied().max().unwrap_or(0).max(1);
+    let count = super::store::count(most as usize, "pixel", "pixels");
+    painter.hline(inner.x_range(), inner.top(), Stroke::new(0.5, theme::DIM));
+    painter.text(
+        rect.left_top() + vec2(4.0, 1.0),
+        egui::Align2::LEFT_TOP,
+        count,
+        theme::font(theme::SMALL),
+        theme::DIM,
+    );
     let step = inner.width() / histogram.counts.len().max(1) as f32;
     let mut mesh = Mesh::default();
     for (i, n) in histogram.counts.iter().enumerate().filter(|(_, n)| **n > 0) {

@@ -104,7 +104,7 @@ pub use bar::{TOOLS, usual_key};
 use crate::feature::Request;
 use crate::tasks::{Bus, Services, lock};
 use crate::viewer::ViewId;
-use eframe::egui::{self, Color32, Rect, Vec2};
+use eframe::egui::{self, Rect, Vec2};
 use growing::Growing;
 use images::{Facts, Images, Known};
 use order::Order;
@@ -202,6 +202,8 @@ pub struct Label {
     base: egui::Pos2,
     /// Nothing of the image can be seen below it.
     card: bool,
+    /// The line from the outline of its ROI, where there is one.
+    tie: places::Tie,
     pub lines: Vec<String>,
 }
 
@@ -282,8 +284,6 @@ pub struct Rois {
     on_screen: Vec<(usize, Canvas)>,
     /// How far the user moved the values of an ROI.
     moved_labels: HashMap<RoiId, Vec2>,
-    /// The colour of the study, for the values.
-    pub accent: Color32,
     /// Small labels instead of cards.
     pub plain: bool,
     /// The mouse works on the image, and the values give way.
@@ -319,6 +319,8 @@ pub struct Rois {
     table: Option<commands::Table>,
     /// Histogram and plot.
     graphs: [Option<graphs::Graph>; 2],
+    /// How large their pictures are.
+    graph_size: Vec2,
     /// Where the pointer is in the plot.
     marked: Option<(ImageKey, Point)>,
     /// To be saved for Horos while a name for the file is chosen.
@@ -411,7 +413,6 @@ impl Rois {
             labels: Vec::new(),
             on_screen: Vec::new(),
             moved_labels: HashMap::new(),
-            accent: crate::look::NOW,
             plain: false,
             faded: false,
             drawings: paint::Drawings::default(),
@@ -433,6 +434,7 @@ impl Rois {
             volume: None,
             table: None,
             graphs: [None, None],
+            graph_size: graphs::USUAL,
             marked: None,
             said_at: None,
             offered: None,

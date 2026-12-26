@@ -541,6 +541,7 @@ fn corner_text_never_meets() {
         color: crate::look::NOW,
         other: 0.0,
         by_image: false,
+        series_first: false,
     };
     let levels = [false, true].map(|hide| [false, true].map(|simple| (hide, simple)));
     for (hide_identity, simple) in levels.into_iter().flatten() {
@@ -562,6 +563,7 @@ fn corner_text_never_meets() {
                         series: "Thorax with a long description".into(),
                         obstacles: Vec::new(),
                         line: f32::INFINITY,
+                        above: area.top(),
                         width: f32::INFINITY,
                         free: area,
                         header: &header,
@@ -574,6 +576,10 @@ fn corner_text_never_meets() {
                         phase: None,
                         covered: true,
                         probe: Some("(3, 4)  1234.5 HU".into()),
+                        pointed: Some("L 3.0  P 4.0  H 5.0".into()),
+                        preset: None,
+                        clut: Some("CLUT: Hot Iron".into()),
+                        on_top: Some("PT WL: 3.00 WW: 6.00 SUVbw".into()),
                         more: vec![no_suv.clone()],
                         taken: Vec::new(),
                         right: 0.0,
@@ -587,7 +593,9 @@ fn corner_text_never_meets() {
             let written = p.state();
             for (i, (text, a)) in written.iter().enumerate() {
                 assert!(area.contains_rect(*a), "{side}: {text}");
-                for (other, b) in &written[i + 1..] {
+                // The rulers have no words, and may lie at the letter of a side.
+                let words = |w: &&(String, Rect)| !text.is_empty() && !w.0.is_empty();
+                for (other, b) in written[i + 1..].iter().filter(words) {
                     let both = a.intersect(*b);
                     let apart = both.width() < 0.01 || both.height() < 0.01;
                     assert!(apart, "{side}: {text} and {other}");
@@ -960,6 +968,9 @@ fn keys_presets_and_typed_windows() {
     assert_eq!(state(&mut p).1, [40.0, 400.0]);
 
     // Typed. While the field has the focus, keys belong to it.
+    let window = p.ctx.content_rect();
+    p.hover_at(window.center_bottom() - vec2(0.0, 90.0));
+    p.run_steps(3);
     let fields: Vec<_> = p.get_all_by_role(Role::SpinButton).collect();
     assert_eq!(fields.len(), 2);
     fields[1].click();
@@ -1310,6 +1321,36 @@ fn dates_have_the_same_size_in_all_tiles() {
     }
 }
 
+/// The tiles of one study differ by their series, so its name is larger than the date there.
+#[test]
+fn the_series_is_large_beside_others_of_its_study() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, opposite);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0190");
+    let id = view(app(&mut p)).unwrap().id;
+    p.set_size(vec2(1600.0, 900.0));
+    for (columns, larger) in [(1, false), (2, true)] {
+        app(&mut p).set_layout(id, 1, columns);
+        p.run_steps(4);
+        until(&mut p, "images", |a| view(a).unwrap().settled());
+        p.run_steps(2);
+        let content = content(&mut p);
+        let series = crate::browser::series_title(&content.row);
+        let written = &content.cells()[0].written;
+        let height = |words: &str| {
+            let found = written.iter().find(|w| w.0.contains(words));
+            found
+                .unwrap_or_else(|| panic!("{words}: {written:?}"))
+                .1
+                .height()
+        };
+        let (series, day) = (height(&series), height("April 2026"));
+        assert_eq!(series > day * 1.2, larger, "{series} {day}");
+        assert_eq!(day > series * 1.2, !larger, "{series} {day}");
+    }
+}
+
 /// The bar leaves it out only where the image that is used says it.
 #[test]
 fn the_name_is_on_the_image_or_in_the_bar() {
@@ -1420,4 +1461,188 @@ fn threads_that_ask_for_frames_do_not_stop_the_window() {
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(run.is_ok(), "the window waits for ever");
     });
+}
+
+/// Any image with one drag at the right edge, where neither the wheel nor the ROIs lose anything.
+#[test]
+fn the_place_in_the_series_is_a_slider_near_the_edge() {
+    use super::tile::PLACE;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0001");
+    p.run_steps(3);
+    let edge = p.get_by_label(PLACE).rect();
+    let at = |part: f32| pos2(edge.center().x, edge.top() + part * edge.height());
+    let press = |p: &mut Program, pos, pressed| {
+        p.event(egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    };
+    let window = shown(&mut p).1;
+    p.hover_at(at(0.01));
+    p.step();
+    press(&mut p, at(0.01), true);
+    assert_eq!(shown(&mut p).0, 1);
+    for (part, number) in [(0.5, 11), (0.999, 20), (0.5, 11)] {
+        // Also when the pointer does not keep to the edge.
+        p.hover_at(at(part) - vec2(40.0, 0.0));
+        p.step();
+        assert!(shown(&mut p).0.abs_diff(number) <= 1, "{part}");
+    }
+    press(&mut p, at(0.5) - vec2(40.0, 0.0), false);
+    let there = shown(&mut p).0;
+    // Beside the mark it goes there at once.
+    p.hover_at(at(0.99));
+    p.step();
+    press(&mut p, at(0.99), true);
+    press(&mut p, at(0.99), false);
+    assert_eq!(shown(&mut p), (20, window, true));
+    assert_ne!(there, 20);
+    wheel(&mut p, 1.0, Modifiers::NONE);
+    assert_eq!(shown(&mut p).0, 19);
+
+    // A tool that draws has the image up to its edge.
+    p.key_press(Key::L);
+    p.run_steps(2);
+    assert!(p.query_by_label(PLACE).is_none());
+}
+
+fn content(p: &mut Program) -> &mut super::Content {
+    let a = app(p);
+    let id = view(a).unwrap().id;
+    a.view_mut(id).unwrap().active_mut().unwrap()
+}
+
+/// The window by its name and the table of colours stand at WL/WW, and a click there has others.
+#[test]
+fn a_window_and_colours_with_names_are_told_and_chosen_on_the_image() {
+    use viewer_engine::{Clut, Command, WindowChoice, WindowPreset, color_table_names};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0001");
+    p.run_steps(3);
+    let texts = |p: &mut Program| -> Vec<(String, egui::Rect)> {
+        p.run_steps(3);
+        let cells = view(app(p)).unwrap().active().unwrap().cells();
+        cells[0].written.clone()
+    };
+    let named = |all: &[(String, egui::Rect)]| {
+        let is = |t: &&(String, egui::Rect)| t.0.contains(", WL: ") || t.0.starts_with("CLUT: ");
+        all.iter().filter(is).cloned().collect::<Vec<_>>()
+    };
+    assert!(named(&texts(&mut p)).is_empty());
+
+    let bone = &WindowPreset::for_modality("CT")[1];
+    let table = color_table_names().next().unwrap();
+    content(&mut p).apply(Command::SetWindowValues(bone.window()));
+    content(&mut p).apply(Command::SetClut(Clut::Named(table.into())));
+    for simple in [true, false] {
+        if !simple {
+            p.key_press(Key::Escape);
+            app(&mut p)
+                .settings_mut()
+                .viewer
+                .set_level(super::settings::Annotations::Full);
+        }
+        let all = named(&texts(&mut p));
+        let words: Vec<&str> = all.iter().map(|w| w.0.as_str()).collect();
+        assert_eq!(words.len(), 2, "{words:?}");
+        assert!(words.contains(&"Bone, WL: 300 WW: 1500"), "{words:?}");
+        assert!(words.contains(&&*format!("CLUT: {table}")), "{words:?}");
+
+        let window = all.iter().find(|w| w.0.starts_with("Bone")).unwrap().1;
+        p.hover_at(window.center());
+        p.step();
+        for pressed in [true, false] {
+            p.event(egui::Event::PointerButton {
+                pos: window.center(),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            p.step();
+        }
+        p.run_steps(3);
+        p.get_by_label_contains("Full Dynamic").click();
+        p.run_steps(3);
+        let state = content(&mut p).viewport.state().window;
+        assert_eq!(state, WindowChoice::AutoRange);
+        content(&mut p).apply(Command::SetWindowValues(bone.window()));
+        p.run_steps(2);
+    }
+}
+
+/// The texts of one image stay beside the dock. A long line would send all of them up over it.
+#[test]
+fn the_lower_corner_stays_beside_the_dock() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0100");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 1);
+    for width in [900.0, 1000.0, 1100.0, 1250.0, 1600.0] {
+        p.set_size(vec2(width, 800.0));
+        p.run_steps(4);
+        let taken = super::controls::taken(&p.ctx).into_iter();
+        // Not the note below it.
+        let dock = taken
+            .filter(|r| r.width() > 250.0)
+            .max_by(|a, b| a.bottom().total_cmp(&b.bottom()));
+        let dock = dock.unwrap();
+        let written = &content(&mut p).cells()[0].written;
+        for part in ["WL:", "mm thick", " of 12"] {
+            let there = written.iter().find(|w| w.0.contains(part)).map(|w| w.1);
+            // Only the line about the slice is left out where there is no room at all.
+            assert!(
+                there.is_some() || part == "mm thick",
+                "{width}: {part} {written:?}"
+            );
+            let high = there.is_some_and(|r| r.bottom() < dock.top());
+            assert!(!high, "{width}: {part} {there:?} over {dock}");
+        }
+    }
+}
+
+/// It has the height of the window but for the dock, and nothing that floats lies on it.
+#[test]
+fn one_image_is_as_high_as_the_controls_allow() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, mammogram);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0191");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 1);
+    until(&mut p, "image", |a| view(a).is_some_and(StudyView::settled));
+    for (width, height, least) in [
+        (1000.0, 800.0, 0.8),
+        (1600.0, 1000.0, 0.86),
+        (2752.0, 1500.0, 0.86),
+    ] {
+        p.set_size(vec2(width, height));
+        p.run_steps(6);
+        let own = view(app(&mut p)).unwrap().own;
+        let v = &content(&mut p).viewport;
+        let size = v.image().unwrap().size.map(|n| f64::from(n) - 0.5);
+        let at = |c| {
+            let [x, y] = v.pixel_to_screen(c).unwrap().map(|v| v as f32);
+            own.min + vec2(x, y)
+        };
+        let image = egui::Rect::from_two_pos(at([-0.5, -0.5]), at(size));
+        // Without the status line, which is there only for the probe of the tests.
+        let share = image.height() / own.height();
+        assert!(
+            share >= least || image.width() > width * 0.5,
+            "{width}: {share} {image}"
+        );
+        let mut taken = super::controls::taken(&p.ctx).into_iter();
+        let over = taken.find(|r| r.intersect(image.shrink(1.0)).is_positive());
+        assert!(over.is_none(), "{width}: {image} under {over:?}");
+    }
 }

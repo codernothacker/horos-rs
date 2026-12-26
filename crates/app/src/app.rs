@@ -552,6 +552,8 @@ pub struct App {
     /// Two studies side by side have their controls together: over the whole main window, with
     /// the tools for this view.
     stage: Option<(egui::Rect, ViewId)>,
+    /// Tabs are beside each other, so that it has to be seen which one has the keys.
+    several_fronts: bool,
     folder: PathBuf,
     shelf: Shelf,
     /// Another number for each library that was opened, in the whole process.
@@ -723,6 +725,7 @@ impl App {
             menu_window: None,
             alt: None,
             stage: None,
+            several_fronts: false,
             full_screen: None,
             wanted_tab: None,
             features: Features::default(),
@@ -2193,6 +2196,7 @@ impl App {
         for (_, leaf) in self.windows.dock.iter_leaves_mut() {
             leaf.tab_bar_hidden = no_strip;
         }
+        self.several_fronts = self.windows.fronts().len() > 1;
         self.stage = match self.windows.fronts()[..] {
             [Tab::View(a), Tab::View(b)] if self.pairs.iter().any(|p| p.has(a) && p.has(b)) => {
                 let leads = if keys == Some(Tab::View(b)) { b } else { a };
@@ -2421,6 +2425,7 @@ impl App {
         });
         let mut cx = ViewContext {
             loaded,
+            beside: self.several_fronts && !own_window && !full_screen,
             stage: stage.map(|s| s.0),
             leads: stage.is_none_or(|s| s.1 == id),
             place,

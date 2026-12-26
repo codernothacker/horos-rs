@@ -39,7 +39,7 @@ impl Order {
             out.series.push(SeriesImages {
                 id: row.id,
                 title: match title.trim() {
-                    "" => "Series".into(),
+                    "" => "without a name".into(),
                     title => title.into(),
                 },
                 places: places.collect(),
@@ -68,7 +68,12 @@ impl Order {
         match self.find(place) {
             Some((s, i)) => {
                 let series = &self.series[s];
-                format!("{}, {} of {}", series.title, i + 1, series.places.len())
+                format!(
+                    "Series {}, image {} of {}",
+                    series.title,
+                    i + 1,
+                    series.places.len()
+                )
             }
             None => "Not in the library".into(),
         }
