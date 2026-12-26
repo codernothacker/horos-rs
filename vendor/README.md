@@ -40,6 +40,8 @@ Changed:
   of the mouse and about seven after each step of the wheel, and the graphics card was still busy
   with the old picture when the next one came. `CallbackTrait::picture` in `src/renderer.rs` says
   which picture a callback draws; without that, every frame is drawn as before.
+- `src/counts.rs` (new): how many frames were drawn and not drawn, why, and how many the graphics
+  card had at once. The flow says it for each step.
 - `src/lib.rs`: has these modules.
 
 To take a new version of egui: look first whether it still draws every frame. Then look whether `configure_surface` in its `src/winit.rs` still calls

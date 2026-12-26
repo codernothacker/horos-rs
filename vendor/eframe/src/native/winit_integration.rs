@@ -117,7 +117,7 @@ pub trait WinitApp {
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId>;
 
     /// Added for the viewer: the next frame is drawn, even if nothing in it is new.
-    fn forget_shown(&mut self, _: WindowId) {}
+    fn forget_shown(&mut self, _: WindowId, _why: &'static str) {}
 
     fn save(&mut self);
 

@@ -335,6 +335,7 @@ impl Painter {
         profiling::function_scope!();
 
         surface_state.shown.forget();
+        crate::counts::count(|c| *c.forgotten.entry("set up").or_default() += 1);
 
         let SurfaceConfig {
             present_mode,
@@ -790,9 +791,10 @@ impl Painter {
     }
 
     /// Added for the viewer: the next frame of the window is drawn, even if nothing in it is new.
-    pub fn forget_shown(&mut self, viewport_id: ViewportId) {
+    pub fn forget_shown(&mut self, viewport_id: ViewportId, why: &'static str) {
         if let Some(surface) = self.surfaces.get_mut(&viewport_id) {
             surface.shown.forget();
+            crate::counts::count(|c| *c.forgotten.entry(why).or_default() += 1);
         }
     }
 
@@ -860,6 +862,7 @@ impl Painter {
             for surface in self.surfaces.values_mut() {
                 surface.shown.forget();
             }
+            crate::counts::count(|c| *c.forgotten.entry("texture").or_default() += 1);
         }
 
         let Some(render_state) = self.render_state.as_mut() else {
@@ -871,6 +874,7 @@ impl Painter {
             commands_submitted: false,
         };
 
+        let windows = self.surfaces.len();
         let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
             return vsync_sec;
         };
@@ -925,11 +929,22 @@ impl Painter {
         };
         let in_step = surface_state.resizing || surface_state.present_with_transaction;
         let now = std::time::Instant::now();
-        if !capture
-            && !in_step
-            && user_cmd_bufs.is_empty()
-            && surface_state.shown.is(&new_window, clipped_primitives, now)
-        {
+        let because = if capture {
+            Some("capture")
+        } else if in_step {
+            Some("in step")
+        } else if !user_cmd_bufs.is_empty() {
+            Some("work")
+        } else if surface_state.shown.is(&new_window, clipped_primitives, now) {
+            None
+        } else if surface_state.shown.is_known(now) {
+            Some("new")
+        } else {
+            Some("not known")
+        };
+        if let Some(because) = because {
+            crate::counts::count(|c| *c.because.entry(because).or_default() += 1);
+        } else {
             let mut renderer = render_state.renderer.write();
             #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
             for id in textures_delta.free.drain() {
@@ -939,6 +954,9 @@ impl Painter {
             // One more that is drawn, should the system have lost this one without a word.
             self.context
                 .request_repaint_after_for(crate::unchanged::AGAIN, viewport_id);
+            render_state.queue.submit([]);
+            render_queue_guard.commands_submitted = true;
+            crate::counts::follow(&render_state.queue, windows, false);
             return vsync_sec;
         }
         surface_state.shown.forget();
@@ -962,6 +980,7 @@ impl Painter {
                 Some(frame)
             }
             other => {
+                crate::counts::count(|c| c.without_place += 1);
                 match (*self.config.on_surface_status)(&other) {
                     SurfaceErrorAction::Reconfigure => {
                         Self::configure_surface(surface_state, render_state, &self.config.surface);
@@ -1115,6 +1134,8 @@ impl Painter {
             vsync_sec += start.elapsed().as_secs_f32();
             submission
         };
+
+        crate::counts::follow(&render_state.queue, windows, true);
 
         // Ensure that the queue guard does not do unnecessary work when dropped
         render_queue_guard.commands_submitted = true;

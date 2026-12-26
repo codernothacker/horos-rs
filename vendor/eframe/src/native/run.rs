@@ -446,7 +446,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                     // Changed for the viewer: nobody here has asked, so the system has lost
                     // what the window showed.
                     if self.windows_redraw_deadlines.remove(&window_id).is_none() {
-                        self.winit_app.forget_shown(window_id);
+                        self.winit_app.forget_shown(window_id, "system");
                     }
                     self.pace.begins(window_id, Instant::now());
                     self.winit_app
@@ -455,16 +455,17 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                 _ => {
                     // Changed for the viewer: after these the window may be empty.
                     use winit::event::WindowEvent as Event;
-                    if matches!(
-                        event,
-                        Event::Focused(_)
-                            | Event::Occluded(_)
-                            | Event::Moved(_)
-                            | Event::Resized(_)
-                            | Event::ScaleFactorChanged { .. }
-                            | Event::ThemeChanged(_)
-                    ) {
-                        self.winit_app.forget_shown(window_id);
+                    let why = match event {
+                        Event::Focused(_) => Some("focus"),
+                        Event::Occluded(_) => Some("covered"),
+                        Event::Moved(_) => Some("moved"),
+                        Event::Resized(_) => Some("size"),
+                        Event::ScaleFactorChanged { .. } => Some("scale"),
+                        Event::ThemeChanged(_) => Some("theme"),
+                        _ => None,
+                    };
+                    if let Some(why) = why {
+                        self.winit_app.forget_shown(window_id, why);
                     }
                     if matches!(event, Event::Destroyed) {
                         self.pace.gone(&window_id);

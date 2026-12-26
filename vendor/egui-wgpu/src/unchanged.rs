@@ -32,11 +32,16 @@ enum Part {
 impl Shown {
     /// The window shows this already. Every callback has prepared its picture before.
     pub fn is(&self, window: &Window, new: &[ClippedPrimitive], now: Instant) -> bool {
-        let recent = |since: Instant| now.saturating_duration_since(since) < AGAIN;
-        self.since.is_some_and(recent)
+        self.is_known(now)
             && self.window.as_ref() == Some(window)
             && self.parts.len() == new.len()
             && self.parts.iter().zip(new).all(|(old, new)| old.is(new))
+    }
+
+    /// Whether it is known what the window shows. It can be something else than the next frame.
+    pub fn is_known(&self, now: Instant) -> bool {
+        let recent = |since: Instant| now.saturating_duration_since(since) < AGAIN;
+        self.since.is_some_and(recent)
     }
 
     /// This was given to the system.

@@ -62,6 +62,7 @@ use crate::tasks::lock;
 use crate::timing::{self, Action, Limits, Summary};
 use crate::viewer::{StudyView, TileRecord, ViewId};
 use eframe::egui::{self, ColorImage, ViewportCommand, ViewportId};
+use eframe::egui_wgpu::counts::Counts;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -431,6 +432,18 @@ pub struct Flow {
     failed: Option<(String, Instant)>,
     said_state: Duration,
     finished: bool,
+    /// What became of the frames of this step.
+    counts: Counts,
+    /// Since when nothing changes, and how many frames of the step were drawn before.
+    still: Option<(Instant, u32)>,
+    /// Frames that were drawn in that time, and its seconds.
+    quiet: Option<(u32, f64)>,
+}
+
+/// Adds what happened since the last call. Gives the frames drawn in all.
+fn take_counts(counts: &mut Counts) -> u32 {
+    counts.add(eframe::egui_wgpu::counts::take());
+    counts.drawn
 }
 
 /// Follows inputs to their pictures.
@@ -599,6 +612,9 @@ impl Flow {
             failed: None,
             said_state: Duration::ZERO,
             finished: false,
+            counts: Counts::default(),
+            still: None,
+            quiet: None,
         })
     }
 
@@ -840,7 +856,16 @@ impl Flow {
                 }
             }
             Phase::Screen(since) => {
+                // The frames of the pictures are over then.
+                if self.still.is_none() && since.elapsed() > SCREEN_DELAY / 3 {
+                    self.still = Some((Instant::now(), take_counts(&mut self.counts)));
+                }
                 if since.elapsed() > SCREEN_DELAY {
+                    let still = self.still.take();
+                    self.quiet = still.map(|(since, drawn)| {
+                        let now = take_counts(&mut self.counts);
+                        (now - drawn, since.elapsed().as_secs_f64())
+                    });
                     self.save_screen()?;
                     self.next(step)?;
                     return Ok(true);
@@ -992,6 +1017,26 @@ impl Flow {
         }
         if let Some(note) = &record.note {
             say(format!("   {note}"));
+        }
+        take_counts(&mut self.counts);
+        let counts = std::mem::take(&mut self.counts);
+        say(format!(
+            "   {} frames drawn {:?}, {} not drawn, {} without a place, forgotten {:?}, most \
+             under way {}, done after {:.0} ms at most, those not drawn after {:.0} ms, waited \
+             for {:.0} ms",
+            counts.drawn,
+            counts.because,
+            counts.skipped,
+            counts.without_place,
+            counts.forgotten,
+            counts.most_under_way,
+            counts.drawn_ms,
+            counts.skipped_ms,
+            counts.waited_ms
+        ));
+        let quiet = self.quiet.take();
+        if let Some((drawn, seconds)) = quiet {
+            say(format!("   {drawn} drawn in the last {seconds:.2} s"));
         }
         for ms in &record.windows_made_ms {
             say(format!("   native window made in {ms:.0} ms"));

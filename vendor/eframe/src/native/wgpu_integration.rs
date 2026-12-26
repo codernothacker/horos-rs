@@ -415,11 +415,11 @@ impl WinitApp for WgpuWinitApp<'_> {
             .flatten()
     }
 
-    fn forget_shown(&mut self, window_id: WindowId) {
+    fn forget_shown(&mut self, window_id: WindowId, why: &'static str) {
         if let Some(running) = &self.running {
             let mut shared = running.shared.borrow_mut();
             if let Some(id) = shared.viewport_from_window.get(&window_id).copied() {
-                shared.painter.forget_shown(id);
+                shared.painter.forget_shown(id, why);
             }
         }
     }
