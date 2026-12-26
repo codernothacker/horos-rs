@@ -45,7 +45,7 @@ const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Entries of the menu bar without a key in this program: the menus that they are in, and
 /// their name there. Only words of the program, as names of studies are in menus as well.
-pub const FUNCTIONS: [(&str, &[&str], &str); 22] = [
+pub const FUNCTIONS: [(&str, &[&str], &str); 28] = [
     ("menu.patient.next", &["2D Viewer"], "Next Patient"),
     ("menu.patient.before", &["2D Viewer"], "Previous Patient"),
     ("menu.mpr", &["3D Viewer"], "3D MPR"),
@@ -72,6 +72,36 @@ pub const FUNCTIONS: [(&str, &[&str], &str); 22] = [
         "menu.roi.grow",
         &["ROI"],
         "Grow Region (2D/3D Segmentation)\u{2026}",
+    ),
+    (
+        "menu.roi.structures",
+        &["ROI"],
+        "Contours of Structure Sets\u{2026}",
+    ),
+    (
+        "menu.roi.flip_horizontal",
+        &["ROI"],
+        "Flip Selected ROI(s) Horizontally",
+    ),
+    (
+        "menu.roi.flip_vertical",
+        &["ROI"],
+        "Flip Selected ROI(s) Vertically",
+    ),
+    (
+        "menu.roi.to_brush",
+        &["ROI", "Brush ROIs"],
+        "Make brushes of outlines",
+    ),
+    (
+        "menu.roi.to_polygon",
+        &["ROI", "Brush ROIs"],
+        "Make polygons of brushes",
+    ),
+    (
+        "menu.roi.only_selected",
+        &["ROI", "Texts Beside ROIs"],
+        "Only of Selected ROIs",
     ),
     (
         "menu.import.folder",
@@ -102,6 +132,8 @@ fn tool_id(tool: Tool) -> &'static str {
         Tool::Arrow => "roi.arrow",
         Tool::Angle => "roi.angle",
         Tool::Cobb => "roi.cobb",
+        Tool::Axis => "roi.axis",
+        Tool::Perpendicular => "roi.perpendicular",
         Tool::Rect => "roi.rectangle",
         Tool::Oval => "roi.oval",
         Tool::ClosedPolygon => "roi.closed_polygon",
@@ -425,7 +457,7 @@ fn all() -> Vec<Action> {
         let group = match menus {
             ["2D Viewer"] => "Images",
             ["3D Viewer"] => "3D Viewer",
-            ["ROI"] => "ROIs",
+            ["ROI", ..] => "ROIs",
             _ => program,
         };
         add(Scope::Everywhere, group, &[(id, name, &[])], false);

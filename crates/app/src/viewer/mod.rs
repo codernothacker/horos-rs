@@ -892,7 +892,9 @@ impl StudyView {
             self.tile_grid(ui, stage, cx);
             self.controls(ui, stage, cx);
         });
-        self.rois.windows(ui);
+        if self.rois.windows(ui, &mut cx.settings.rois) {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
         self.rois.leaving_question(ui);
         self.fusion_question(ui);
         self.help_window(ui, cx);

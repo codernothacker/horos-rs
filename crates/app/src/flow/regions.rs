@@ -242,7 +242,7 @@ fn file(stage: &Stage) -> PathBuf {
     stage.dir.join("made-up.rois_series")
 }
 
-fn kinds(stage: &Stage, app: &App, wanted: &[&str]) -> Result<(), String> {
+pub(super) fn kinds(stage: &Stage, app: &App, wanted: &[&str]) -> Result<(), String> {
     let rois = stage.view(app).ok_or("no open study")?.rois();
     let on_image = rois.on_image(0);
     let there: Vec<&str> = on_image

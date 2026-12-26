@@ -282,12 +282,12 @@ fn rois_go_to_files_for_horos_and_come_back() {
         roi: Roi::new(Shape::Point(viewer_roi::Point::new(7.25, 9.5))),
     };
     rois(&mut p).document.apply([one]).unwrap();
-    assert_eq!(by_image(&mut p), [0, 13, 0, 0, 1]);
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
 
     let file = folder.path().join("all.rois_series");
     let text = save(&mut p, true, &file);
     assert!(
-        text.starts_with("14 ROIs of a series with 5 images saved for Horos."),
+        text.starts_with("16 ROIs of a series with 5 images saved for Horos."),
         "{text}"
     );
     assert!(
@@ -305,7 +305,7 @@ fn rois_go_to_files_for_horos_and_come_back() {
     until(&mut p, "opened", |a| {
         !view(a).unwrap().rois().notes.is_empty()
     });
-    assert_eq!(by_image(&mut p), [0, 26, 0, 0, 2]);
+    assert_eq!(by_image(&mut p), [0, 30, 0, 0, 2]);
     let text = notes(&mut p);
     assert!(
         text.contains("placed on the images of the series"),
@@ -331,7 +331,7 @@ fn rois_go_to_files_for_horos_and_come_back() {
     }
     // One step for all of it.
     rois(&mut p).document.undo();
-    assert_eq!(by_image(&mut p), [0, 13, 0, 0, 1]);
+    assert_eq!(by_image(&mut p), [0, 15, 0, 0, 1]);
     rois(&mut p).notes.clear();
 
     // The same file on a series with one image: nothing of it is taken.

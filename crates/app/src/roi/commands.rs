@@ -14,7 +14,7 @@ use eframe::egui::{self, Button, DragValue, Ui};
 use std::path::PathBuf;
 use std::sync::Arc;
 use viewer_library::SeriesId;
-use viewer_roi::{LengthUnit, Roi, SeriesVolume};
+use viewer_roi::{Flip, LengthUnit, Roi, SeriesVolume};
 use viewer_roi_store::CsvOptions;
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::{
@@ -179,6 +179,7 @@ impl Rois {
         ui.separator();
         search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
         search::sub(ui, "Selected ROIs", |ui| self.state_menu(ui));
+        self.structures_entry(ui);
         self.image_entries(ui);
         ui.separator();
         ui.checkbox(&mut settings.list, "List and statistics");
@@ -270,7 +271,7 @@ impl Rois {
     pub(super) fn state_menu(&mut self, ui: &mut Ui) {
         let some = !self.editor.selection().is_empty() && self.can_edit();
         type Change = fn(&mut Document, &[RoiId]) -> Result<Applied, Refusal>;
-        let entries: [(&str, Change); 5] = [
+        let entries: [(&str, Change); 7] = [
             ("Group Selected ROIs", edit::group),
             ("Ungroup Selected ROIs", edit::ungroup),
             ("Lock Selected ROI(s)", |d, ids| {
@@ -282,9 +283,15 @@ impl Rois {
             ("Make Selected ROI(s) Unselectable", |d, ids| {
                 edit::set_selectable(d, ids, false)
             }),
+            ("Flip Selected ROI(s) Horizontally", |d, ids| {
+                edit::flip(d, ids, Flip::Horizontal)
+            }),
+            ("Flip Selected ROI(s) Vertically", |d, ids| {
+                edit::flip(d, ids, Flip::Vertical)
+            }),
         ];
         for (i, (text, change)) in entries.into_iter().enumerate() {
-            if i == 2 || i == 4 {
+            if matches!(i, 2 | 4 | 5) {
                 ui.separator();
             }
             if ui.add_enabled(some, Button::new(text)).clicked() {
@@ -353,6 +360,13 @@ impl Rois {
                     edit::to_brush(&mut r.document, image, ids)
                 });
             }
+            if ui
+                .button("Make polygons of brushes")
+                .on_hover_text("One for each part, around the same pixels")
+                .clicked()
+            {
+                self.make_polygons(ui);
+            }
             if ui.button("Merge Selected Brush ROIs").clicked() {
                 self.merge_brushes(ui);
             }
@@ -397,6 +411,39 @@ impl Rois {
                 }
             }
         });
+    }
+
+    /// Their parts are selected then.
+    pub fn make_polygons(&mut self, ui: &Ui) {
+        self.edit(ui, |r, ids, _| {
+            let made = edit::to_polygon(&mut r.document, ids)?;
+            let all = ids.iter().chain(&made.added).copied();
+            r.editor.select(all);
+            Ok(made)
+        });
+    }
+
+    /// The selected ones, each in its place.
+    pub fn flip(&mut self, ui: &Ui, flip: Flip) {
+        self.edit(ui, |r, ids, _| edit::flip(&mut r.document, ids, flip));
+    }
+
+    pub(super) fn structures_entry(&mut self, ui: &mut Ui) {
+        let button = ui.button("Contours of Structure Sets\u{2026}");
+        let hint = "Of the RT Structure Sets of this study: names, areas, and copies as ROIs";
+        if button.on_hover_text(hint).clicked() {
+            self.contours.panel = true;
+        }
+    }
+
+    /// What is written beside ROIs.
+    pub(super) fn text_menu(ui: &mut Ui, settings: &mut Settings) {
+        ui.checkbox(&mut settings.values, "Values")
+            .on_hover_text("Without them only the names");
+        ui.checkbox(&mut settings.only_selected, "Only of Selected ROIs")
+            .on_hover_text("And of the one under the pointer");
+        let size = DragValue::new(&mut settings.letters).range(8.0..=32.0);
+        ui.add(size.speed(0.1).max_decimals(0).prefix("Letters "));
     }
 
     /// "Merge Selected Brush ROIs".
@@ -1147,7 +1194,10 @@ impl Rois {
         }
     }
 
-    pub fn windows(&mut self, ui: &Ui) {
+    /// True when the settings changed.
+    pub fn windows(&mut self, ui: &Ui, settings: &mut Settings) -> bool {
+        let before = settings.clone();
+        self.contours_window(ui, settings);
         self.growing_window(ui);
         self.range_window(ui);
         self.volume_window(ui);
@@ -1155,5 +1205,6 @@ impl Rois {
         self.calibrate_window(ui);
         self.pixels_window(ui);
         self.graph_windows(ui);
+        *settings != before
     }
 }

@@ -108,6 +108,17 @@ impl Symbol for ToolIcon {
                 line(vec![at(-0.5, -4.0), at(0.5, -1.0)]);
                 line(vec![at(0.2, 1.5), at(0.5, 4.0)]);
             }
+            Tool::Axis => {
+                let bone = [at(-3.5, -7.0), at(3.5, -7.0), at(4.0, 7.0), at(-4.0, 7.0)];
+                painter.add(Shape::closed_line(bone.to_vec(), stroke));
+                line(vec![at(0.0, -8.0), at(0.0, 8.0)]);
+                line(vec![at(-7.5, 0.0), at(7.5, 0.0)]);
+            }
+            Tool::Perpendicular => {
+                line(vec![at(-7.5, -5.5), at(7.5, -5.5)]);
+                line(vec![at(-3.5, -5.5), at(-3.5, 6.0)]);
+                line(vec![at(3.5, -5.5), at(3.5, 2.0)]);
+            }
             Tool::Rect => {
                 let rect = Rect::from_center_size(center, vec2(14.0, 10.0));
                 painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);

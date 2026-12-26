@@ -30,6 +30,8 @@ pub enum Answer {
     Stats(u64, RoiId, Arc<Roi>, Option<Measured>),
     Saved(Result<Box<Saved>, SaveFailure>),
     Order(Result<Arc<Order>, String>),
+    /// Of a search with this number. `None` when nothing has changed.
+    Contours(u64, Option<Arc<super::contours::Found>>),
     /// Files that the user chose for an image.
     Picked(Place, Vec<PathBuf>),
     Opened(Result<horos_file::Opened, String>),

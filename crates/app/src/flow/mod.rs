@@ -9,6 +9,7 @@ mod base;
 mod browser;
 mod combine;
 mod compare;
+mod contours;
 mod cpr;
 mod data;
 mod fly;
@@ -511,6 +512,7 @@ impl Flow {
             FlowPart::Roi => roi::steps(restarts),
             FlowPart::Measure => measure::steps(restarts),
             FlowPart::Regions => regions::steps(),
+            FlowPart::Contours => contours::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),

@@ -20,6 +20,9 @@ mod canvas;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod contours;
+#[cfg(test)]
+mod contours_tests;
 pub mod copies;
 #[cfg(test)]
 mod copies_tests;
@@ -77,7 +80,7 @@ pub use input::Under;
 pub use list::{WIDTH as LIST_WIDTH, kind};
 pub use paper::{Drawing, InLibrary, Sheet};
 pub use places::left_out;
-pub use settings::Settings;
+pub use settings::{Names, Settings};
 pub use worker::Answer;
 
 #[cfg(test)]
@@ -298,6 +301,8 @@ pub struct Rois {
     jobs: usize,
     rows: list::Rows,
     jump: Option<(SeriesId, Place)>,
+    /// Of RT Structure Sets. They are no ROIs of the document.
+    contours: contours::State,
 
     // What is set by hand about the images.
     book: Arc<Book>,
@@ -396,6 +401,7 @@ impl Rois {
             jobs: 0,
             rows: list::Rows::default(),
             jump: None,
+            contours: contours::State::default(),
             book_seen: book.revision(),
             book,
             to_reload: Vec::new(),
@@ -422,6 +428,7 @@ impl Rois {
             && self.pending.is_none()
             && !self.graphs_wait()
             && self.jobs == 0
+            && !self.contours.runs()
             && self.to_reload.is_empty()
             && !self.calibrate.as_ref().is_some_and(|p| p.press)
             && self.ordered > 0
@@ -626,8 +633,10 @@ impl Rois {
                 self.ordered += 1;
                 if let Ok(order) = order {
                     self.order = Some(order);
+                    self.find_contours();
                 }
             }
+            Answer::Contours(number, found) => self.contours_found(number, found),
             Answer::Least(series, value) => self.least_found(series, value),
             Answer::Picked(place, paths) => self.open_files_on(place, paths),
             Answer::Opened(opened) => {

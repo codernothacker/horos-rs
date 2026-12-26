@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use dicom_core::Tag;
 use dicom_dictionary_std::tags;
-use viewer_roi::{Mask, Point, Shape, Spacing};
+use viewer_roi::{Mask, Point, Shape, Spacing, with_holes};
 use viewer_types::{PlaneGeometry, Vec3, dot};
 
 use crate::data::{self, Obj, integer, integers, items, text, uid};
@@ -156,15 +156,15 @@ pub enum LeftOut {
 impl std::fmt::Display for LeftOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::OtherPatient => "belong to another patient than the images",
-            Self::OtherFrameOfReference => "are in another frame of reference than the images",
-            Self::NoImage => "lie on no image that is here",
-            Self::OffPlane => "do not lie in the plane of the image that they name",
-            Self::NoPosition => "name an image that does not say where it is in the patient",
-            Self::SeveralImages => "name no image, and several images lie at their place",
-            Self::Unsupported => "are not planar, or of an unknown type",
-            Self::Damaged => "are damaged",
-            Self::TooMany => "are too many",
+            Self::OtherPatient => "of another patient than the images",
+            Self::OtherFrameOfReference => "in another frame of reference than the images",
+            Self::NoImage => "on no image that is here",
+            Self::OffPlane => "outside the plane of the image named for them",
+            Self::NoPosition => "for an image that does not say where it is in the patient",
+            Self::SeveralImages => "without a named image, where several images lie",
+            Self::Unsupported => "not planar, or of an unknown type",
+            Self::Damaged => "damaged",
+            Self::TooMany => "more than can be read",
         })
     }
 }
@@ -393,6 +393,34 @@ impl Contours {
     pub fn holes(&self) -> Vec<bool> {
         let depths = self.depths().unwrap_or(vec![0; self.closed.len()]);
         depths.iter().map(|d| d % 2 == 1).collect()
+    }
+
+    /// The closed ones as polygons that need no holes: a line goes from the outline to each hole
+    /// and back. Those that cross each other stay as they are.
+    pub fn outlines(&self) -> Vec<Vec<Point>> {
+        let Some(depths) = self.depths() else {
+            return self.closed.clone();
+        };
+        let mut holes: Vec<Vec<Vec<Point>>> = vec![Vec::new(); depths.len()];
+        let mut alone = Vec::new();
+        for (i, ring) in self
+            .closed
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| depths[*i] % 2 == 1)
+        {
+            let mut others = self.closed.iter().enumerate();
+            let around = others
+                .position(|(j, o)| depths[j] + 1 == depths[i] && lies_in(ring, o) == Some(true));
+            match around {
+                Some(j) => holes[j].push(ring.clone()),
+                None => alone.push(ring.clone()),
+            }
+        }
+        let outer = self.closed.iter().zip(holes).zip(&depths);
+        let outer = outer.filter(|(_, depth)| *depth % 2 == 0);
+        let whole = outer.map(|((ring, holes), _)| with_holes(ring.clone(), holes));
+        whole.chain(alone).collect()
     }
 
     /// The pixels inside, without those of holes. `None` when there are none.

@@ -71,7 +71,7 @@ pub use roi::Roi;
 pub use shape::{Flip, Hit, HitParams, Point, Shape, axes, hit_test};
 pub use spline::CURVE_TOLERANCE;
 pub use stats::{Channel, Histogram, HistogramSpec, Stats, StatsError, histogram, statistics};
-pub use trace::outlines;
+pub use trace::{outlines, with_holes};
 pub use ultrasound::UsSpacingError;
 pub use volume::{
     SeriesVolume, SliceArea, VolumeError, VolumeEstimate, volume_from_areas, volume_from_slices,

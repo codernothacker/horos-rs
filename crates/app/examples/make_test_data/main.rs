@@ -11,6 +11,7 @@ pub mod base;
 pub mod body;
 pub mod browser;
 pub mod compare;
+pub mod contours;
 pub mod cpr;
 pub mod dicom;
 pub mod fly;
@@ -65,6 +66,7 @@ fn main() {
         Some("report") => Some(report::make(&folder)),
         Some("tools" | "images") => Some(tools::make(&folder)),
         Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
+        Some("contours") => Some(contours::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

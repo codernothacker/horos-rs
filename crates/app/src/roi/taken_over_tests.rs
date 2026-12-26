@@ -62,7 +62,7 @@ fn rois_of_horos_are_shown_and_changes_here_stay() {
     // What was promised is what came.
     assert_eq!(preview.rois, first.rois);
     let r = first.rois;
-    assert_eq!((r.found, r.usable, r.other_kind), (18, 14, 3));
+    assert_eq!((r.found, r.usable, r.other_kind), (18, 16, 1));
     assert_eq!(
         (r.without_image, r.unreadable, r.changed_in_horos),
         (1, 0, 0)
@@ -75,7 +75,7 @@ fn rois_of_horos_are_shown_and_changes_here_stay() {
     let every = rois(&mut p).on_image(0).len();
     assert_eq!(every as u64 + 2, r.usable);
     let told = rois(&mut p).notes().join(" ");
-    assert!(told.contains("does not have the kind"), "{told}");
+    assert!(told.contains("its picture is not a PNG picture"), "{told}");
     // Two files are for this image, and Horos shows the ROIs of both.
     go_to(&mut p, 4);
     assert_eq!(names(&mut p).len(), 2);

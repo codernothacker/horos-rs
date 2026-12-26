@@ -8,7 +8,7 @@ use dicom_core::VR;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 use serde_json::Value;
-use viewer_roi::{Point, Spacing};
+use viewer_roi::{Mask, Point, Shape, Spacing};
 use viewer_roi_store::SourceImage;
 use viewer_roi_store::rtstruct::{
     Contours, LeftOut, Patient, Placed, STRUCTURE_SET, Slice, StructureSet, place, read_structures,
@@ -111,6 +111,20 @@ fn contours_are_where_numpy_says() {
             (pixels - area).abs() < 2.0 + 0.03 * area,
             "{what}: {pixels} {area}"
         );
+        // As polygons that need no holes they have the same area and the same pixels.
+        let outlines = on.outlines();
+        assert_eq!(
+            outlines.len(),
+            on.holes().iter().filter(|hole| !**hole).count()
+        );
+        let shapes = outlines.into_iter().map(Shape::ClosedPolygon);
+        let (mut sum, mut count) = (0.0, 0);
+        for shape in shapes {
+            sum += viewer_roi::area(&shape, spacing).unwrap();
+            count += Mask::from_shape(&shape, 64, 80).map_or(0, |m| m.count());
+        }
+        assert!((sum - ours).abs() < 1e-9, "{what}: {sum} {ours}");
+        assert_eq!(count, on.mask(64, 80).unwrap().count(), "{what}");
     }
     assert_eq!(
         of(&placed, &set, "Body", 0).holes(),
@@ -235,6 +249,39 @@ fn outlines_that_touch_and_cross() {
     assert_eq!(area(vec![first.clone(), square(2.0, 2.0, 4.0)]), None);
     let wide = ring(&[[-1.0, 1.0], [5.0, 1.0], [5.0, 2.0], [-1.0, 2.0]]);
     assert_eq!(area(vec![first, wide]), None);
+}
+
+#[test]
+fn outlines_without_holes() {
+    let square = |x: f64, y: f64, s: f64| ring(&[[x, y], [x + s, y], [x + s, y + s], [x, y + s]]);
+    let outlines = |closed: Vec<Vec<Point>>| {
+        let contours = Contours {
+            closed,
+            ..Contours::default()
+        };
+        let area = |ring: Vec<Point>| {
+            viewer_roi::area(&Shape::ClosedPolygon(ring), Spacing::PIXELS).unwrap()
+        };
+        contours
+            .outlines()
+            .into_iter()
+            .map(area)
+            .collect::<Vec<_>>()
+    };
+    let first = square(0.0, 0.0, 10.0);
+    assert_eq!(outlines(vec![first.clone()]), [100.0]);
+    // Two holes, one of them with something in it, whatever comes first.
+    let all = vec![
+        square(1.0, 1.0, 4.0),
+        square(2.0, 2.0, 2.0),
+        first.clone(),
+        square(6.0, 1.0, 3.0),
+    ];
+    assert_eq!(outlines(all), [4.0, 100.0 - 16.0 - 9.0]);
+    // A hole that touches the outline.
+    assert_eq!(outlines(vec![first.clone(), square(6.0, 3.0, 4.0)]), [84.0]);
+    // Those that cross stay as they are.
+    assert_eq!(outlines(vec![first, square(8.0, 8.0, 4.0)]), [100.0, 16.0]);
 }
 
 /// A file with one structure and this contour.

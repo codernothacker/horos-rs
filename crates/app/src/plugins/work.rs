@@ -315,6 +315,8 @@ fn kind(shape: &Shape) -> &'static str {
         Shape::Length { .. } => "line",
         Shape::Angle { .. } => "angle",
         Shape::Cobb { .. } => "cobb_angle",
+        Shape::Axis(_) => "bone_axis",
+        Shape::Perpendicular { .. } => "perpendicular_distance",
         Shape::Rect { .. } => "rectangle",
         Shape::Oval { .. } => "oval",
         Shape::ClosedPolygon(_) => "polygon",

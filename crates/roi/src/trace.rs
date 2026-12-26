@@ -169,22 +169,28 @@ fn simple(ring: &[Point]) -> Vec<Point> {
     if out.len() < 3 { ring.to_vec() } else { out }
 }
 
-/// One ring that goes to each hole and back.
-fn with_holes(mut ring: Vec<Point>, mut holes: Vec<Vec<Point>>) -> Vec<Point> {
+/// One ring that goes to each hole and back, so that it has the area without them. The holes lie
+/// in the ring and not in each other.
+pub fn with_holes(mut ring: Vec<Point>, mut holes: Vec<Vec<Point>>) -> Vec<Point> {
     let rightmost = |h: &[Point]| {
         let most = h.iter().enumerate().max_by(|a, b| a.1.x.total_cmp(&b.1.x));
         most.map_or(0, |m| m.0)
     };
     // From the right: what is on the right of a hole then belongs to the ring already.
     holes.sort_by(|a, b| b[rightmost(b)].x.total_cmp(&a[rightmost(a)].x));
-    for hole in holes {
+    let way = turn(&ring);
+    for mut hole in holes {
+        // The other way round than the ring, or its area would be added.
+        if turn(&hole) * way > 0.0 {
+            hole.reverse();
+        }
         let start = rightmost(&hole);
         let from = hole[start];
         let next = ring.iter().cycle().skip(1);
         let crossed = ring.iter().zip(next).enumerate().filter_map(|(i, (a, b))| {
             let crosses = (a.y > from.y) != (b.y > from.y);
             let x = (b.x - a.x) * (from.y - a.y) / (b.y - a.y) + a.x;
-            (crosses && x >= from.x).then_some((i, x))
+            (crosses && x >= from.x - 1e-6).then_some((i, x))
         });
         let Some((i, x)) = crossed.min_by(|a, b| a.1.total_cmp(&b.1)) else {
             continue;

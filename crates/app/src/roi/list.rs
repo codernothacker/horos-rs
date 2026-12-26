@@ -37,6 +37,8 @@ pub fn kind(shape: &Shape) -> &'static str {
         Shape::Arrow { .. } => "Arrow",
         Shape::Angle { .. } => "Angle",
         Shape::Cobb { .. } => "Cobb angle",
+        Shape::Axis(_) => "Bone axis",
+        Shape::Perpendicular { .. } => "Perpendicular distance",
         Shape::Rect { .. } => "Rectangle",
         Shape::Oval { .. } => "Oval",
         Shape::ClosedPolygon(_) => "Closed polygon",

@@ -95,6 +95,15 @@ impl Drawing {
                 let middles = vec![middle(first), middle(second)];
                 outline.push(line(middles, false, Ends::Plain, true, 1.0));
             }
+            Shape::Axis(_) | Shape::Perpendicular { .. } => {
+                let letters = paint::letters(&roi.shape).into_iter();
+                outline.extend(letters.map(|(at, letter)| Mark::Text {
+                    at: pair(at),
+                    text: letter.into(),
+                    size: 13.0,
+                    color,
+                }));
+            }
             Shape::Point(p) => outline.push(Mark::Ring {
                 at: pair(*p),
                 width,

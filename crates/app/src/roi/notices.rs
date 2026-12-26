@@ -9,6 +9,7 @@ impl Rois {
     /// Whether [`Self::notices`] has anything to show.
     pub fn has_notices(&self) -> bool {
         !self.notes.is_empty()
+            || !self.contours.notes.is_empty()
             || self.conflict.is_some()
             || self.misses()
             || self.save_problem.is_some()
@@ -20,9 +21,15 @@ impl Rois {
         &self.notes
     }
 
-    /// For `--flow`.
+    /// About structure sets, for tests and `--flow`.
+    pub fn notes_on_contours(&self) -> &[String] {
+        &self.contours.notes
+    }
+
+    /// Also for `--flow`.
     pub fn forget_notes(&mut self) {
         self.notes.clear();
+        self.contours.notes.clear();
     }
 
     pub(super) fn left_out_text(&self) -> String {
@@ -64,20 +71,20 @@ impl Rois {
             });
         }
         self.versions(ui);
-        if self.notes.is_empty() {
+        if self.notes.is_empty() && self.contours.notes.is_empty() {
             return;
         }
         ui.horizontal(|ui| {
             ui.colored_label(theme::WARN, "About the ROIs of this study");
             if theme::tool(ui, theme::Close, false, "Close notice about ROIs").clicked() {
-                self.notes.clear();
+                self.forget_notes();
             }
         });
         egui::ScrollArea::vertical()
             .max_height(120.0)
             .id_salt("roi-notes")
             .show(ui, |ui| {
-                for note in &self.notes {
+                for note in self.notes.iter().chain(&self.contours.notes) {
                     ui.label(note);
                 }
             });

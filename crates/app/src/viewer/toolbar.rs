@@ -218,6 +218,8 @@ fn roi_glyph(tool: Roi) -> (Glyph, &'static str) {
         Roi::Arrow => (Glyph::Arrow, "Arrow"),
         Roi::Angle => (Glyph::Angle, "Angle"),
         Roi::Cobb => (Glyph::Angle, "Cobb angle"),
+        Roi::Axis => (Glyph::Axis, "Bone axis"),
+        Roi::Perpendicular => (Glyph::Perpendicular, "Perpendicular distance"),
         Roi::Rect => (Glyph::Box, "Rectangle"),
         Roi::Oval => (Glyph::Oval, "Oval"),
         Roi::ClosedPolygon => (Glyph::Polygon, "Closed polygon"),
@@ -227,7 +229,7 @@ fn roi_glyph(tool: Roi) -> (Glyph, &'static str) {
         Roi::Text => (Glyph::Text, "Text"),
         Roi::Brush => (Glyph::Brush, "Brush"),
         Roi::Eraser => (Glyph::Close, "Eraser"),
-        Roi::Repulsor => (Glyph::Polygon, "Repulsor"),
+        Roi::Repulsor => (Glyph::Push, "Repulsor"),
     }
 }
 
