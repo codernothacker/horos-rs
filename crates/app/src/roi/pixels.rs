@@ -280,7 +280,7 @@ impl Rois {
     }
 
     /// The name of the selected ROI, for commands that are for all of that name.
-    fn selected_name(&self) -> Option<String> {
+    pub(super) fn selected_name(&self) -> Option<String> {
         let ids = self.editor.selection().iter();
         let mut rois = ids.filter_map(|id| self.document.get(*id));
         Some(rois.next()?.name.clone())

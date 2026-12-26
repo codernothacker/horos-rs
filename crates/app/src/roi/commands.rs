@@ -195,6 +195,7 @@ impl Rois {
             search::sub(ui, "Brush", |ui| self.brush_menu(ui, settings));
         });
         ui.separator();
+        self.all_entries(ui);
         search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
         search::sub(ui, "Selected ROIs", |ui| self.state_menu(ui));
         self.structures_entry(ui);
@@ -361,6 +362,82 @@ impl Rois {
         }
     }
 
+    /// What is about all ROIs of the series, as in Horos.
+    pub(super) fn all_entries(&mut self, ui: &mut Ui) {
+        let edits = self.can_edit();
+        let one = !self.editor.selection().is_empty();
+        if ui.button("Select All ROIs in this Series").clicked() {
+            self.select_series(ui);
+        }
+        let named = Button::new("Delete All ROIs with the Same Name");
+        if ui.add_enabled(one && edits, named).clicked() {
+            let name = self.selected_name();
+            self.remove_series(ui, name.as_deref());
+        }
+        let all = Button::new("Delete All ROIs in this Series");
+        if ui.add_enabled(edits, all).clicked() {
+            self.remove_series(ui, None);
+        }
+    }
+
+    /// Of all images of the active series, or those with this name.
+    fn of_series(&mut self, name: Option<&str>) -> Vec<(RoiId, Arc<Roi>)> {
+        let images = self.active_series().map(|s| s.1).unwrap_or_default();
+        let rois = images.into_iter().flat_map(|key| self.document.rois(key));
+        let named = rois.filter(|(_, roi)| name.is_none_or(|n| roi.name == n));
+        named.map(|(id, roi)| (id, Arc::clone(roi))).collect()
+    }
+
+    /// "Select All ROIs in this Series".
+    pub fn select_series(&mut self, ui: &Ui) {
+        self.finish_form();
+        let rois = self.of_series(None);
+        let ids: Vec<RoiId> = rois
+            .iter()
+            .filter(|r| r.1.selectable)
+            .map(|r| r.0)
+            .collect();
+        if ids.is_empty() {
+            return self.tell(ui, "There are no ROIs in this series.");
+        }
+        if self.tool.is_none() {
+            self.set_tool(Some(Tool::Select));
+        }
+        let images = ids.iter().filter_map(|id| self.document.image_of(*id));
+        let images = images.collect::<std::collections::BTreeSet<_>>().len();
+        let rois = crate::browser::words::count(ids.len() as u64, "ROI", "ROIs");
+        let images = crate::browser::words::count(images as u64, "image", "images");
+        self.tell(ui, format!("{rois} on {images} selected."));
+        self.editor.select(ids);
+    }
+
+    /// "Delete All ROIs in this Series", or those with this name. Those that are locked stay.
+    pub fn remove_series(&mut self, ui: &Ui, name: Option<&str>) {
+        if let Some(why) = self.refusal() {
+            return self.tell(ui, why);
+        }
+        let rois = self.of_series(name);
+        let ids: Vec<RoiId> = rois.iter().filter(|r| !r.1.locked).map(|r| r.0).collect();
+        let kept = rois.len() - ids.len();
+        if ids.is_empty() {
+            let why = match kept {
+                0 => "There are no ROIs in this series.",
+                _ => "All of these ROIs are locked.",
+            };
+            return self.tell(ui, why);
+        }
+        if !self.document.keeps(&ids) {
+            let why = "These ROIs are too large to be brought back. Delete some of them first.";
+            return self.tell(ui, why);
+        }
+        let mut done =
+            crate::browser::words::count(ids.len() as u64, "ROI is", "ROIs are") + " deleted.";
+        if kept > 0 {
+            done += &format!(" {kept} locked stay.");
+        }
+        self.remove_and_tell(ui, &ids, &done);
+    }
+
     /// What is set about the images themselves.
     pub(super) fn image_entries(&mut self, ui: &mut Ui) {
         if ui.button("Set Pixel Values to\u{2026}").clicked() {
@@ -447,6 +524,7 @@ impl Rois {
         if ui.add_enabled(some && edits, delete).clicked() {
             self.edit(ui, |r, ids, _| edit::remove(&mut r.document, ids));
         }
+        self.all_entries(ui);
         ui.separator();
         self.state_menu(ui);
         ui.separator();

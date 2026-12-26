@@ -684,3 +684,45 @@ fn volumes_from_before_are_not_shared() {
             .is_some_and(|e| e.contains("calibrated by hand"))
     );
 }
+
+/// Horos asks nothing here, and can take it back.
+#[test]
+fn all_rois_of_the_series_are_deleted_and_come_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let count = |p: &mut Program| {
+        let r = rois(p);
+        let all = r.document.images().map(|k| r.document.rois(k).count());
+        all.sum::<usize>()
+    };
+    for (image, name) in [(0, "Aorta"), (1, "Liver"), (2, "Aorta")] {
+        go_to(&mut p, image);
+        rectangle(&mut p);
+        named(&mut p, name);
+    }
+    command(&mut p, |r, ui| {
+        r.select_series(ui);
+        assert_eq!(r.editor.selection().len(), 3);
+        // The name of the one that is selected.
+        r.remove_series(ui, Some("Aorta"));
+    });
+    assert_eq!(count(&mut p), 1);
+    assert!(rois(&mut p).undoes());
+    rois(&mut p).document.undo();
+    assert_eq!(count(&mut p), 3);
+
+    // What is locked stays. Nobody needs a tool to take it back.
+    command(&mut p, |r, ui| {
+        let on = r.active_canvas().unwrap().key;
+        let ids: Vec<_> = r.document.rois(on).map(|x| x.0).collect();
+        viewer_roi_tools::edit::set_locked(&mut r.document, &ids, true).unwrap();
+        r.set_tool(None);
+        r.remove_series(ui, None);
+    });
+    assert_eq!(count(&mut p), 1);
+    p.run_steps(2);
+    assert!(has(&on_image(&mut p), "2 ROIs are deleted. 1 locked stay."));
+    p.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert_eq!(count(&mut p), 3);
+}
