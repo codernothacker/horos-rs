@@ -7,7 +7,7 @@
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
 use crate::arrange::workspaces::Opened;
-use crate::browser::{self, Activity};
+use crate::browser::{self, Activity, date};
 use crate::look::search;
 use crate::mpr::look::SavedLook;
 use crate::roi::Place;
@@ -22,7 +22,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use viewer_engine::Windowing;
-use viewer_library::{ImageId, SeriesId, SeriesRow, StudyId};
+use viewer_engine::person_name;
+use viewer_library::{ImageId, Library, SeriesId, SeriesRow, StudyId};
 use viewer_mpr::View;
 
 /// Defines [`Kind`] and [`Features`].
@@ -78,6 +79,28 @@ features! {
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
+}
+
+/// What becomes of a page when another one of its kind is asked for, so that they do not pile up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// It is for something else, at work, or has choices that would be lost.
+    Stays,
+    /// It is about the same images, and is shown again with its choices.
+    IsTheOne,
+    /// It has done its work, or nobody has chosen anything in it. The new one takes its place.
+    Goes,
+}
+
+/// What a page is, with the patient and the day of the study, for its tab. As the windows for
+/// volumes have it.
+pub fn titled(kind: &str, library: &Library, study: StudyId) -> String {
+    let row = library.study(study).ok().flatten();
+    let row = row.map(|r| (person_name(&r.patient_name), date(&r.study_date)));
+    let (name, day) = row.unwrap_or_default();
+    let parts = [kind, name.trim(), day.trim()];
+    let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    parts.join("  ")
 }
 
 /// A tab, which can also be in a native window. The feature gives the number.

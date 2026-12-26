@@ -25,11 +25,12 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         keys(ui, w, f);
     }
     let stage = floating::Stage::of(ui, id, f.controls_hidden);
+    let stage = stage.apart(crate::mpr::bar::in_time(&w.planes));
     mpr_ui::ground(ui, &w.planes, &stage);
     let builder = egui::UiBuilder::new().max_rect(stage.images());
     ui.scope_builder(builder, |ui| {
         if matches!(w.planes.stage, Stage::Ready(_)) {
-            views(ui, w, f, stage.dock_top());
+            views(ui, w, f);
         } else {
             mpr_ui::stage(ui, &mut w.planes, f);
         }
@@ -131,8 +132,7 @@ struct Places {
 
 /// As in Horos: two planes one above the other at the left, the third at the right, and below
 /// it the curved view with the cross sections beside it.
-/// `free` is where nothing floats below any more: the small cross sections end there.
-fn places(area: Rect, layout: Layout, enlarged: Option<View>, free: f32) -> Places {
+fn places(area: Rect, layout: Layout, enlarged: Option<View>) -> Places {
     let middle = area.left() + (area.width() * 0.5).round();
     let half = area.top() + (area.height() * 0.5).round();
     let left = Rect::from_min_max(area.min, pos2(middle - GAP, area.bottom()));
@@ -166,7 +166,7 @@ fn places(area: Rect, layout: Layout, enlarged: Option<View>, free: f32) -> Plac
             sections: Vec::new(),
         };
     };
-    let bottom = right.bottom().min(free).max(right.top() + 60.0);
+    let bottom = right.bottom();
     let third = ((bottom - right.top() - 2.0 * GAP) / 3.0).floor();
     let width = third.min((right.width() * 0.3).round());
     let start = right.right() - width;
@@ -184,9 +184,7 @@ fn places(area: Rect, layout: Layout, enlarged: Option<View>, free: f32) -> Plac
     }
 }
 
-/// `dock_top` is calculated and not remembered: what the dock was in the window before would let
-/// all pictures be made twice when the size changes.
-fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame, dock_top: f32) {
+fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     let study = w.planes.study.as_ref();
     let patient = study.map(|s| planes::who(&s.row));
     let Stage::Ready(scene) = &mut w.planes.stage else {
@@ -207,12 +205,7 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame, dock_top: f32) {
         (area.max.to_vec2() * scale).round().to_pos2(),
     );
     let mut places = if curve.path.is_some() {
-        let free = if f.controls_hidden || scene.bare {
-            area.bottom()
-        } else {
-            ((dock_top - 6.0) * scale).round()
-        };
-        places(area, curve.layout, scene.enlarged, free)
+        places(area, curve.layout, scene.enlarged)
     } else {
         // There is nothing to show beside the planes before two points are set.
         let shown = (scene.enlarged, scene.main);
@@ -227,17 +220,10 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame, dock_top: f32) {
     places.sections.retain(large);
     let points = |r: Rect| Rect::from_min_max(r.min / scale, r.max / scale);
     let whole = |r: Rect| [r.left(), r.top(), r.width(), r.height()].map(|n| n as u32);
-    // The dock lies below the cross sections, and there is no picture under it.
-    let last = places.sections.last();
-    let below = last.map(|r| points(Rect::from_min_max(r.left_bottom(), area.max)));
-    let below = below.filter(Rect::is_positive);
-    if let Some(below) = below {
-        ui.painter().rect_filled(below, 0.0, theme::IMAGE);
-    }
     let planes = places.planes.iter().map(|p| p.1);
     let covered = planes.chain(places.curved.filter(large));
     let covered = covered.chain(places.sections.iter().copied()).map(points);
-    let covered: Vec<_> = covered.chain(below).collect();
+    let covered: Vec<_> = covered.collect();
     theme::fill_around(ui, ui.max_rect(), &covered, theme::LINE);
 
     scene.begin_frame(f.settings);
@@ -359,7 +345,7 @@ mod tests {
             Layout::Curved,
         ] {
             for enlarged in [None, Some(View::Coronal)] {
-                let p = places(area, layout, enlarged, area.bottom());
+                let p = places(area, layout, enlarged);
                 let mut all: Vec<Rect> = p.planes.iter().map(|p| p.1).collect();
                 all.extend(p.curved);
                 all.extend(p.sections);

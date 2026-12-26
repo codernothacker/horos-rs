@@ -240,3 +240,28 @@ fn a_printer_is_added_checked_changed_and_removed() {
     assert!(app(&mut p).settings_mut().print.dicom_printers.is_empty());
     assert!(p.query_by_label("Print 2 pages").is_none());
 }
+
+#[test]
+fn the_settings_lead_to_the_film_printers() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = TestPrinter::start(Manner::default());
+    let mut p = program(folder.path(), None);
+    app(&mut p).settings_mut().print.dicom_printers = vec![settings(&server)];
+    app(&mut p).settings_mut().print.dicom = Some(NAME.into());
+    let page = FeatureTab(Kind::Print, crate::print::PRINTERS);
+    app(&mut p).request(Request::Show(page));
+    p.run_steps(3);
+    assert!(
+        app(&mut p).features.print.pages.is_empty(),
+        "without a study"
+    );
+    p.get_by_role_and_label(Role::Button, NAME).click();
+    p.run_steps(2);
+    let edited = app(&mut p).features.print.printers.editor.as_mut();
+    edited.expect("its fields").printer.name = "Second floor".into();
+    p.get_by_role_and_label(Role::Button, "Save").click();
+    p.run_steps(2);
+    let print = &app(&mut p).settings_mut().print;
+    assert_eq!(print.dicom_printers[0].name, "Second floor");
+    assert_eq!(print.dicom.as_deref(), Some("Second floor"));
+}

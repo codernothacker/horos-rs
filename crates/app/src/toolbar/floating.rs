@@ -22,6 +22,14 @@ const IN_DOCK: &str = "in the dock";
 const BESIDE: f32 = 100.0;
 /// Below the images while the controls are hidden, for what always has to be there.
 const STRIP: f32 = 26.0;
+/// Above images that nothing covers: the ways out and what the window has to say.
+const ABOVE: f32 = 38.0;
+/// Of a button there.
+const BUTTON: f32 = 32.0;
+/// Between such images, the dock, and the edge.
+const APART: f32 = 6.0;
+/// What is open above the dock at the start takes so much, with the way to the dock.
+const OPENED: f32 = 62.0;
 
 pub fn is_in_dock(ui: &Ui) -> bool {
     use egui::containers::menu::is_in_menu;
@@ -51,6 +59,8 @@ pub struct Stage {
     pub all: Rect,
     pub size: Size,
     pub hidden: bool,
+    /// Nothing lies over the images. With what they leave free above the dock.
+    apart: Option<f32>,
     id: Id,
 }
 
@@ -83,21 +93,46 @@ impl Stage {
             all,
             size: Size::of(all.size()),
             hidden,
+            apart: None,
             id,
         }
+    }
+
+    /// The images lie between a row above and the dock, and not below them. `opened` when
+    /// something is open above the dock from the start, which has its own room then.
+    pub fn apart(mut self, opened: bool) -> Self {
+        self.apart = Some(if opened { OPENED } else { 0.0 });
+        self
     }
 
     /// Where the images are.
     pub fn images(&self) -> Rect {
         if self.hidden {
-            self.all.with_max_y(self.all.bottom() - STRIP)
-        } else {
-            self.all
+            return self.all.with_max_y(self.all.bottom() - STRIP);
         }
+        let Some(opened) = self.apart else {
+            return self.all;
+        };
+        let top = self.all.top() + ABOVE;
+        let bottom = self.dock_top() - APART - opened;
+        // In a window as low as a hand they lie below the dock again.
+        if bottom - top < 120.0 {
+            return self.all.with_min_y(top);
+        }
+        Rect::from_min_max(pos2(self.all.left(), top), pos2(self.all.right(), bottom))
     }
 
     fn edge(&self) -> f32 {
-        self.size.edge().min(16.0)
+        match self.apart {
+            Some(_) => APART,
+            None => self.size.edge().min(16.0),
+        }
+    }
+
+    /// The row above the images, if it has one now.
+    fn above(&self) -> Option<Rect> {
+        let there = self.apart.is_some() && !self.hidden;
+        there.then(|| self.all.with_max_y(self.all.top() + ABOVE))
     }
 
     /// How much of the height of `rect` the bar at the bottom covers, from 0 to 1.
@@ -173,10 +208,15 @@ impl Stage {
             }
             return ways;
         }
+        let above = self.above();
         let round = |ui: &mut Ui, glyph, hint: &str| {
-            let button = widgets::round(ui, size, glyph, false, hint, "");
+            let button = match above {
+                Some(_) => widgets::plain(ui, BUTTON, glyph, false, hint, ""),
+                None => widgets::round(ui, size, glyph, false, hint, ""),
+            };
             button.clicked()
         };
+        let edge = above.map_or(edge, |_| (ABOVE - BUTTON) / 2.0);
         let at = self.all.left_top() + vec2(edge, edge);
         self.float(ui, "back", at, Align2::LEFT_TOP, |ui| {
             if round(ui, Glyph::Back, "Back to the list of studies") {
@@ -187,7 +227,7 @@ impl Stage {
         self.float(ui, "ways", at, Align2::RIGHT_TOP, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = look::GAP;
-                ui.spacing_mut().interact_size.y = size.control();
+                ui.spacing_mut().interact_size.y = above.map_or(size.control(), |_| BUTTON);
                 let (glyph, hint) = if about.own_window {
                     (Glyph::Down, "Back to the main window")
                 } else {
@@ -204,7 +244,20 @@ impl Stage {
         ways
     }
 
+    /// In the row above the images, from where to where there is room for words.
+    fn words_above(&self) -> (f32, f32) {
+        let left = self.all.left() + ABOVE + 4.0;
+        let right = self.all.right() - 2.0 * BUTTON - look::GAP - 14.0;
+        (left, right)
+    }
+
+    /// Where the notes end in the row above the images, if they are there.
+    fn noted(&self) -> Id {
+        self.id.with("noted")
+    }
+
     fn notes(&self, ui: &Ui, notes: &[(String, String)]) {
+        ui.data_mut(|d| d.remove::<f32>(self.noted()));
         let low = if self.hidden { 4.0 } else { self.edge() - 4.0 };
         // In one line with the texts in the corners.
         let mut at = pos2(self.all.left() + 8.0, self.all.bottom() - low);
@@ -217,6 +270,29 @@ impl Stage {
         };
         let dock = dock_place(ui.ctx(), self.id);
         let beside = dock.map_or(0.0, |d| d.left() - at.x - 10.0);
+        if let Some(above) = self.above() {
+            // Not over the images, as long as there is room beside the dock or above them.
+            let band = self.size.dock() + APART;
+            let fits = beside >= BESIDE && notes_height(ui, notes, beside, false) <= band;
+            if fits && meets(at, beside).is_none() {
+                show_notes(ui, self.id, notes, (at, beside), false);
+                return;
+            }
+            let (left, right) = self.words_above();
+            for (share, row) in [(0.45, false), (0.6, true), (0.8, true)] {
+                let wide = (right - left) * share;
+                let places = note_places(ui, notes, wide, row);
+                let height = -places.iter().map(|p| p.0.top()).fold(0.0, f32::min);
+                if height > ABOVE - 2.0 || wide < BESIDE {
+                    continue;
+                }
+                let at = pos2(left, above.center().y + height / 2.0);
+                show_notes(ui, self.id, notes, (at, wide), row);
+                let end = places.iter().map(|p| p.0.right()).fold(0.0, f32::max);
+                ui.data_mut(|d| d.insert_temp(self.noted(), left + end));
+                return;
+            }
+        }
         if self.hidden {
             wide -= 170.0;
         } else if beside >= BESIDE && meets(at, beside).is_none() {
@@ -244,6 +320,32 @@ impl Stage {
     /// What the window has to say now, at the top in the middle. It never changes the size of
     /// the images.
     pub fn told(&self, ui: &Ui, content: impl FnOnce(&mut Ui)) {
+        if let Some(above) = self.above() {
+            let (left, right) = self.words_above();
+            let noted = ui.data(|d| d.get_temp::<f32>(self.noted()));
+            let left = noted.map_or(left, |n| n + 12.0);
+            // What needs more than this row goes on below it, over the images.
+            let room = (right - left).max(240.0).min(self.all.width() - 12.0);
+            let middle = ((left + right) / 2.0).max(self.all.left() + 6.0 + room / 2.0);
+            // In a narrow window it is below what stands in the row already.
+            let at = match noted {
+                Some(_) if right - left < room => pos2(self.all.center().x, above.bottom() + 2.0),
+                _ => pos2(middle, above.top() + 2.0),
+            };
+            self.float(ui, "told", at, Align2::CENTER_TOP, |ui| {
+                ui.set_max_width(room);
+                let frame = egui::Frame::new()
+                    .fill(look::hovered())
+                    .corner_radius(look::radius(12.0))
+                    .inner_margin(egui::Margin::symmetric(12, 4));
+                frame.show(ui, |ui| {
+                    ui.set_max_width(room - 24.0);
+                    ui.spacing_mut().interact_size.y = 26.0;
+                    content(ui);
+                });
+            });
+            return;
+        }
         let (edge, control) = (self.edge(), self.size.control());
         let beside = 2.0 * (edge + 2.0 * control + 2.0 * look::GAP);
         // In a small window it is below the buttons.
@@ -325,6 +427,7 @@ impl Stage {
                     });
             });
         });
+        let gap = if self.apart.is_some() { APART } else { 10.0 };
         let place = ui.ctx().memory(|m| m.area_rect(self.id.with("dock")));
         if let Some(place) = place {
             // The notes beside it are written already.
@@ -338,7 +441,7 @@ impl Stage {
         let now = open(ui.ctx(), self.id, first);
         let is = |e: &&Entry<T>| matches!(e, Entry::Item(i) if Some(i.what) == now);
         if let (Some(what), Some(_)) = (now, entries.iter().find(is)) {
-            let at = pos2(self.all.center().x, self.dock_top() - 10.0);
+            let at = pos2(self.all.center().x, self.dock_top() - gap);
             let room = self.all.width() - 2.0 * self.edge() - 36.0;
             self.float(ui, "options", at, Align2::CENTER_BOTTOM, |ui| {
                 widgets::card(ui, |ui| {
@@ -610,6 +713,44 @@ fn in_hand(ui: &mut Ui, icon: impl crate::theme::Symbol, on: bool, hint: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_lies_over_images_that_are_apart() {
+        for size in [
+            [832.0, 770.0],
+            [1600.0, 920.0],
+            [2752.0, 1100.0],
+            [420.0, 300.0],
+        ] {
+            let all = Rect::from_min_size(pos2(0.0, 30.0), size.into());
+            for opened in [false, true] {
+                let stage = Stage {
+                    all,
+                    size: Size::of(all.size()),
+                    hidden: false,
+                    apart: None,
+                    id: Id::unique("test"),
+                };
+                assert_eq!(stage.images(), all);
+                let stage = stage.apart(opened);
+                let images = stage.images();
+                assert!(all.contains_rect(images) && images.height() >= 120.0);
+                assert!(images.top() >= stage.above().unwrap().bottom());
+                if size[1] > 400.0 {
+                    let room = if opened { 56.0 } else { 0.0 };
+                    assert!(images.bottom() + room <= stage.dock_top(), "{images:?}");
+                    // Most of the window is still theirs.
+                    assert!(images.height() > 0.74 * all.height(), "{images:?}");
+                }
+                // As before while the controls are hidden.
+                let hidden = Stage {
+                    hidden: true,
+                    ..stage
+                };
+                assert_eq!(hidden.images().top(), all.top());
+            }
+        }
+    }
 
     #[test]
     fn texts_go_out_of_the_way_and_stay_on_the_image() {

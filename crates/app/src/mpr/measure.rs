@@ -325,7 +325,7 @@ pub fn value(points: &[Vec3]) -> Option<f64> {
 fn words(points: &[Vec3]) -> Option<String> {
     let value = value(points)?;
     Some(if points.len() == 2 {
-        format!("{value:.1} mm")
+        crate::length::short(value)
     } else {
         format!("{value:.1}°")
     })
@@ -1118,7 +1118,7 @@ impl Scene {
         }
         if m.shape.is_some() {
             if let Some(Size::Area { around, .. }) = self.size_of(m) {
-                about += &format!("\nPerimeter {around:.1} mm");
+                about += &format!("\nPerimeter {}", crate::length::short(around));
             }
             for line in self.lines_of(m, false).into_iter().skip(1) {
                 about += &format!("\n{line}");

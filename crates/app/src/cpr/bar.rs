@@ -1,12 +1,13 @@
 //! The toolbar of the window for curved reformation, in the order and with the words of
 //! Horos, and the line below it with what there is to know about the path.
 
-use super::curve::{APART_MM, Curve, FIELD_MM, Layout, On, Tool, WIDTH_MM};
+use super::curve::{APART_MM, Curve, FIELD_MM, Layout, Length, On, Tool, WIDTH_MM};
 use super::files::Said;
 use super::icons::Icon;
 use super::save;
 use super::window::Window;
 use super::work::Kind;
+use crate::length::short;
 use crate::look::Glyph;
 use crate::made;
 use crate::mpr::bar::{self, item, row};
@@ -67,8 +68,7 @@ fn row_of(what: What) -> Row {
 
 /// A series in time has its player there at the start.
 fn first(w: &Window) -> Option<What> {
-    let in_time = w.scene().is_some_and(|s| s.time.is_some());
-    in_time.then_some(What::Film)
+    bar::in_time(&w.planes).then_some(What::Film)
 }
 
 pub fn escape(ui: &Ui, id: egui::Id) -> bool {
@@ -554,7 +554,7 @@ fn path(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) {
                 });
             });
             let length = match &curve.path {
-                Some(_) => format!("{:.1} mm", curve.length_mm()),
+                Some(_) => short(curve.length_mm()),
                 None => "No path".into(),
             };
             let width = if toolbar::floats(ui) { 70.0 } else { MENU };
@@ -581,7 +581,7 @@ fn points(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) {
             for i in 0..points {
                 ui.horizontal(|ui| {
                     let arc = curve.path.as_ref().and_then(|p| p.arc_of_point(i));
-                    let arc = arc.map_or(String::new(), |a| format!("   at {a:.1} mm"));
+                    let arc = arc.map_or(String::new(), |a| format!("   at {}", short(a)));
                     let text = format!("Point {}{arc}", i + 1);
                     let button = Button::selectable(curve.selected == Some(i), text);
                     let button = button.min_size(vec2(150.0, theme::ROW));
@@ -621,10 +621,11 @@ fn lengths(ui: &mut Ui, curve: &mut Curve, current: &[usize]) {
         let place = match m.on {
             On::Curved(Kind::Straightened, _) => "Straightened".to_owned(),
             On::Curved(Kind::Stretched, _) => "Stretched".to_owned(),
-            On::Cross { arc, .. } => format!("Cross section at {arc:.1} mm"),
+            On::Cross { arc, .. } => format!("Cross section at {}", short(arc)),
         };
         let other = if shown { "" } else { ", not in sight" };
-        let text = format!("{}\n{place}{other}", m.said);
+        let said = m.said.as_ref().map(Length::text).unwrap_or_default();
+        let text = format!("{said}\n{place}{other}");
         ui.horizontal(|ui| {
             let color = if shown { theme::TEXT } else { theme::DIM };
             ui.label(RichText::new(text).color(color));
@@ -638,13 +639,12 @@ fn lengths(ui: &mut Ui, curve: &mut Curve, current: &[usize]) {
     }
 }
 
-/// One line that is always there, so that the views stay where they are when there is
-/// something to say.
+/// The length, and what there is to say about the path.
 pub fn status(ui: &mut Ui, curve: &mut Curve) {
     ui.horizontal_wrapped(|ui| {
         if curve.path.is_some() {
-            let length = curve.length_mm();
-            ui.label(format!("{length:.1} mm along the centreline"));
+            let length = short(curve.length_mm());
+            ui.label(format!("{length} along the centreline"));
         }
         let say = |ui: &mut Ui, text: &str, color: Color32| {
             ui.label(RichText::new(text).color(color));

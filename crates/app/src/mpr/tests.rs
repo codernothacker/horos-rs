@@ -1080,3 +1080,43 @@ fn keys_of_the_user_work_here() {
     keys::use_settings(&keys::Settings::default());
     assert_eq!(after(Modifiers::NONE, Key::I), first);
 }
+
+#[test]
+fn a_click_on_the_text_of_a_view_offers_what_it_says() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    p.run_steps(2);
+    let mode = "Mode of the slab";
+    assert!(p.query_by_label(mode).is_none());
+    p.get_by_label("Thickness of the coronal view").click();
+    p.run_steps(3);
+    p.get_by_label(mode);
+    assert_eq!(scene(&mut p, tab).active, View::Coronal);
+    p.get_by_label("Window and colours of the axial view")
+        .click();
+    p.run_steps(3);
+    assert!(p.query_by_label(mode).is_none());
+    assert_eq!(scene(&mut p, tab).active, View::Axial);
+}
+
+#[test]
+fn the_word_about_a_movie_goes_by_itself_and_a_fault_stays() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    for (said, stays) in [
+        (Ok(save::MOVIE_SAVED.to_owned()), false),
+        (Err("The movie is not saved.".to_owned()), true),
+    ] {
+        scene(&mut p, tab).saving.said = Some(said);
+        p.step();
+        assert!(scene(&mut p, tab).saving.said.is_some());
+        let since = p.ctx.input(|i| i.time);
+        while p.ctx.input(|i| i.time) < since + 9.0 {
+            p.step();
+        }
+        p.step();
+        assert_eq!(scene(&mut p, tab).saving.said.is_some(), stays);
+    }
+}

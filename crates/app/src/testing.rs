@@ -346,7 +346,8 @@ pub fn rulers(p: &Program, rect: egui::Rect) -> Vec<([Pos2; 2], f64)> {
             egui::Shape::LineSegment { points, stroke } if colors.contains(&stroke.color) => {
                 lines.push(*points);
             }
-            egui::Shape::Text(text) => {
+            // Marks along a path are smaller. They have a unit, too, and no line.
+            egui::Shape::Text(text) if text.galley.job.sections[0].format.font_id.size > 10.2 => {
                 let mut words = text.galley.text().split_whitespace();
                 let number = words.next().and_then(|n| n.parse::<f64>().ok());
                 let unit = match words.next() {

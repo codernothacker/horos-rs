@@ -5,6 +5,7 @@ use super::bar::{self, Arrangement};
 use super::draw;
 use super::gpu::Detail;
 use super::measure;
+use super::save;
 use super::scene::{PhaseState, Scene};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
 use crate::keys;
@@ -59,7 +60,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.keys && !writing && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
-    let stage = floating::Stage::of(ui, id, f.controls_hidden);
+    let stage = floating::Stage::of(ui, id, f.controls_hidden).apart(bar::in_time(w));
     ground(ui, w, &stage);
     if let Some(scene) = w.scene_mut() {
         scene.dock = (!scene.bare).then_some(stage);
@@ -111,11 +112,16 @@ fn naming(ui: &Ui, scene: &mut Scene, images: Rect) {
     }
 }
 
-/// Dark where the planes will not be: they and the lines between them fill the rest.
+/// Where the planes will not be: they and the lines between them fill the rest.
 pub fn ground(ui: &Ui, w: &Window, stage: &floating::Stage) {
     let planes = w.scene().is_some_and(|s| s.gpu_error().is_none());
     let images = planes.then(|| stage.images());
-    theme::fill_around(ui, ui.max_rect(), images.as_slice(), theme::IMAGE);
+    let color = if stage.hidden {
+        theme::IMAGE
+    } else {
+        theme::PANEL
+    };
+    theme::fill_around(ui, ui.max_rect(), images.as_slice(), color);
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
@@ -206,6 +212,9 @@ pub fn has_notices(w: &Window) -> bool {
     !matches!(w.adding, Adding::Nothing) || w.scene().is_some_and(of_scene)
 }
 
+/// How long a message stays that nobody has to act on, in seconds.
+const STAYS: f64 = 8.0;
+
 pub fn notices(ui: &mut Ui, w: &mut Window) {
     let refusal = match &w.adding {
         Adding::Refused(layer, refusal) => Some((layer.name.clone(), *refusal)),
@@ -216,6 +225,23 @@ pub fn notices(ui: &mut Ui, w: &mut Window) {
     let progress = saving.and_then(|s| s.progress());
     let what = saving.map_or("", |s| s.what());
     let said = saving.and_then(|s| s.said.clone());
+    // It is no news for long. What went wrong stays.
+    let done = said
+        .as_ref()
+        .is_some_and(|s| s.as_deref() == Ok(save::MOVIE_SAVED));
+    let since = egui::Id::unique(("movie saved", w.tab));
+    let over = match done {
+        false => {
+            ui.data_mut(|d| d.remove_temp::<f64>(since));
+            false
+        }
+        true => {
+            let now = ui.input(|i| i.time);
+            let since = ui.data_mut(|d| *d.get_temp_mut_or(since, now));
+            ui.ctx().request_repaint_after_secs(1.0);
+            now - since > STAYS
+        }
+    };
     let (mut anyway, mut stop, mut read, mut cancel) = (false, false, false, false);
     ui.vertical(|ui| {
         for text in &texts {
@@ -274,7 +300,7 @@ pub fn notices(ui: &mut Ui, w: &mut Window) {
             });
         }
     });
-    if let Some(scene) = w.scene_mut().filter(|_| read || cancel) {
+    if let Some(scene) = w.scene_mut().filter(|_| read || cancel || over) {
         scene.saving.cancel();
         scene.saving.said = None;
     }
@@ -532,6 +558,13 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mut 
         let small = places.len() > 1 && f.settings.arrangement == Arrangement::Main;
         if small && out.view != scene.main && make_large(ui, tag, out.view) {
             main = out.view;
+        }
+        // While something is measured the image has the whole view.
+        if scene.measures.tool().is_none()
+            && let Some(said) = draw::clicked_text(ui, out.view)
+        {
+            scene.active = out.view;
+            bar::ask(ui.ctx(), said);
         }
     }
     scene.main = main;

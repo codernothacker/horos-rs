@@ -3,6 +3,7 @@
 use super::curved::Curved;
 use super::files::Said;
 use super::work::{Geometry, Kind, Order, Search, Shape, Trouble};
+use crate::length::short;
 use crate::mpr::draw::Drag;
 use crate::mpr::gpu::Pictures;
 use crate::mpr::scene::Scene;
@@ -81,13 +82,13 @@ pub struct Measure {
     pub from: [f64; 2],
     pub to: [f64; 2],
     /// Its length, once it is done.
-    pub said: String,
+    pub said: Option<Length>,
 }
 
 /// A length with its meaning, or why there is none.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Length {
-    True { mm: f64, text: String },
+    True { mm: f64, what: &'static str },
     NotTrue(&'static str),
 }
 
@@ -110,16 +111,13 @@ impl Length {
                 });
             }
         };
-        Self::True {
-            mm,
-            text: format!("{mm:.1} mm {what}"),
-        }
+        Self::True { mm, what }
     }
 
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> String {
         match self {
-            Self::True { text, .. } => text,
-            Self::NotTrue(why) => why,
+            Self::True { mm, what } => format!("{} {what}", short(*mm)),
+            Self::NotTrue(why) => (*why).into(),
         }
     }
 }
@@ -561,7 +559,7 @@ impl Curve {
             reference: self.reference,
             from,
             to: from,
-            said: String::new(),
+            said: None,
         });
     }
 
@@ -590,8 +588,8 @@ impl Curve {
         };
         match self.length_of(&m) {
             // Less is a click.
-            Some(Length::True { mm, text }) if mm > 0.05 => {
-                m.said = text;
+            Some(length @ Length::True { mm, .. }) if mm > 0.05 => {
+                m.said = Some(length);
                 self.measures.push(m);
             }
             Some(Length::NotTrue(why)) => self.not_measured = Some(why),

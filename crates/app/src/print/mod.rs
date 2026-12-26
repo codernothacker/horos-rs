@@ -11,6 +11,7 @@ mod dicom_tests;
 pub mod editor;
 pub mod page;
 pub mod printer;
+mod printers;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -18,7 +19,7 @@ pub mod windows;
 mod work;
 
 use crate::browser::Activity;
-use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::feature::{Command, Fate, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::made::Made;
 use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
@@ -92,6 +93,8 @@ pub struct Print {
     /// Every thread that prints has a copy.
     writing: Arc<()>,
     closed: BTreeSet<u32>,
+    /// The page for the film printers.
+    pub printers: printers::Printers,
     /// Those of the study that is about to be printed, if a viewer shows it.
     pub rois: Option<Sheet>,
 }
@@ -111,10 +114,14 @@ impl Default for Print {
             dialog,
             writing: Arc::default(),
             closed: BTreeSet::new(),
+            printers: Default::default(),
             rois: None,
         }
     }
 }
+
+/// The tab with the film printers. No page of a print has this number.
+pub const PRINTERS: u32 = u32::MAX;
 
 fn dialog(tasks: &Tasks, tab: u32, post: Post<Answer>) -> Result<(), String> {
     // Made on this thread, as macOS demands, and awaited on another one.
@@ -201,17 +208,36 @@ impl Feature for Print {
         "Print"
     }
 
+    fn title(&self, tab: u32) -> String {
+        if tab == PRINTERS {
+            return "Film printers".into();
+        }
+        let page = self.pages.get(&tab);
+        page.map_or(self.name().into(), |p| p.title.clone())
+    }
+
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
     }
 
     fn logic(&mut self, cx: &mut FeatureContext) {
         while let Some(Answer(tab, step)) = self.mail.as_ref().and_then(|m| m.1.try_recv().ok()) {
+            if tab == PRINTERS {
+                self.printers.receive(step);
+                continue;
+            }
             if let Step::Chosen(Ok(Some(printer))) = &step {
                 self.printer = Some(printer.clone());
             }
             if let Some(page) = self.pages.get_mut(&tab) {
                 page.receive(step, cx);
+            }
+        }
+        if let (Some(file), Some((post, _))) = (self.printers.wants_certificate.take(), &self.mail)
+        {
+            let asked = choose_certificate(cx.services.tasks, PRINTERS, file, post.clone());
+            if let Some(editor) = &mut self.printers.editor {
+                editor.wrong = asked.err();
             }
         }
         let gone = |tab: &u32, page: &PrintPage| self.closed.contains(tab) && !page.is_running();
@@ -237,6 +263,26 @@ impl Feature for Print {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let (study, shown, is_made) = match &command {
+            Command::Made(made) => (made.study, None, true),
+            Command::Print { study, shown } => (*study, shown.as_deref(), false),
+            _ => return,
+        };
+        for (tab, old) in &self.pages {
+            if self.closed.contains(tab) {
+                continue;
+            }
+            let tab = FeatureTab(Kind::Print, *tab);
+            match old.fate(study, shown, is_made) {
+                Fate::Stays => {}
+                Fate::IsTheOne => {
+                    self.rois = None;
+                    cx.services.ask(Request::Show(tab));
+                    return;
+                }
+                Fate::Goes => cx.services.ask(Request::Close(tab)),
+            }
+        }
         if let Command::Made(made) = command {
             self.open_made(made, cx);
             return;
@@ -249,6 +295,10 @@ impl Feature for Print {
     }
 
     fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {
+        if tab == PRINTERS {
+            let post = self.mail.as_ref().map(|m| &m.0);
+            return self.printers.ui(ui, post, cx);
+        }
         match self.pages.get_mut(&tab) {
             Some(page) => page.ui(ui, cx),
             None => theme::notice(ui, ui.max_rect(), "Nothing to print", "", theme::DIM),
@@ -293,7 +343,7 @@ impl Feature for Print {
             .pages
             .iter()
             .filter(|(tab, _)| !self.closed.contains(tab));
-        open.into_iter().all(|(_, page)| page.settled())
+        self.printers.settled() && open.into_iter().all(|(_, page)| page.settled())
     }
 
     fn begin_close(&mut self) {
@@ -354,6 +404,7 @@ impl Feature for Print {
                 _ => What::AllSeries,
             };
             page.choose(what, cx);
+            page.keep();
             page.every = value["every"]
                 .as_u64()
                 .map_or(1, |n| n.clamp(1, 1000) as usize);

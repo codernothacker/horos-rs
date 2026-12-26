@@ -143,8 +143,11 @@ fn points_are_set_moved_put_between_and_removed() {
     p.step();
     let length = curve(&mut p, tab).length_mm();
     assert!(
-        p.query_by_label(&format!("{length:.1} mm along the centreline"))
-            .is_some()
+        p.query_by_label(&format!(
+            "{} along the centreline",
+            crate::length::short(length)
+        ))
+        .is_some()
     );
     // The crosshair is where the last point was set.
     let scene = window(&mut p, tab).scene().unwrap();
@@ -284,19 +287,19 @@ fn only_true_lengths_are_measured() {
     };
     let (count, length, why) = measure(&mut p, [0.0, data::BEYOND], [0.4, end]);
     assert_eq!((count, why), (1, None));
-    let Some(Length::True { mm, text }) = length else {
+    let Some(Length::True { mm, what }) = length else {
         panic!("{length:?}");
     };
     assert!((mm - data::length()).abs() < 0.8, "{mm}");
-    assert!(text.ends_with("mm along the centreline"), "{text}");
+    assert!(what == "along the centreline", "{what}");
 
     let (count, length, why) = measure(&mut p, [-6.0, 60.0], [6.0, 60.3]);
     assert_eq!((count, why), (2, None));
-    let Some(Length::True { mm, text }) = length else {
+    let Some(Length::True { mm, what }) = length else {
         panic!("{length:?}");
     };
     assert!((mm - data::LUMEN).abs() < 0.8, "{mm}");
-    assert!(text.ends_with("mm across"), "{text}");
+    assert!(what == "across", "{what}");
 
     // Oblique across the bend.
     let (count, _, why) = measure(&mut p, [-15.0, 40.0], [15.0, 90.0]);
@@ -1045,4 +1048,102 @@ fn a_curved_view_is_never_printed_in_true_size() {
     assert_eq!(scales[0], [Scale::Fitted]);
     assert_eq!(scales[1], vec![Scale::True; sections]);
     assert!(sections > 1);
+}
+
+/// The memory of this process in MB, as the system counts it.
+fn process_mb() -> Option<u64> {
+    let id = std::process::id().to_string();
+    let mut command = match cfg!(target_os = "macos") {
+        true => std::process::Command::new("top"),
+        false => std::process::Command::new("ps"),
+    };
+    let command = match cfg!(target_os = "macos") {
+        // With what the system has compressed, unlike `ps`.
+        true => command.args(["-l", "1", "-stats", "mem", "-pid", &id]),
+        false => command.args(["-o", "rss=", "-p", &id]),
+    };
+    let said = String::from_utf8(command.output().ok()?.stdout).ok()?;
+    let last = said.lines().rfind(|l| !l.trim().is_empty())?.trim();
+    let end = last.find(|c: char| !c.is_ascii_digit());
+    let (number, unit) = last.split_at(end.unwrap_or(last.len()));
+    let number: u64 = number.parse().ok()?;
+    match unit.chars().next() {
+        Some('G') => Some(number * 1024),
+        Some('M') => Some(number),
+        _ => Some(number / 1024),
+    }
+}
+
+/// Nothing stays of MPR and curved MPR, however often they are opened. With `VIEWER_SLICES=300`
+/// it has a series as in daily work, and also judges the memory of the whole process.
+#[test]
+fn opening_and_closing_many_times_keeps_no_memory() {
+    let _alone = alone();
+    let slices = std::env::var("VIEWER_SLICES").ok();
+    let slices = slices.and_then(|n| n.parse::<u32>().ok());
+    let folder = tempfile::tempdir().unwrap();
+    let side = if slices.is_some() { 512 } else { 64 };
+    let make = |to: &Path| make_test_data::plugins::make(to, side, slices.unwrap_or(24));
+    let mut p = testing::with_data(folder.path(), 1, make);
+    let adapter = crate::mpr::tests::adapter(&p, crate::mpr::gpu::Pace::HARDWARE);
+    let _guard = adapter.map(|(guard, gfx)| {
+        let features = &mut app(&mut p).features;
+        (features.mpr.gfx, features.mpr.has_gpu) = (Some(gfx.clone()), true);
+        (features.cpr.gfx, features.cpr.has_gpu) = (Some(gfx), true);
+        guard
+    });
+    let study = app(&mut p).browser.row(0).unwrap().id;
+    let series = app(&mut p).library().unwrap().series(study).unwrap()[0].id;
+    let mut left = Vec::new();
+    for round in 0..6 {
+        for kind in [FeatureKind::Mpr, FeatureKind::Cpr] {
+            app(&mut p).request(Request::To(kind, Command::OpenSeries(series)));
+            p.step();
+            until(&mut p, "the window", |a| {
+                a.features.mpr.settled() && a.features.cpr.settled()
+            });
+            p.run_steps(3);
+            let features = &mut app(&mut p).features;
+            let (tab, volume) = if kind == FeatureKind::Mpr {
+                let tab = features.mpr.last;
+                let scene = features.mpr.window_mut(tab).unwrap().scene_mut().unwrap();
+                (tab, scene.base.volume.clone().unwrap())
+            } else {
+                let tab = features.cpr.last;
+                let window = features.cpr.window_mut(tab).unwrap();
+                let volume = window.scene().unwrap().base.volume.clone().unwrap();
+                let middle = volume.grid().center();
+                let along = |z: f64| [middle[0] + z / 2.0, middle[1], middle[2] + z];
+                assert!(window.curve.replace(&[along(-20.0), middle, along(20.0)]));
+                p.step();
+                until(&mut p, "the picture", settled);
+                p.run_steps(3);
+                (tab, volume)
+            };
+            let volume = {
+                let held = volume;
+                Arc::downgrade(&held)
+            };
+            let open = process_mb();
+            app(&mut p).request(Request::Close(crate::feature::FeatureTab(kind, tab)));
+            p.run_steps(3);
+            // The adapter may still draw with what was closed.
+            let started = std::time::Instant::now();
+            while viewer_render::memory::used() > 0 && started.elapsed().as_secs() < 5 {
+                p.step();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(volume.upgrade().is_none(), "{kind:?}: the volume is held");
+            let (graphics, now) = (viewer_render::memory::used(), process_mb());
+            println!("{round} {kind:?}: open {open:?} MB, closed {now:?} MB, graphics {graphics}");
+            left.push((graphics, now));
+        }
+    }
+    // Look-up tables and empty pictures of the adapter may stay, but never more of them.
+    assert!(left[2..].iter().all(|l| l.0 <= left[1].0), "{left:?}");
+    if slices.is_some()
+        && let (Some(second), Some(last)) = (left[3].1, left[11].1)
+    {
+        assert!(last < second + 100, "{left:?}");
+    }
 }

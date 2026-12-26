@@ -404,6 +404,7 @@ pub static ENTRIES: &[Entry] = &[
         &["Turns it", "Zooms"], [Wheel::Turn, Wheel::Zoom], volume3d.wheel),
     on_this_computer(number!(Volumes, "Main memory for all volumes", "ram limit", "",
         mpr.memory_mb: u64, [256.0, 65_536.0], 32.0, " MB")),
+    page!(Print, "Film printers", "dicom print camera ae title", "", FilmPrinters),
     entry(Section::Print, "Paper for PDF files", "size format a4 letter",
         "A printer has its own.",
         What::Choice(Choice {
@@ -443,6 +444,7 @@ pub static ENTRIES: &[Entry] = &[
     switch!(Export, "Overlays on pictures saved as DICOM", "secondary capture", "",
         captures.overlays),
     page!(Network, "Nodes and listener", "pacs dicom locations ae title port tls", "", Nodes),
+    page!(Network, "Rules for sending on", "autorouting routing forward automatic", "", Rules),
     page!(Network, "Automatic queries", "auto query retrieve pacs", "", Auto),
     page!(Network, "Web server", "portal browser sharing accounts password", "", Web),
     page!(Network, "Links and other programs", "url horos osirix calls token", "", Control),

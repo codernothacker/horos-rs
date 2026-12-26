@@ -2,7 +2,7 @@
 //! `viewer-mpr` in pixels of the view.
 
 use super::gpu::Gfx;
-use super::look::{opacity_text, reading};
+use super::look::{CLUTS, opacity_text, reading};
 use super::scene::{Grab, Scene, Show, name, position};
 use crate::theme;
 use crate::theme::font;
@@ -25,6 +25,9 @@ pub const POINTS_PER_SLICE: f32 = 12.0;
 /// How near the pointer has to be, in points.
 const NEAR_CROSSHAIR: f32 = 12.0;
 const NEAR_LINE: f32 = 6.0;
+/// So far from the crosshair the lines end, so that a small finding there is not covered. A drag
+/// that begins inside moves the crosshair.
+const OPEN: f32 = NEAR_CROSSHAIR;
 /// Of the frame of the active view, as far as it is inside, and of the coloured corner.
 const FRAME: f32 = 1.5;
 const TAG: f32 = 10.0;
@@ -575,12 +578,14 @@ pub fn view(
 }
 
 /// Where the other planes are: one line for each, and thinner ones for the faces of a slab.
-/// They are interrupted at the texts.
+/// They are interrupted at the texts, and open round the crosshair.
 fn lines(out: &ViewOutput, place: Place, texts: &[Rect]) -> Shape {
     let mut all = Vec::new();
+    let cross = place.point(out.crosshair);
     let mut add = |line: &Line, stroke: Stroke| {
         let ends = [place.point(line.from), place.point(line.to)];
-        let parts = beside(ends, texts).into_iter();
+        let parts = outside(ends, cross, OPEN).into_iter();
+        let parts = parts.flat_map(|ends| beside(ends, texts));
         all.extend(parts.map(|ends| Shape::line_segment(ends, stroke)));
     };
     for line in &out.lines {
@@ -593,6 +598,34 @@ fn lines(out: &ViewOutput, place: Place, texts: &[Rect]) -> Shape {
         }
     }
     Shape::Vec(all)
+}
+
+/// The parts of a line that are farther than `open` from a place.
+fn outside([from, to]: [Pos2; 2], place: Pos2, open: f32) -> Vec<[Pos2; 2]> {
+    let way = to - from;
+    let length = way.length();
+    if length < 1e-3 {
+        return Vec::new();
+    }
+    let along = way / length;
+    let nearest = (place - from).dot(along);
+    let away = place.distance(from + along * nearest);
+    if away >= open {
+        return vec![[from, to]];
+    }
+    let half = (open * open - away * away).sqrt();
+    let (enters, leaves) = (nearest - half, nearest + half);
+    if leaves <= 0.0 || enters >= length {
+        return vec![[from, to]];
+    }
+    let mut parts = Vec::new();
+    if enters > 0.0 {
+        parts.push([from, from + along * enters]);
+    }
+    if leaves < length {
+        parts.push([from + along * leaves, to]);
+    }
+    parts
 }
 
 /// The parts of a line that are in none of these places.
@@ -708,7 +741,7 @@ fn rulers_of(rect: Rect, per_mm: [Option<f64>; 2], share: f64) -> [Option<Ruler>
         };
         Some(Ruler {
             ends: [at[i] - half, at[i] + half],
-            label: bar.label.clone(),
+            label: crate::length::bar(&bar),
         })
     })
 }
@@ -849,8 +882,12 @@ fn half(rect: Rect) -> f32 {
 }
 
 /// A description that leaves room for the other corner.
-pub fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String {
-    let room = half(rect);
+fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String {
+    cut(painter, name, size, half(rect))
+}
+
+/// All of it when it is not wider than `room`, else its beginning with a sign that it is cut.
+pub fn cut(painter: &Painter, name: &str, size: f32, room: f32) -> String {
     let fits = |text: &str| {
         let galley = painter.layout_no_wrap(text.to_owned(), font(size), theme::ANNOTATION);
         galley.size().x <= room
@@ -896,6 +933,66 @@ pub fn mode_name(mode: SlabMode) -> &'static str {
         SlabMode::Max => "MIP",
         SlabMode::Min => "minIP",
     }
+}
+
+/// Texts on a view that a click changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Said {
+    Levels,
+    Slab,
+}
+
+impl Said {
+    fn id(self, view: View) -> egui::Id {
+        egui::Id::unique(("text on a view", self, view))
+    }
+
+    fn put(self, painter: &Painter, view: View, place: Rect) {
+        let id = self.id(view);
+        painter.ctx().data_mut(|d| d.insert_temp(id, Some(place)));
+    }
+
+    /// Where it was written just now.
+    fn take(self, ui: &Ui, view: View) -> Option<Rect> {
+        ui.data_mut(|d| d.remove_temp::<Option<Rect>>(self.id(view)))
+            .flatten()
+    }
+}
+
+/// The choice whose text on this view was clicked.
+pub fn clicked_text(ui: &Ui, view: View) -> Option<Said> {
+    let mut clicked = None;
+    for said in [Said::Levels, Said::Slab] {
+        let Some(place) = said.take(ui, view) else {
+            continue;
+        };
+        let sense = egui::Sense::click();
+        let text = ui.interact(place, ui.scope_id().with((said, view)), sense);
+        let what = match said {
+            Said::Levels => "Window and colours of the",
+            Said::Slab => "Thickness of the",
+        };
+        let hint = format!("{what} {} view", format!("{view:?}").to_lowercase());
+        let enabled = ui.is_enabled();
+        text.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &hint));
+        if text.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            let line = Stroke::new(1.0, theme::DIM);
+            let outside = StrokeKind::Outside;
+            ui.painter()
+                .rect_stroke(place.expand(2.0), 4.0, line, outside);
+        }
+        if text.on_hover_text(hint).clicked() {
+            clicked = Some(said);
+        }
+    }
+    clicked
+}
+
+/// The part of a text that has these of its lines.
+fn lines_of(text: Rect, step: f32, from: usize, count: usize) -> Rect {
+    let top = text.top() + step * from as f32;
+    Rect::from_x_y_ranges(text.x_range(), top..=top + step * count as f32)
 }
 
 /// The kind and thickness of what is shown.
@@ -986,19 +1083,31 @@ fn left_corner(
     let size = text_size(rect);
     // The colour stands before the name.
     let mut lines = vec![plain(format!("     {title}"))];
+    let mut levels = (0, 0);
     if input.text {
         let [width, height] = out.size;
         if rect.height() >= 300.0 {
             lines.push(plain(format!("View size: {width} x {height}")));
         }
+        levels.0 = lines.len();
         for layer in scene.layers() {
             if let Some(unit) = layer.unit() {
-                lines.push(plain(unit.window(layer.look.window)));
+                let mut text = unit.window(layer.look.window);
+                // Greys are what one expects.
+                if layer.look.clut != 0 {
+                    text += &format!("  {}", CLUTS[layer.look.clut].name);
+                }
+                lines.push(plain(text));
             }
         }
+        levels.1 = lines.len();
         lines.extend(values(scene, out, place, response));
     }
     let there = write(painter, rect, &lines, Align2::LEFT_TOP, size, taken);
+    if levels.1 > levels.0 {
+        let place = lines_of(there, size + 3.0, levels.0, levels.1 - levels.0);
+        Said::Levels.put(painter, out.view, place);
+    }
     let tag = Rect::from_min_size(
         there.min + vec2(0.0, (size + 3.0 - TAG) / 2.0),
         vec2(TAG, TAG),
@@ -1029,14 +1138,11 @@ fn low_corner(
         format!("Zoom: {zoom:.0}%"),
     ];
     let lines = lines.map(plain);
-    write(
-        painter,
-        rect,
-        &lines,
-        Align2::LEFT_BOTTOM,
-        text_size(rect),
-        taken,
-    )
+    let size = text_size(rect);
+    let there = write(painter, rect, &lines, Align2::LEFT_BOTTOM, size, taken);
+    let place = lines_of(there, size + 3.0, 1, 1);
+    Said::Slab.put(painter, out.view, place);
+    there
 }
 
 /// What the volumes hold under the pointer. For a slab it is the value of the picture at rest,
@@ -1094,7 +1200,14 @@ fn values(
     lines
 }
 
-pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size: f32) {
+/// Draws a scale and gives its place.
+pub fn bar(
+    painter: &Painter,
+    out: &ViewOutput,
+    inner: Rect,
+    place: Place,
+    size: f32,
+) -> Option<Rect> {
     let view = ViewTransform {
         center: [0.0; 2],
         zoom: 1.0,
@@ -1104,9 +1217,7 @@ pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size:
         pixel_aspect: 1.0,
     };
     let spacing = [out.plane.col_spacing, out.plane.row_spacing];
-    let Some(bar) = scale_bar(spacing, &view, f64::from(out.size[0]) / 4.0) else {
-        return;
-    };
+    let bar = scale_bar(spacing, &view, f64::from(out.size[0]) / 4.0)?;
     let length = bar.pixels as f32 / place.scale;
     let end = pos2(inner.right(), inner.bottom() - 2.0);
     let start = end - vec2(length, 0.0);
@@ -1119,7 +1230,11 @@ pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size:
     }
     let at = end - vec2(0.0, 7.0);
     let align = Align2::RIGHT_BOTTOM;
-    image_text(painter, at, align, &bar.label, size, theme::ANNOTATION);
+    let label = crate::length::bar(&bar);
+    image_text(painter, at, align, &label, size, theme::ANNOTATION);
+    let words = painter.layout_no_wrap(label, font(size), theme::ANNOTATION);
+    let words = align.anchor_size(at, words.size());
+    Some(words.union(Rect::from_two_pos(start, end)))
 }
 
 /// What limits the picture, in the middle where nobody overlooks it.
@@ -1156,6 +1271,58 @@ mod tests {
         assert!(beside([pos2(20.0, 45.0), pos2(90.0, 60.0)], &texts).is_empty());
         let free = [pos2(0.0, 5.0), pos2(400.0, 9.0)];
         assert_eq!(beside(free, &texts), [free]);
+    }
+
+    #[test]
+    fn lines_are_open_round_the_crosshair() {
+        let first = viewer_types::PlaneGeometry {
+            origin: [-60.0, -40.0, 0.0],
+            row_dir: [1.0, 0.0, 0.0],
+            col_dir: [0.0, 1.0, 0.0],
+            col_spacing: 1.0,
+            row_spacing: 1.0,
+        };
+        let grid = viewer_mpr::Grid::new([120, 90, 40], first, [0.0, 0.0, 2.0]).unwrap();
+        let mut planes = super::super::turns::Planes::new(grid, viewer_mpr::Start::Patient);
+        planes.resize(View::Axial, [300, 200]);
+        let turn = Command::RotateLines {
+            view: View::Axial,
+            radians: 0.4,
+            only: None,
+        };
+        planes.apply(turn);
+        for (thickness, scale) in [(0.0, 1.0), (3.0, 1.0), (3.0, 2.0)] {
+            planes.apply(Command::SetSlab {
+                view: None,
+                thickness,
+                mode: SlabMode::Max,
+            });
+            let out = planes.output(View::Axial);
+            let size = vec2(300.0, 200.0) / scale;
+            let rect = Rect::from_min_size(pos2(40.0, 30.0), size);
+            let place = Place { rect, scale };
+            let cross = place.point(out.crosshair);
+            let Shape::Vec(all) = lines(&out, place, &[]) else {
+                panic!("lines");
+            };
+            // Both sides of each line, and of the faces of the slabs.
+            assert!(all.len() >= if thickness > 0.0 { 12 } else { 4 }, "{all:?}");
+            let mut nearest = f32::INFINITY;
+            for shape in &all {
+                let Shape::LineSegment { points, .. } = shape else {
+                    panic!("a line");
+                };
+                nearest = nearest.min(distance(cross, points[0], points[1]));
+            }
+            assert!((nearest - OPEN).abs() < 0.1, "{nearest} points");
+            // There the crosshair is taken, and beyond it a line.
+            let of_line = out.lines[0].center.unwrap();
+            let along = (place.point(of_line.to) - place.point(of_line.from)).normalized();
+            let taken = |away: f32| grab_at(&out, place, cross + along * away, true);
+            assert!(matches!(taken(0.0), Some(Grab::Crosshair)));
+            assert!(matches!(taken(OPEN - 1.0), Some(Grab::Crosshair)));
+            assert!(matches!(taken(OPEN + 1.0), Some(Grab::Line(..))));
+        }
     }
 
     /// As in the small planes of a narrow window, with four lines above and three below.
