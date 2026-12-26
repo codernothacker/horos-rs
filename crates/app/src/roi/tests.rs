@@ -36,6 +36,11 @@ pub fn settle(p: &mut Program) {
 pub fn take(p: &mut Program, key: Key) {
     p.key_press(key);
     p.step();
+    until_described(p);
+}
+
+/// Until the images say enough about themselves to be drawn on.
+pub fn until_described(p: &mut Program) {
     until(p, "description", |a| {
         let rois = view(a).unwrap().rois();
         rois.on_screen

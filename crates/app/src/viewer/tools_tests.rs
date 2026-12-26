@@ -9,6 +9,7 @@ use super::slab::Slab;
 use super::{Content, StudyView};
 use crate::app::App;
 use crate::print::collect::{Collected, Order, What, collect};
+use crate::roi::tests::until_described;
 use crate::testing::make_test_data::{mpr, tools as data};
 use crate::testing::*;
 use dicom_dictionary_std::tags;
@@ -236,6 +237,7 @@ fn rois_measure_the_values_before_a_filter() {
     let points = [[30.0, 50.0], [50.0, 70.0]];
     study(&mut p).rois_mut().set_tool(Some(Tool::Oval));
     settle(&mut p);
+    until_described(&mut p);
     let rois = study(&mut p).rois_mut();
     rois.draw(0, Tool::Oval, &points, false).unwrap();
     settle(&mut p);
@@ -794,6 +796,7 @@ fn sorting_and_flipping_keep_everything_on_its_image() {
     let points = [[30.0, 50.0], [50.0, 70.0]];
     study(&mut p).rois_mut().set_tool(Some(Tool::Oval));
     settle(&mut p);
+    until_described(&mut p);
     let rois = study(&mut p).rois_mut();
     rois.draw(0, Tool::Oval, &points, false).unwrap();
     study(&mut p).rois_mut().set_tool(None);

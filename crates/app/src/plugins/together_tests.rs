@@ -389,6 +389,7 @@ fn a_preview_is_made_of_the_image_before_a_filter() {
         view.rois_mut().set_tool(Some(Tool::Oval));
     });
     settle(&mut p);
+    crate::roi::tests::until_described(&mut p);
     app(&mut p).with_view(id, |view, _| {
         let points = [[20.0, 20.0], [40.0, 44.0]];
         view.rois_mut().draw(0, Tool::Oval, &points, false).unwrap();
