@@ -93,6 +93,33 @@ fn lengths_and_angles_with_non_square_pixels() {
     }
 }
 
+/// Every edge of a pixel between paint and no paint, also at holes and at the border of the mask.
+#[test]
+fn the_perimeter_of_paint_has_every_edge() {
+    let mut random = 7_u32;
+    for (width, height) in [(1, 1), (1, 9), (9, 1), (23, 17)] {
+        let data = (0..width * height).map(|_| {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            u8::from(random >> 16 & 3 != 0) * 255
+        });
+        let mask = Mask::new(-4, 6, width, height, data.collect()).unwrap();
+        let (mut rows, mut columns) = (0.0, 0.0);
+        for y in 0..40 {
+            for x in -10..40 {
+                if mask.contains(x, y) {
+                    let free = |x, y| f64::from(u8::from(!mask.contains(x, y)));
+                    columns += free(x, y - 1) + free(x, y + 1);
+                    rows += free(x - 1, y) + free(x + 1, y);
+                }
+            }
+        }
+        let expected = columns * mm().pixel()[0] + rows * mm().pixel()[1];
+        close(perimeter(&Shape::Brush(mask), mm()).unwrap(), expected);
+    }
+    let none = Shape::Brush(Mask::empty());
+    close(perimeter(&none, mm()).unwrap(), 0.0);
+}
+
 #[test]
 fn areas_and_perimeters() {
     let rect = Shape::Rect {
