@@ -2,11 +2,11 @@
 //! detector or in pixels only.
 
 use super::images::Facts;
+use crate::length::{self, Unit};
 use std::sync::Arc;
 use viewer_engine::{FrameHeader, PixelUnit};
 use viewer_roi::{
-    Histogram, LengthUnit, Roi, Shape, Spacing, Stats, StatsError, angle_degrees, format_length_mm,
-    parts,
+    Histogram, LengthUnit, Roi, Shape, Spacing, Stats, StatsError, angle_degrees, parts,
 };
 use viewer_roi_store::Measurement;
 
@@ -48,23 +48,14 @@ pub fn number(v: f64) -> String {
 /// With a unit always, in pixels when nothing else is known.
 pub fn length(value: f64, spacing: Spacing) -> String {
     match spacing.unit() {
-        LengthUnit::Millimetre => note(length_mm(value), of_spacing(spacing)),
+        LengthUnit::Millimetre => note(length::exact(value), of_spacing(spacing)),
         LengthUnit::Pixel => in_pixels(value),
     }
 }
 
-/// 9.99999 mm is 1 cm, as the digits say.
-fn length_mm(value: f64) -> String {
-    format_length_mm(if (9.9995..10.0).contains(&value) {
-        10.0
-    } else {
-        value
-    })
-}
-
 pub fn area(value: f64, spacing: Spacing) -> String {
     match spacing.unit() {
-        LengthUnit::Millimetre => note(area_mm2(value), of_spacing(spacing)),
+        LengthUnit::Millimetre => note(length::area(value), of_spacing(spacing)),
         LengthUnit::Pixel => in_pixels(value),
     }
 }
@@ -73,14 +64,8 @@ fn in_pixels(value: f64) -> String {
     format!("{value:.1} pixels")
 }
 
-fn area_mm2(value: f64) -> String {
-    match value {
-        v if v < 100.0 => format!("{v:.3} mm\u{b2}"),
-        v => format!("{:.3} cm\u{b2}", v / 100.0),
-    }
-}
-
-/// A value for the table of a report. Reads as it does beside the ROI on the image.
+/// A value for the table of a report. Reads as it does beside the ROI on the image, but its unit
+/// does not follow the setting for the screen.
 pub fn of_measurement(m: &Measurement) -> String {
     let Some(value) = m.value else {
         return "cannot be measured".into();
@@ -91,8 +76,8 @@ pub fn of_measurement(m: &Measurement) -> String {
         matches!(method, "BY_HAND" | "BY_HAND_DETECTOR"),
     ];
     let text = match &*m.unit.value {
-        "mm" => note(length_mm(value), how),
-        "mm2" => note(area_mm2(value), how),
+        "mm" => note(length::exact_in(value, Unit::Cm), how),
+        "mm2" => note(length::area_in(value, Unit::Cm), how),
         "{pixels}" => in_pixels(value),
         "deg" => format!("{value:.1}\u{b0}"),
         "1" => number(value),

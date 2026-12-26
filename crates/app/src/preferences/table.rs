@@ -3,6 +3,7 @@
 
 use super::Page;
 use crate::browser::{Comments, RowSize, View};
+use crate::length::Unit;
 use crate::movie::{Format, Height};
 use crate::mpr::bar::Arrangement;
 use crate::print::printer::SIZES;
@@ -277,6 +278,10 @@ pub static ENTRIES: &[Entry] = &[
         })),
     switch!(Images, "Leave out names and IDs", "anonymous demonstration teaching identity",
         "On the images on the screen. The files keep them.", viewer.hide_identity),
+    choice!(Images, "Lengths on images are written in", "unit cm mm centimetre millimetre measure",
+        "In 2D, MPR, curved MPR and 3D. Short ones have mm in any case. Tables, reports and DICOM \
+         files keep their units.",
+        &["cm", "mm"], Unit::ALL, program.length),
     switch!(Images, "Drawings that come with the images", "overlays", "", viewer.overlays),
     switch!(Images, "Use the shutters of the files", "cover collimation black surroundings",
         "What a file wants to be covered is covered. No value is changed.", viewer.shutter),

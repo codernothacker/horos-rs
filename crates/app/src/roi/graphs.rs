@@ -406,7 +406,7 @@ fn plot(
         sample_at(profile, part)
     });
     let short = |v: f64| match spacing.unit() {
-        LengthUnit::Millimetre => format!("{v:.2} mm"),
+        LengthUnit::Millimetre => crate::length::exact(v),
         LengthUnit::Pixel => format!("{v:.1} pixels"),
     };
     let text = match sample {
