@@ -86,6 +86,63 @@ fn a_key_belongs_to_one_function() {
     assert_eq!(s.keys(of_id("back")), [chord("Escape")]);
 }
 
+/// `DefaultsOsiriX.m`, "HOTKEYS", in the order of the file. What this program has no function
+/// for is left out.
+#[test]
+fn the_keys_of_horos_come_with_one_button() {
+    let wanted = [
+        ("0", "window.full"),
+        ("1", "window.1"),
+        ("9", "window.9"),
+        ("v", "flip.vertical"),
+        ("h", "flip.horizontal"),
+        ("w", "mouse.window"),
+        ("m", "mouse.move"),
+        ("z", "mouse.zoom"),
+        ("i", "mouse.rotate"),
+        ("l", "roi.length"),
+        ("a", "roi.angle"),
+        ("e", "roi.oval"),
+        ("t", "roi.text"),
+        ("q", "roi.arrow"),
+        ("o", "roi.open_polygon"),
+        ("c", "roi.closed_polygon"),
+        ("d", "roi.pencil"),
+        ("p", "roi.point"),
+        ("b", "roi.brush"),
+        ("r", "roi.repulsor"),
+        ("s", "roi.select"),
+        (",", "status.none"),
+        (".", "status.unread"),
+        ("/", "status.reviewed"),
+        ("\\", "status.dictated"),
+    ];
+    let mut s = Settings::default();
+    s.give(of_id("invert"), chord("L"), None);
+    s.give(of_id("png"), chord("F9"), None);
+    s.as_in_horos();
+    let map = Keymap::new(&s);
+    for (key, id) in wanted {
+        let found = map.resolve(Scope::Viewer, Modifiers::NONE, chord(key).key);
+        assert_eq!(found.map(|a| a.id), Some(id), "{key}");
+    }
+    // "~" is this key with Shift.
+    let tilde = map.resolve(Scope::Viewer, Modifiers::SHIFT, Key::Backtick);
+    assert_eq!(tilde.map(|a| a.id), Some("window.file"));
+    // Nothing has lost its key, and none is there twice.
+    for a in actions() {
+        for chord in s.keys(a) {
+            assert_eq!(s.taken_by(a, chord).map(|o| o.id), None, "{} {chord}", a.id);
+        }
+        assert!(a.usual.is_empty() || !s.keys(a).is_empty(), "{}", a.id);
+    }
+    // Other windows are as before.
+    assert_eq!(s.keys(of_id("png")), [chord("F9")]);
+    assert_eq!(s.keys(of_id("mpr.length")), [chord("L")]);
+    // As it is in the file.
+    assert_eq!(read(&serde_json::to_string(&s).unwrap()), s);
+}
+
 #[test]
 fn a_file_with_nonsense_gives_the_usual_keys() {
     for text in ["7", "[]", "null", r#""x""#] {

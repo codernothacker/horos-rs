@@ -669,6 +669,39 @@ fn all() -> Vec<Action> {
     all
 }
 
+const PLAIN_SHIFT: Modifiers = Modifiers::SHIFT;
+
+/// The viewer with the keys that Horos has when it is new. What has lost its key to one of them
+/// has the same one with Shift, and the rest keeps the usual keys. Tab, for the next kind of
+/// text, goes through the controls on Windows.
+pub const AS_IN_HOROS: &[(&str, (Modifiers, Key))] = &[
+    ("window.file", (NONE, Key::Backtick)),
+    ("window.full", (NONE, Key::Num0)),
+    ("mouse.window", (NONE, Key::W)),
+    ("mouse.move", (NONE, Key::M)),
+    ("mouse.zoom", (NONE, Key::Z)),
+    ("mouse.rotate", (NONE, Key::I)),
+    ("roi.oval", (NONE, Key::E)),
+    ("roi.arrow", (NONE, Key::Q)),
+    ("roi.open_polygon", (NONE, Key::O)),
+    ("roi.closed_polygon", (NONE, Key::C)),
+    ("roi.point", (NONE, Key::P)),
+    ("roi.repulsor", (NONE, Key::R)),
+    ("roi.select", (NONE, Key::S)),
+    ("status.none", (NONE, Key::Comma)),
+    ("status.unread", (NONE, Key::Period)),
+    ("status.reviewed", (NONE, Key::Slash)),
+    ("status.dictated", (NONE, Key::Backslash)),
+    ("magnifier", (PLAIN_SHIFT, Key::Z)),
+    ("invert", (PLAIN_SHIFT, Key::I)),
+    ("roi.eraser", (PLAIN_SHIFT, Key::E)),
+    ("roi.rectangle", (PLAIN_SHIFT, Key::Q)),
+    ("overlays", (PLAIN_SHIFT, Key::O)),
+    ("key_image.before", (PLAIN_SHIFT, Key::P)),
+    ("reset", (PLAIN_SHIFT, Key::R)),
+    ("smooth", (PLAIN_SHIFT, Key::S)),
+];
+
 /// The groups in the order of the list.
 pub const GROUPS: [&str; 11] = [
     "Everywhere",
