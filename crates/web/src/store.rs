@@ -51,6 +51,14 @@ CREATE TABLE IF NOT EXISTS account_more (
     upload INTEGER NOT NULL,
     until INTEGER
 );
+-- The password of an account with an end, see `seal`.
+CREATE TABLE IF NOT EXISTS account_secret (
+    account INTEGER PRIMARY KEY,
+    salt BLOB NOT NULL,
+    hash BLOB NOT NULL,
+    memory INTEGER NOT NULL,
+    passes INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS shared (
     account INTEGER NOT NULL,
     study INTEGER NOT NULL,
@@ -70,6 +78,8 @@ CREATE TABLE IF NOT EXISTS brought (
     account INTEGER NOT NULL
 ) WITHOUT ROWID;
 ";
+
+const OF_ACCOUNT: [&str; 4] = ["account_more", "account_secret", "shared", "shared_image"];
 
 /// Studies that can be shared with one account.
 const SHARED: usize = 200;
@@ -121,8 +131,46 @@ fn account(r: &Row) -> rusqlite::Result<(Account, Stored)> {
     Ok((account, stored))
 }
 
-const ACCOUNT: &str = "SELECT id, name, salt, hash, memory, passes, albums, files, last_login,
-     upload, until FROM account LEFT JOIN account_more ON account_more.account = account.id";
+/// A password in `account` is the current one, also when an older version has put it there.
+const ACCOUNT: &str = "SELECT id, name,
+        iif(length(a.hash) = 0, ifnull(s.salt, a.salt), a.salt),
+        iif(length(a.hash) = 0, ifnull(s.hash, a.hash), a.hash),
+        iif(length(a.hash) = 0, ifnull(s.memory, a.memory), a.memory),
+        iif(length(a.hash) = 0, ifnull(s.passes, a.passes), a.passes),
+        albums, files, last_login, upload, until
+     FROM account a LEFT JOIN account_more m ON m.account = a.id
+        LEFT JOIN account_secret s ON s.account = a.id";
+
+/// Versions that know nothing of the end of an account read only `account`. For one with an end
+/// its password is not there but beside it, and an empty hash, which no password fits: there
+/// nobody can log in with it, before its end or after.
+///
+/// To be called after each change, and at the start, as an older version can have changed
+/// something.
+fn seal(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "INSERT OR REPLACE INTO account_secret (account, salt, hash, memory, passes)
+            SELECT id, salt, hash, memory, passes FROM account
+            JOIN account_more ON account = id WHERE until IS NOT NULL AND length(hash) > 0;
+         UPDATE account SET hash = x'' WHERE id IN
+            (SELECT account FROM account_more WHERE until IS NOT NULL);
+         UPDATE account SET (salt, hash, memory, passes) =
+            (SELECT salt, hash, memory, passes FROM account_secret WHERE account = id)
+            WHERE length(hash) = 0 AND id IN (SELECT account FROM account_secret)
+            AND id NOT IN (SELECT account FROM account_more WHERE until IS NOT NULL);
+         DELETE FROM account_secret WHERE account NOT IN
+            (SELECT account FROM account_more WHERE until IS NOT NULL);",
+    )
+}
+
+/// What is left of accounts that an older version has removed.
+fn sweep(tx: &Connection) -> rusqlite::Result<()> {
+    for table in OF_ACCOUNT {
+        let sql = format!("DELETE FROM {table} WHERE account NOT IN (SELECT id FROM account)");
+        tx.execute(&sql, [])?;
+    }
+    Ok(())
+}
 
 fn with_shared(db: &Connection, mut account: Account) -> rusqlite::Result<Account> {
     let sql = "SELECT study, until, (SELECT count(*) FROM shared_image i
@@ -177,7 +225,11 @@ impl Store {
                 });
             }
         }
-        db.execute_batch(MORE)?;
+        let tx = db.transaction()?;
+        tx.execute_batch(MORE)?;
+        sweep(&tx)?;
+        seal(&tx)?;
+        tx.commit()?;
         Ok(Self(Mutex::new(db)))
     }
 
@@ -211,7 +263,7 @@ impl Store {
     }
 
     pub fn account(&self, id: AccountId) -> Result<Option<Account>> {
-        let sql = format!("{ACCOUNT} WHERE id = ?1");
+        let sql = format!("{ACCOUNT} WHERE a.id = ?1");
         let db = lock(&self.0);
         let found = db.query_row(&sql, [id.0], |r| account(r).map(|a| a.0));
         let found = found.optional()?;
@@ -219,7 +271,7 @@ impl Store {
     }
 
     pub fn secret(&self, id: AccountId) -> Result<Option<Stored>> {
-        let sql = format!("{ACCOUNT} WHERE id = ?1");
+        let sql = format!("{ACCOUNT} WHERE a.id = ?1");
         let found = lock(&self.0).query_row(&sql, [id.0], |r| account(r).map(|a| a.1));
         Ok(found.optional()?)
     }
@@ -274,6 +326,7 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         set_more(&tx, id, config)?;
+        seal(&tx)?;
         tx.commit()?;
         Ok(AccountId(id))
     }
@@ -294,11 +347,14 @@ impl Store {
         )?;
         there(changed)?;
         set_more(&tx, id.0, config)?;
+        seal(&tx)?;
         Ok(tx.commit()?)
     }
 
     pub fn set_password(&self, id: AccountId, password: &Stored) -> Result<()> {
-        let changed = lock(&self.0).execute(
+        let mut db = lock(&self.0);
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "UPDATE account SET salt = ?2, hash = ?3, memory = ?4, passes = ?5 WHERE id = ?1",
             params![
                 id.0,
@@ -308,13 +364,15 @@ impl Store {
                 password.passes
             ],
         )?;
-        there(changed)
+        there(changed)?;
+        seal(&tx)?;
+        Ok(tx.commit()?)
     }
 
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         let mut db = lock(&self.0);
         let tx = db.transaction()?;
-        for table in ["account_more", "shared", "shared_image"] {
+        for table in OF_ACCOUNT {
             let sql = format!("DELETE FROM {table} WHERE account = ?1");
             tx.execute(&sql, [id.0])?;
         }
@@ -582,12 +640,96 @@ mod tests {
         };
         store.add_account(&config, &password).unwrap();
         let drop_all = "DROP TABLE account_more; DROP TABLE shared; DROP TABLE shared_image;
-            DROP TABLE brought";
+            DROP TABLE account_secret; DROP TABLE brought";
         lock(&store.0).execute_batch(drop_all).unwrap();
         drop(store);
         let store = Store::open(dir.path()).unwrap();
         let found = store.accounts().unwrap().remove(0);
         assert!(found.files && !found.upload && found.until.is_none());
+    }
+
+    /// How versions without an end of accounts read an account, word for word.
+    fn as_before(store: &Store, name: &str) -> Stored {
+        let sql = "SELECT id, name, salt, hash, memory, passes, albums, files, last_login \
+                   FROM account WHERE fold = ?1";
+        let read = |r: &Row| {
+            Ok(Stored {
+                salt: r.get(2)?,
+                hash: r.get(3)?,
+                memory: r.get(4)?,
+                passes: r.get(5)?,
+            })
+        };
+        lock(&store.0).query_row(sql, [name], read).unwrap()
+    }
+
+    /// A version that does not know the end of an account lets nobody in with it, and all others
+    /// as ever.
+    #[test]
+    fn an_account_with_an_end_is_closed_in_older_versions() {
+        const FIRST: &str = "quiet river stones";
+        const SECOND: &str = "seven other lamps";
+        let (dir, store) = open();
+        let password = Stored::new(FIRST).unwrap();
+        let config = |name: &str, until| AccountConfig {
+            name: name.into(),
+            until,
+            ..AccountConfig::default()
+        };
+        let add = |name, until| store.add_account(&config(name, until), &password).unwrap();
+        let (guest, _) = (add("guest", Some(500)), add("friend", None));
+        let now = |store: &Store, name: &str| store.by_name(name).unwrap().unwrap().1;
+        let secrets = |store: &Store| -> i64 {
+            let sql = "SELECT count(*) FROM account_secret";
+            lock(&store.0).query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        let closed = |store: &Store, password: &str| {
+            let before = as_before(store, "guest");
+            assert!(before.hash.is_empty() && !before.matches(password) && !before.matches(""));
+            assert!(now(store, "guest").matches(password));
+            assert!(store.secret(guest).unwrap().unwrap().matches(password));
+            assert_eq!(secrets(store), 1);
+        };
+        closed(&store, FIRST);
+        assert!(as_before(&store, "friend").matches(FIRST) && now(&store, "friend").matches(FIRST));
+        let version = |store: &Store| -> i64 {
+            let ask = "PRAGMA user_version";
+            lock(&store.0).query_row(ask, [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(version(&store), 1);
+        store
+            .set_password(guest, &Stored::new(SECOND).unwrap())
+            .unwrap();
+        closed(&store, SECOND);
+        assert!(!now(&store, "guest").matches(FIRST));
+
+        // Without an end it is like all others again, and with one it is closed again.
+        store.update_account(guest, &config("guest", None)).unwrap();
+        assert!(as_before(&store, "guest").matches(SECOND) && now(&store, "guest").matches(SECOND));
+        assert_eq!(secrets(&store), 0);
+        store
+            .update_account(guest, &config("guest", Some(900)))
+            .unwrap();
+        closed(&store, SECOND);
+
+        // The older version gives it another password, which counts from then on. The end stays.
+        let new = Stored::new(FIRST).unwrap();
+        let sql = "UPDATE account SET salt = ?2, hash = ?3, memory = ?4, passes = ?5 WHERE id = ?1";
+        let values = params![guest.0, new.salt, new.hash, new.memory, new.passes];
+        lock(&store.0).execute(sql, values).unwrap();
+        assert!(now(&store, "guest").matches(FIRST));
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        closed(&store, FIRST);
+        assert!(store.account(guest).unwrap().unwrap().has_ended(900));
+
+        // It removes the account, and nothing of it stays here.
+        lock(&store.0)
+            .execute("DELETE FROM account WHERE id = ?1", [guest.0])
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!((secrets(&store), store.accounts().unwrap().len()), (0, 1));
     }
 
     #[test]

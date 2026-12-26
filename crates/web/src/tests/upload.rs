@@ -209,6 +209,41 @@ fn nothing_that_is_here_is_replaced() {
     assert!(house.library.conflicts().unwrap().is_empty());
 }
 
+/// The number of an object that belongs to another study here. The library keeps each number once
+/// in a study, so this is a new object, and the other one is not touched.
+#[test]
+fn an_object_with_a_number_of_another_study() {
+    let house = House::new();
+    let (_, guest) = house.bringer("guest", Some(vec![]));
+    let one = house.id(1);
+    let state = || {
+        let files = house.library.study_files(one).unwrap();
+        let bytes = files.iter().map(|f| std::fs::read(&f.path).unwrap());
+        let bytes: Vec<_> = bytes.collect();
+        (house.library.study(one).unwrap(), files, bytes)
+    };
+    let before = state();
+    let mut twin = slice(4, 1, 1);
+    let number = format!("{}.1.1", study_uid(1));
+    twin.put(DataElement::new(
+        tags::SOP_INSTANCE_UID,
+        VR::UI,
+        number.clone(),
+    ));
+    let twin = file(twin, uids::EXPLICIT_VR_LITTLE_ENDIAN);
+    // Again, it is known, and does not say anything about the other study.
+    for answer in ["new", "known"] {
+        assert_eq!(send(&guest, &twin).json()["stored"], answer);
+    }
+    assert_eq!(state(), before);
+    assert_eq!((house.count(), house.left()), (4, 0));
+    assert!(house.library.conflicts().unwrap().is_empty());
+    let both = house.library.files_by_sop_instance_uid(&number).unwrap();
+    let studies: Vec<_> = both.iter().map(|f| f.study).collect();
+    assert_eq!(studies, [one, house.id(4)]);
+    assert_eq!(std::fs::read(&both[1].path).unwrap(), twin);
+}
+
 #[test]
 fn a_broken_connection_leaves_nothing() {
     let house = House::new();
