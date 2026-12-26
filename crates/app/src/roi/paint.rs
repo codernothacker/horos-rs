@@ -835,6 +835,13 @@ impl Rois {
         all.reduce(|a, b| a.union(b))
     }
 
+    /// On the image of a tile, as it was drawn before.
+    pub fn is_any_under_pointer(&self, ui: &Ui, tile: usize) -> bool {
+        let own = |c: &&(usize, Canvas)| c.0 == tile;
+        let mut own = self.on_screen.iter().filter(own);
+        own.any(|c| self.under_pointer(ui, &c.1).is_some())
+    }
+
     /// The ROI under the pointer, with or without a tool.
     fn under_pointer(&self, ui: &Ui, canvas: &Canvas) -> Option<RoiId> {
         let pos = ui.input(|i| i.pointer.hover_pos())?;

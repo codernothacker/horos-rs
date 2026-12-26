@@ -240,6 +240,11 @@ impl Rois {
         self.editor.is_active()
     }
 
+    /// The mouse makes ROIs, or one is moved.
+    pub fn draws_with_tool(&self) -> bool {
+        self.is_drawing() || self.tool.is_some_and(|t| t != Tool::Select)
+    }
+
     /// A text was put on the image, and its field in the bar gets the keyboard.
     pub fn is_to_be_written(&self) -> bool {
         self.form.is_to_be_written()

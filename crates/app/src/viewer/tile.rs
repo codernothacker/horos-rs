@@ -154,6 +154,10 @@ pub struct Content {
     /// different frames of reference, as soon as that is known.
     pub(super) arranged: Option<Arranged>,
     pub(super) spaces: Option<bool>,
+    /// The pointer is at the mark of the place in the series, and whether it is drawn along.
+    pub(super) slider: Option<bool>,
+    /// Where it was taken, from its top.
+    taken_at: f32,
 }
 
 /// What the image asked for is doing.
@@ -348,6 +352,8 @@ impl Content {
             true_size: None,
             arranged,
             spaces: None,
+            slider: None,
+            taken_at: 0.0,
         }
     }
 
@@ -1452,11 +1458,16 @@ impl Content {
         cell.written.extend(written);
     }
 
-    /// Where the image is in the series, along the right edge.
+    /// Where the image is in the series, along the right edge. A slider for the mouse near it.
     fn position_mark(&self, ui: &Ui, rect: Rect) {
         let count = self.viewport.frame_count();
         if count < 2 {
             return;
+        }
+        if self.slider.is_some() {
+            let track = Rect::from_min_max(rect.right_top() - vec2(SLIDER, 0.0), rect.max);
+            ui.painter()
+                .rect_filled(track, 0.0, Color32::from_black_alpha(170));
         }
         let height = (rect.height() / count as f32).max(2.0);
         for i in self.key_images.indices() {
@@ -1465,11 +1476,73 @@ impl Content {
             let mark = Rect::from_min_size(at, vec2(3.0, height));
             ui.painter().rect_filled(mark, 0.0, theme::WARN);
         }
-        let at = self.viewport.state().frame as f32 / (count - 1) as f32;
-        let length = (rect.height() / count as f32).clamp(6.0, 60.0);
+        let Some(held) = self.slider else {
+            let mark = self.place_in_series(rect, 6.0);
+            let mark = mark.with_min_x(rect.right() - 3.0);
+            let mark = mark.with_max_x(rect.right() - 1.0);
+            ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
+            return;
+        };
+        let mark = self.place_in_series(rect, KNOB);
+        ui.painter()
+            .rect_filled(mark.shrink2(vec2(1.5, 0.0)), 3.0, theme::ACCENT);
+        if held {
+            let frame = self.viewport.state().frame + 1;
+            image_text(
+                &ui.painter().with_clip_rect(rect),
+                mark.left_center() - vec2(8.0, 0.0),
+                Align2::RIGHT_CENTER,
+                format!("{frame} of {count}"),
+                14.0,
+                Color32::WHITE,
+            );
+        }
+    }
+
+    /// Of the mark at the right edge, which is at least so high.
+    fn place_in_series(&self, rect: Rect, least: f32) -> Rect {
+        let count = self.viewport.frame_count().max(2) as f32;
+        let at = self.viewport.state().frame as f32 / (count - 1.0);
+        let length = (rect.height() / count).clamp(least, 60.0_f32.max(least));
         let top = rect.top() + at * (rect.height() - length);
-        let mark = Rect::from_min_size(pos2(rect.right() - 3.0, top), vec2(2.0, length));
-        ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
+        Rect::from_min_size(pos2(rect.right() - SLIDER, top), vec2(SLIDER, length))
+    }
+
+    /// The mark at the right edge can be drawn along it. `response` is that of the image, and
+    /// keeps the wheel there.
+    pub(super) fn slide(&mut self, ui: &Ui, id: egui::Id, rect: Rect, response: &mut Response) {
+        let count = self.viewport.frame_count();
+        let track = Rect::from_min_max(rect.right_top() - vec2(SLIDER, 0.0), rect.max);
+        let slider = ui.interact(track, id, Sense::drag());
+        let frame = self.viewport.state().frame + 1;
+        slider.widget_info(|| {
+            let mut info = WidgetInfo::labeled(Role::Slider, true, PLACE);
+            info.value = Some(frame as f64);
+            info
+        });
+        let held = slider.is_pointer_button_down_on() || slider.dragged();
+        if held && let Some(at) = slider.interact_pointer_pos() {
+            let knob = self.place_in_series(rect, KNOB);
+            if ui.input(|i| i.pointer.any_pressed()) {
+                // Where it was taken, or in its middle after a click beside it.
+                let on = knob.y_range().contains(at.y);
+                self.taken_at = if on {
+                    at.y - knob.top()
+                } else {
+                    knob.height() / 2.0
+                };
+            }
+            let way = (rect.height() - knob.height()).max(1.0);
+            let part = ((at.y - self.taken_at - rect.top()) / way).clamp(0.0, 1.0);
+            let to = (part * (count - 1) as f32).round() as usize;
+            if to != self.viewport.state().frame {
+                self.apply(Command::GoTo(to));
+            }
+        }
+        self.slider = (held || slider.hovered()).then_some(held);
+        if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            *response |= slider;
+        }
     }
 
     fn status(&mut self, ui: &mut Ui, places: &[(Rect, Area)]) {
@@ -1518,6 +1591,11 @@ impl Content {
     }
 }
 
+/// What a slider for the place in the series is called.
+pub const PLACE: &str = "Place in the series";
+/// Its width, and its least height.
+const SLIDER: f32 = 10.0;
+const KNOB: f32 = 28.0;
 /// Width of the frame of the view that is used.
 pub(super) const ACTIVE: f32 = 2.5;
 /// Width of the frame of key images, and their distance from the edge.

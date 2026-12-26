@@ -1212,7 +1212,21 @@ impl StudyView {
                 continue;
             }
             let id = ui.scope_id().with(("tile", self.id, i));
-            let response = ui.interact(rect, id, Sense::click_and_drag());
+            let mut response = ui.interact(rect, id, Sense::click_and_drag());
+            let edge = id.with("place");
+            // ROIs come first, and every place of the image can be drawn on.
+            let free_edge = ui.ctx().is_being_dragged(edge)
+                || (!self.rois.draws_with_tool() && !self.rois.is_any_under_pointer(ui, i));
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.slider = None;
+                if free_edge && content.viewport.frame_count() > 1 {
+                    content.slide(ui, edge, rect, &mut response);
+                }
+                if content.slider == Some(true) {
+                    self.active = i;
+                    self.pairing.touched = true;
+                }
+            }
             if let Some(content) = self.tiles[i].content_mut() {
                 let free = free.intersect(rect);
                 // One image beside one of the other study has the same area as that.

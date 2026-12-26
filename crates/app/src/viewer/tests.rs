@@ -1421,3 +1421,52 @@ fn threads_that_ask_for_frames_do_not_stop_the_window() {
         assert!(run.is_ok(), "the window waits for ever");
     });
 }
+
+/// Any image with one drag at the right edge, where neither the wheel nor the ROIs lose anything.
+#[test]
+fn the_place_in_the_series_is_a_slider_near_the_edge() {
+    use super::tile::PLACE;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0001");
+    p.run_steps(3);
+    let edge = p.get_by_label(PLACE).rect();
+    let at = |part: f32| pos2(edge.center().x, edge.top() + part * edge.height());
+    let press = |p: &mut Program, pos, pressed| {
+        p.event(egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    };
+    let window = shown(&mut p).1;
+    p.hover_at(at(0.01));
+    p.step();
+    press(&mut p, at(0.01), true);
+    assert_eq!(shown(&mut p).0, 1);
+    for (part, number) in [(0.5, 11), (0.999, 20), (0.5, 11)] {
+        // Also when the pointer does not keep to the edge.
+        p.hover_at(at(part) - vec2(40.0, 0.0));
+        p.step();
+        assert!(shown(&mut p).0.abs_diff(number) <= 1, "{part}");
+    }
+    press(&mut p, at(0.5) - vec2(40.0, 0.0), false);
+    let there = shown(&mut p).0;
+    // Beside the mark it goes there at once.
+    p.hover_at(at(0.99));
+    p.step();
+    press(&mut p, at(0.99), true);
+    press(&mut p, at(0.99), false);
+    assert_eq!(shown(&mut p), (20, window, true));
+    assert_ne!(there, 20);
+    wheel(&mut p, 1.0, Modifiers::NONE);
+    assert_eq!(shown(&mut p).0, 19);
+
+    // A tool that draws has the image up to its edge.
+    p.key_press(Key::L);
+    p.run_steps(2);
+    assert!(p.query_by_label(PLACE).is_none());
+}
