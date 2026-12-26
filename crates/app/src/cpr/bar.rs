@@ -67,8 +67,7 @@ fn row_of(what: What) -> Row {
 
 /// A series in time has its player there at the start.
 fn first(w: &Window) -> Option<What> {
-    let in_time = w.scene().is_some_and(|s| s.time.is_some());
-    in_time.then_some(What::Film)
+    bar::in_time(&w.planes).then_some(What::Film)
 }
 
 pub fn escape(ui: &Ui, id: egui::Id) -> bool {
@@ -638,8 +637,7 @@ fn lengths(ui: &mut Ui, curve: &mut Curve, current: &[usize]) {
     }
 }
 
-/// One line that is always there, so that the views stay where they are when there is
-/// something to say.
+/// The length, and what there is to say about the path.
 pub fn status(ui: &mut Ui, curve: &mut Curve) {
     ui.horizontal_wrapped(|ui| {
         if curve.path.is_some() {

@@ -136,10 +136,13 @@ fn row_of(tool: Tool) -> Row {
     }
 }
 
+pub fn in_time(w: &Window) -> bool {
+    w.scene().is_some_and(|s| s.time.is_some())
+}
+
 /// A series in time has its player there at the start.
 fn first(w: &Window) -> Option<Tool> {
-    let in_time = w.scene().is_some_and(|s| s.time.is_some());
-    in_time.then_some(Tool::Film)
+    in_time(w).then_some(Tool::Film)
 }
 
 pub fn escape(ui: &Ui, id: egui::Id) -> bool {

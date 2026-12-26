@@ -59,7 +59,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.keys && !writing && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
-    let stage = floating::Stage::of(ui, id, f.controls_hidden);
+    let stage = floating::Stage::of(ui, id, f.controls_hidden).apart(bar::in_time(w));
     ground(ui, w, &stage);
     let builder = egui::UiBuilder::new().max_rect(stage.images());
     ui.scope_builder(builder, |ui| self::stage(ui, w, f));
@@ -108,11 +108,16 @@ fn naming(ui: &Ui, scene: &mut Scene, images: Rect) {
     }
 }
 
-/// Dark where the planes will not be: they and the lines between them fill the rest.
+/// Where the planes will not be: they and the lines between them fill the rest.
 pub fn ground(ui: &Ui, w: &Window, stage: &floating::Stage) {
     let planes = w.scene().is_some_and(|s| s.gpu_error().is_none());
     let images = planes.then(|| stage.images());
-    theme::fill_around(ui, ui.max_rect(), images.as_slice(), theme::IMAGE);
+    let color = if stage.hidden {
+        theme::IMAGE
+    } else {
+        theme::PANEL
+    };
+    theme::fill_around(ui, ui.max_rect(), images.as_slice(), color);
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
