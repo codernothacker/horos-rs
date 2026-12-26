@@ -514,7 +514,9 @@ impl ImageText<'_> {
                     let galley = painter.layout_no_wrap(words.join(", "), font, dim);
                     galley.size().x
                 };
-                while !words.is_empty() && wide(&words) > whole * 0.55 {
+                // Not as far as the letter of the side in the middle, which would go up for it.
+                let most = whole / 2.0 - self.right - 14.0;
+                while !words.is_empty() && wide(&words) > most {
                     words.pop();
                 }
                 lines.extend((!words.is_empty()).then(|| (words.join(", "), Weight::Medium, dim)));
