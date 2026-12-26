@@ -5,11 +5,12 @@ use super::data::Size;
 use super::{Picture, Stage, Step};
 use crate::app::App;
 use crate::feature::{Command, FeatureContext, FeatureTab, Kind, Request};
-use crate::handout::Copied;
 use crate::made::To;
 use crate::movie::{MoviePage, ask_marked};
 use crate::print::page::Report;
-use eframe::egui;
+use crate::tasks::lock;
+use eframe::egui::{self, ColorImage};
+use std::sync::{Arc, Mutex};
 use viewer_engine::Command as Change;
 use viewer_library::StudyId;
 use viewer_mpr::{Command as Move, View};
@@ -221,11 +222,14 @@ impl Step for New {
     }
 }
 
+/// What the clipboard has here.
+static COPIED: Mutex<Option<ColorImage>> = Mutex::new(None);
+
 /// Clipboard and windows are those of the user, so none of them is touched here.
 fn stand_in(app: &mut App) {
-    app.handout.copier = Box::new(|ctx, copied| {
-        let copied = copied.clone();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("flow-copied"), copied));
+    app.handout.copier = Arc::new(|image| {
+        *lock(&COPIED) = Some(image.clone());
+        Ok(())
     });
     app.handout.shower = |_| Ok(());
 }
@@ -241,14 +245,9 @@ impl Step for Copy {
         }
     }
 
-    fn begin(
-        &mut self,
-        stage: &mut Stage,
-        app: &mut App,
-        ctx: &egui::Context,
-    ) -> Result<(), String> {
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         stand_in(app);
-        ctx.data_mut(|d| d.remove::<Copied>(egui::Id::unique("flow-copied")));
+        *lock(&COPIED) = None;
         app.copy_image(stage.view.ok_or("no view")?, self.0);
         Ok(())
     }
@@ -257,15 +256,15 @@ impl Step for Copy {
         &mut self,
         stage: &mut Stage,
         app: &mut App,
-        ctx: &egui::Context,
+        _: &egui::Context,
     ) -> Result<bool, String> {
-        let copied: Option<Copied> = ctx.data(|d| d.get_temp(egui::Id::unique("flow-copied")));
-        let Some(copied) = copied.filter(|_| stage.settled(app)) else {
+        let told = app.notice.clone().filter(|_| stage.settled(app));
+        let Some((image, told)) = lock(&COPIED).clone().zip(told) else {
             return Ok(false);
         };
         let file = stage.dir.join(format!("clipboard-{}.png", self.name()));
-        crate::prototype::save_png(&file, &copied.image).map_err(|e| e.to_string())?;
-        stage.note = Some(copied.text);
+        crate::prototype::save_png(&file, &image).map_err(|e| e.to_string())?;
+        stage.note = Some(told);
         Ok(true)
     }
 }

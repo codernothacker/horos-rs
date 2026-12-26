@@ -564,7 +564,7 @@ impl App {
     }
 
     pub fn copy_image(&mut self, view: ViewId, named: bool) {
-        self.trouble = None;
+        (self.notice, self.trouble) = (None, None);
         let command = self.view_mut(view).and_then(|v| v.copy(named));
         match command {
             Some(command) => self.ask(feature::Request::To(Kind::Movie, command)),

@@ -11,8 +11,12 @@ use crate::theme;
 use eframe::egui::{
     self, ColorImage, Frame, Id, Key, Label, Modal, Modifiers, RichText, ViewportId,
 };
+use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
 /// A picture for the clipboard, and what the user has to know about it.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,26 +25,93 @@ pub struct Copied {
     pub text: String,
 }
 
-type Copier = Box<dyn Fn(&egui::Context, &Copied)>;
+/// Says whether the picture is really in the clipboard.
+type Copier = Arc<dyn Fn(&ColorImage) -> Result<(), String> + Send + Sync>;
+
+/// Before each try, in ms. Other programs keep the clipboard for a moment, above all in Windows.
+const TRIES: [u64; 5] = [0, 50, 100, 200, 400];
+
+const NOT_COPIED: &str = "The image was not copied: another program is using the clipboard. It \
+                          may still hold what was there before, so do not paste it. Try again.";
 
 /// What belongs to the system. Others in tests, as clipboard and windows are those of the user.
 pub struct Handout {
     pub copier: Copier,
     pub shower: fn(&Path) -> Result<(), String>,
     asks: Option<(ViewportId, PathBuf)>,
+    /// One after the other, so that the last one stays in the clipboard.
+    waiting: VecDeque<Copied>,
+    /// The words for what is on its way, and whether it has arrived.
+    copying: Option<(String, Receiver<bool>)>,
 }
 
 impl Default for Handout {
     fn default() -> Self {
         Self {
-            copier: Box::new(|ctx, copied| ctx.copy_image((*copied.image).clone())),
+            copier: Arc::new(into_clipboard),
             shower: shell::show_file,
             asks: None,
+            waiting: VecDeque::new(),
+            copying: None,
         }
     }
 }
 
+/// Without egui, which does not tell whether it worked.
+fn into_clipboard(image: &ColorImage) -> Result<(), String> {
+    let [width, height] = image.resolution();
+    let bytes = image.pixels().iter().flat_map(|c| c.to_array()).collect();
+    let image = arboard::ImageData {
+        width,
+        height,
+        bytes: Cow::Owned(bytes),
+    };
+    let clipboard = arboard::Clipboard::new();
+    let done = clipboard.and_then(|mut c| c.set_image(image));
+    done.map_err(|e| e.to_string())
+}
+
+fn try_often(copier: &Copier, image: &ColorImage) -> bool {
+    TRIES.iter().any(|wait| {
+        std::thread::sleep(Duration::from_millis(*wait));
+        copier(image).is_ok()
+    })
+}
+
 impl Handout {
+    pub fn copy(&mut self, copied: Copied) {
+        self.waiting.push_back(copied);
+    }
+
+    /// What there is to tell: that the picture is in the clipboard, or that it is not.
+    pub fn logic(&mut self, tasks: &Tasks) -> Option<Result<String, String>> {
+        let mut told = None;
+        if let Some((text, answer)) = self.copying.take() {
+            match answer.try_recv() {
+                Ok(true) => told = Some(Ok(text)),
+                Err(TryRecvError::Empty) => self.copying = Some((text, answer)),
+                Ok(false) | Err(TryRecvError::Disconnected) => {
+                    told = Some(Err(NOT_COPIED.into()));
+                }
+            }
+        }
+        if self.copying.is_none()
+            && let Some(copied) = self.waiting.pop_front()
+        {
+            let (post, answer) = tasks.bus.mailbox();
+            let (copier, image) = (Arc::clone(&self.copier), copied.image);
+            // The clipboard may make it wait.
+            let started = tasks.detached("clipboard", move |_| {
+                post.send(try_often(&copier, &image));
+            });
+            match started {
+                Ok(()) => self.copying = Some((copied.text, answer)),
+                Err(_) => told = Some(Err(NOT_COPIED.into())),
+            }
+        }
+        told
+    }
+
     /// The folder is shown when the user has read what the files are.
     pub fn ask(&mut self, window: ViewportId, file: PathBuf) {
         self.asks = Some((window, file));

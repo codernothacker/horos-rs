@@ -1764,10 +1764,16 @@ impl App {
         });
         match self.features.movie.copied.take() {
             Some(Ok(copied)) => {
-                (self.handout.copier)(ctx, &copied);
-                (self.notice, self.trouble) = (Some(copied.text), None);
+                // What was said about the former one is not true for long.
+                (self.notice, self.trouble) = (None, None);
+                self.handout.copy(copied);
             }
-            Some(Err(why)) => self.trouble = Some(why),
+            Some(Err(why)) => (self.notice, self.trouble) = (None, Some(why)),
+            None => {}
+        }
+        match self.handout.logic(&self.tasks) {
+            Some(Ok(text)) => (self.notice, self.trouble) = (Some(text), None),
+            Some(Err(why)) => (self.notice, self.trouble) = (None, Some(why)),
             None => {}
         }
         if let Shelf::Open(library) = &self.shelf
