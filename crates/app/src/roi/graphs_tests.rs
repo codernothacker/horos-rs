@@ -7,7 +7,7 @@ use super::tests::{at, button, last, program, pull, rois, settle, study, take};
 use super::{horos_file, store_tests};
 use crate::testing::make_test_data::roi::{SPACING, value};
 use crate::testing::{Program, until, view};
-use eframe::egui::{Event, Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
 use std::path::Path;
 use viewer_roi::{Roi, Shape};
@@ -395,4 +395,30 @@ fn damaged_series_files_change_nothing_they_should_not() {
     assert!(horos_file::is_horos_file(&file));
     p.event(Event::PointerGone);
     p.step();
+}
+
+/// Its place follows the size of the window, and is not over the ROI.
+#[test]
+fn a_panel_does_not_cover_the_roi_in_a_window_of_another_size() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, 0);
+    take(&mut p, Key::Q);
+    // On the left of the image, where the panel would be.
+    pull(&mut p, &[(4.0, 60.0), (40.0, 100.0)]);
+    settle(&mut p);
+    rois(&mut p).start_graph(Kind::Histogram);
+    found(&mut p, Kind::Histogram);
+    for size in [1600.0, 2000.0, 1200.0, 1000.0, 1600.0] {
+        p.set_size(vec2(size, 900.0));
+        p.run_steps(4);
+        settle(&mut p);
+        let roi = rois(&mut p).selected_extent().unwrap();
+        let panel = p.get_by_label("Histogram of Selected ROI").rect();
+        let panel = panel.expand2(vec2(10.0, 0.0));
+        assert!(
+            panel.right() < roi.left() || panel.left() > roi.right() || panel.top() > roi.bottom(),
+            "{size}: {panel:?} {roi:?}"
+        );
+    }
 }

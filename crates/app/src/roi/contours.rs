@@ -23,7 +23,7 @@ use viewer_roi_store::SourceImage;
 use viewer_roi_store::rtstruct::{
     self, Contours, LeftOut, MAX_BYTES, Patient, STRUCTURE_SET, Slice, StructureSet,
 };
-use viewer_roi_tools::{Change, Tool};
+use viewer_roi_tools::{Change, RoiId, Tool};
 
 /// A frame, as [`super::images::Images`] knows it.
 type At = (ImageId, u32);
@@ -94,6 +94,9 @@ pub struct State {
     stop: Arc<AtomicBool>,
     /// Those that the user does not want to see, by set and number.
     hidden: HashSet<(String, usize)>,
+    /// Those that lie below copies of them, with the copies. They are hidden for as long as
+    /// one of these is there.
+    copied: HashMap<(At, String, usize), Vec<RoiId>>,
     /// Those of the last frame and of this one.
     seen: Outlines,
     seen_now: Outlines,
@@ -175,6 +178,26 @@ impl Rois {
         here.map(one).collect()
     }
 
+    /// Whether copies lie where this structure is on an image.
+    fn is_below_copies(&self, at: At, set: &Set, structure: usize) -> bool {
+        let copied = &self.contours.copied;
+        !copied.is_empty()
+            && copied
+                .get(&(at, set.uid.clone(), structure))
+                .is_some_and(|ids| ids.iter().any(|id| self.document.image_of(*id).is_some()))
+    }
+
+    /// How many structures of the active image are hidden as copies of them were made.
+    pub fn below_copies(&self) -> usize {
+        let Some(at) = self.active_canvas().map(|c| at(&c.place)) else {
+            return 0;
+        };
+        let sets = self.contours.found.sets.iter();
+        let here = sets.flat_map(|set| (0..set.structures.len()).map(move |i| (set, i)));
+        here.filter(|(set, i)| self.is_below_copies(at, set, *i))
+            .count()
+    }
+
     /// Opens or closes the panel, and says where copies are made, for tests and `--flow`.
     pub fn show_structures(&mut self, panel: bool, everywhere: bool) {
         self.contours.panel = panel;
@@ -203,7 +226,9 @@ impl Rois {
         let mut labels = Vec::new();
         for (s, set) in found.sets.iter().enumerate() {
             for (i, here) in set.on.get(&at).into_iter().flatten().enumerate() {
-                if !self.contours.is_shown(set, here.structure) {
+                if !self.contours.is_shown(set, here.structure)
+                    || self.is_below_copies(at, set, here.structure)
+                {
                     continue;
                 }
                 let one = &set.structures[here.structure];
@@ -292,8 +317,9 @@ impl Rois {
         let mut everywhere = self.contours.everywhere;
         let edits = self.can_edit();
         let (mut copy, mut jump) = (None, None);
+        let (below, mut again) = (self.below_copies(), false);
         let runs = self.contours.runs();
-        let open = self.floating(ui, "structures", "Contours of Structure Sets", |ui| {
+        let content = |ui: &mut Ui, _: &mut bool| {
             if found.sets.is_empty() {
                 let text = match runs {
                     true => "The structure sets are being read.",
@@ -303,6 +329,19 @@ impl Rois {
                 return;
             }
             ui.checkbox(&mut settings.contours, "Show them on the images");
+            if below > 0 {
+                ui.add_space(4.0);
+                let text = match below {
+                    1 => "1 structure is hidden on this image, as its copy lies there.".into(),
+                    n => format!("{n} structures are hidden on this image, as copies lie there."),
+                };
+                super::floating::told(ui, text, theme::WARN);
+                let hint = "On all images, below the copies";
+                again = ui
+                    .link("Show the originals again")
+                    .on_hover_text(hint)
+                    .clicked();
+            }
             for set in &found.sets {
                 ui.add_space(4.0);
                 let label = match set.label.as_str() {
@@ -341,11 +380,16 @@ impl Rois {
                     }
                 }
             });
+        };
+        let foot = |ui: &mut Ui, everywhere: &mut bool| {
+            if found.sets.is_empty() {
+                return;
+            }
             ui.add_space(6.0);
             ui.label("Copy those that are ticked as ROIs");
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut everywhere, false, "This image");
-                ui.selectable_value(&mut everywhere, true, "All images");
+                ui.selectable_value(everywhere, false, "This image");
+                ui.selectable_value(everywhere, true, "All images");
             });
             ui.add_enabled_ui(edits, |ui| {
                 ui.horizontal(|ui| {
@@ -365,8 +409,14 @@ impl Rois {
                     }
                 });
             });
-        });
+        };
+        let titles = ["structures", "Contours of Structure Sets"];
+        let side = eframe::egui::Align::Min;
+        let open = self.floating_with_foot(ui, side, titles, &mut everywhere, content, foot);
         self.contours.hidden = hidden;
+        if again {
+            self.contours.copied.clear();
+        }
         self.contours.everywhere = everywhere;
         self.contours.panel = open;
         if let Some(place) = jump
@@ -396,7 +446,8 @@ impl Rois {
         let (key, here) = (canvas.key, at(&canvas.place));
         let found = Arc::clone(&self.contours.found);
         let style = settings.style();
-        let mut changes = Vec::new();
+        let (mut changes, mut of) = (Vec::new(), Vec::new());
+        let mut has_copy = false;
         for set in &found.sets {
             for (i, one) in set.structures.iter().enumerate() {
                 if !self.contours.is_shown(set, i) {
@@ -405,6 +456,10 @@ impl Rois {
                 let images = one.images.iter();
                 let images = images.filter(|p| self.contours.everywhere || at(p) == here);
                 for place in images {
+                    if self.is_below_copies(at(place), set, i) {
+                        has_copy = true;
+                        continue;
+                    }
                     let on = set.on.get(&at(place)).into_iter().flatten();
                     let image = self.images.key(place);
                     for on in on.filter(|h| h.structure == i) {
@@ -417,6 +472,7 @@ impl Rois {
                                 .unwrap_or(style.color);
                             roi.smooth = Some(false);
                             roi.comments = COPIED.into();
+                            of.push((at(place), set.uid.clone(), i));
                             Change::Add { image, roi }
                         }));
                     }
@@ -425,6 +481,7 @@ impl Rois {
         }
         if changes.is_empty() {
             let text = match self.contours.everywhere {
+                _ if has_copy => "Nothing to copy: copies of the contours are there.",
                 true => "Nothing to copy: no structure is ticked.",
                 false => "Nothing to copy: this image has no contour that is ticked.",
             };
@@ -438,6 +495,13 @@ impl Rois {
                     self.set_tool(Some(Tool::Select));
                 }
                 let on = |id: &viewer_roi_tools::RoiId| self.document.image_of(*id) == Some(key);
+                self.contours.copied.retain(|_, ids| {
+                    ids.retain(|id| self.document.image_of(*id).is_some());
+                    !ids.is_empty()
+                });
+                for (of, id) in of.into_iter().zip(&applied.added) {
+                    self.contours.copied.entry(of).or_default().push(*id);
+                }
                 let here: Vec<_> = applied.added.into_iter().filter(on).collect();
                 self.editor.select(here);
                 // It would lie on the copies and their values.
@@ -448,7 +512,10 @@ impl Rois {
                 } else {
                     " This step is too large to be undone."
                 };
-                self.tell(ui, format!("{copies} copied, which can be changed.{undo}"));
+                self.tell(
+                    ui,
+                    format!("{copies} copied. The originals are hidden there.{undo}"),
+                );
             }
             Err(why) => self.tell(ui, why.to_string()),
         }

@@ -767,6 +767,16 @@ impl Rois {
         }
     }
 
+    /// The part of the screen with the selected ROIs of the active image, or some of them.
+    pub(super) fn selected_extent(&self) -> Option<Rect> {
+        let canvas = self.active_canvas()?;
+        let on = |id: &&RoiId| self.document.image_of(**id) == Some(canvas.key);
+        let selected = self.editor.selection().iter().filter(on).take(CHOSEN);
+        let all = selected.filter_map(|id| Some(extent(self.document.get(*id)?, canvas)));
+        let all = all.filter(|of| of.is_finite());
+        all.reduce(|a, b| a.union(b))
+    }
+
     /// The ROI under the pointer, with or without a tool.
     fn under_pointer(&self, ui: &Ui, canvas: &Canvas) -> Option<RoiId> {
         let pos = ui.input(|i| i.pointer.hover_pos())?;
@@ -908,7 +918,7 @@ impl Rois {
         let at = said.at + vec2(14.0, -size.y - 6.0);
         let x = at.x.min(room.right() - size.x).max(room.left());
         let at = Rect::from_min_size(pos2(x, at.y.max(room.top())), size);
-        painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(220));
+        painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(250));
         painter.galley(at.min + vec2(6.0, 4.0), galley, theme::WARN);
     }
 

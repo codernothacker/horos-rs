@@ -185,3 +185,38 @@ fn names_of_new_rois_and_texts_beside_them() {
     let large = labels[0].rect.size();
     assert!(large.y > 1.4 * small.y, "{large} {small}");
 }
+
+#[test]
+fn originals_are_hidden_below_their_copies() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, 2);
+    copy(&mut p, false, false);
+    let below = |p: &mut Program| rois(p).below_copies();
+    assert_eq!(below(&mut p), 5);
+    // A second time there is nothing to copy here.
+    copy(&mut p, false, false);
+    assert_eq!(by_image(&mut p), [0, 0, 6, 0, 0]);
+    // No copy, no reason to hide it.
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert_eq!((below(&mut p), by_image(&mut p)), (0, vec![0; 5]));
+    p.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    p.step();
+    assert_eq!((below(&mut p), by_image(&mut p)), (5, vec![0, 0, 6, 0, 0]));
+    // Other images show theirs.
+    study(&mut p).apply(Command::GoTo(3));
+    p.step();
+    settle(&mut p);
+    assert_eq!(below(&mut p), 0);
+    study(&mut p).apply(Command::GoTo(2));
+    p.step();
+    settle(&mut p);
+    rois(&mut p).show_structures(true, false);
+    p.run_steps(3);
+    p.get_by_label("5 structures are hidden on this image, as copies lie there.");
+    p.get_by_label("Show the originals again").click();
+    p.run_steps(3);
+    assert_eq!(below(&mut p), 0);
+    assert_eq!(by_image(&mut p), [0, 0, 6, 0, 0]);
+}

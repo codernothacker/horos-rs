@@ -17,6 +17,9 @@ pub const IN_A_FRAME: usize = 2 * MANY;
 const COMPARED: usize = 300_000;
 /// Places on the whole image, not more than about.
 const SEARCHED: f32 = 3000.0;
+/// Up to so many labels are also kept apart from each other by a search. More of them would
+/// cover the image.
+const APART: usize = 20;
 
 /// What the user reads when values are left out.
 pub fn left_out(rois: usize) -> String {
@@ -140,7 +143,12 @@ impl Places {
             } else {
                 let all = wanted.beside().into_iter();
                 let near = self.best(&scene, wanted, &places, all, false);
-                if !scene.covers_text(near) {
+                let is_free = |at: Rect| {
+                    !scene.covers_text(at)
+                        && (scene.wanted.len() > APART
+                            || places.iter().all(|other| covered(at, *other) == 0.0))
+                };
+                if is_free(near) {
                     near
                 } else if self.searched < COMPARED {
                     self.search(&scene, wanted, &places)
@@ -148,7 +156,7 @@ impl Places {
                     open.push(i);
                     let old = wanted.id.and_then(|id| before.get(&id));
                     let old = old.map(|by| scene.inside(wanted, wanted.base() + *by));
-                    old.filter(|at| !scene.covers_text(*at)).unwrap_or(near)
+                    old.filter(|at| is_free(*at)).unwrap_or(near)
                 }
             };
             places.push(at);
@@ -296,6 +304,27 @@ mod tests {
         places.end_frame();
         let all = places.of(0, ImageKey(0), scene(1, of, full()));
         assert!(all[0].left() >= 1300.0 && all[0].top() >= 700.0, "{all:?}");
+    }
+
+    #[test]
+    fn a_few_do_not_cover_each_other() {
+        // Seven ROIs on one spot of a narrow image: there are not seven places beside them.
+        let mut places = Places::default();
+        let mut crowd = scene(7, square(300.0, 400.0), vec![]);
+        crowd.room = Rect::from_min_max(pos2(0.0, 0.0), pos2(560.0, 900.0));
+        for wanted in &mut crowd.wanted {
+            wanted.size = vec2(180.0, 90.0);
+        }
+        let mut all = places.of(0, ImageKey(0), crowd.clone());
+        while places.end_frame() {
+            all = places.of(0, ImageKey(0), crowd.clone());
+        }
+        for (i, a) in all.iter().enumerate() {
+            assert!(crowd.room.contains_rect(*a), "{a:?}");
+            for b in &all[..i] {
+                assert_eq!(covered(*a, *b), 0.0, "{all:?}");
+            }
+        }
     }
 
     #[test]

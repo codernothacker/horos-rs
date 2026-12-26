@@ -108,6 +108,14 @@ pub fn steps() -> Steps {
             },
         ),
         act(
+            "originals-are-hidden",
+            |stage, app, _| {
+                stage.view_mut(app)?.rois_mut().show_structures(true, true);
+                Ok(())
+            },
+            |_, _| Ok(()),
+        ),
+        act(
             "on-the-next-image-as-well",
             |stage, app, _| {
                 stage
