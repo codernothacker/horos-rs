@@ -166,10 +166,17 @@ fn after_a_slow_frame_the_next_ones_are_waited_for_again() {
     };
     assert!(draw(&mut frames, &mut pace, 5).iter().all(|d| d.0 == 1));
     // One slow frame, some, and as many as on a slow computer while a window changes its size.
-    for (slow, length) in [(2, 1100), (2, 1700), (4, 1700), (12, 4300), (30, 1300)] {
+    let slow = [
+        (2, 1100, 1),
+        (4, 1700, 1),
+        (30, 1300, 1),
+        (2, 3200, 2),
+        (12, 4300, 2),
+    ];
+    for (slow, length, most) in slow {
         frames.length = length;
         let drawn = draw(&mut frames, &mut pace, slow);
-        assert_eq!(drawn.iter().map(|d| d.0).max(), Some(2), "{drawn:?}");
+        assert_eq!(drawn.iter().map(|d| d.0).max(), Some(most), "{drawn:?}");
         frames.length = 100;
         draw(&mut frames, &mut pace, 40);
         let after = draw(&mut frames, &mut pace, 10);

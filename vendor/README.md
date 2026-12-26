@@ -14,8 +14,8 @@ Changed:
   anything on a busy computer.
 - `src/dx12/mod.rs`: when a frame takes longer than a second, the wait for its end times out, and
   the original goes on as if it had ended. From then on it always has one frame too many under
-  way, also after the window gets another size. This one waits once more after that
-  (`src/pace.rs`, new).
+  way, also after the window gets another size. This one waits for three seconds, and once more
+  after a frame that took even longer (`src/pace.rs`, new).
 - `src/lib.rs`: has both modules.
 
 To take a new version of wgpu: look whether `acquire_texture` in its `src/dx12/mod.rs` still

@@ -20,20 +20,28 @@ pub struct Pace {
 /// it is tried again, after 1, 2, 4 and more frames. After these many times the count was wrong.
 const TRIES: u32 = 6;
 
-/// How many time limits a frame is waited for when there is already one too many under way.
-const PATIENCE: u32 = 5;
+/// How many time limits a frame is waited for before the next one is begun without its sign.
+/// With one alone, a frame that takes a little longer would get another one behind it, which
+/// takes as long again, and both had to be waited for.
+const PATIENCE: u32 = 3;
+
+/// The same when there is already one too many under way, so that they do not become more.
+const MORE_PATIENCE: u32 = 5;
 
 impl Pace {
     /// Before each frame. `wait` says whether the sign came before its time limit. The frame is
     /// drawn in any case, so that no window stands still because of a sign that never comes.
     pub fn wait<E>(&mut self, mut wait: impl FnMut() -> Result<bool, E>) -> Result<(), E> {
-        let mut came = wait()?;
-        if self.ahead > 0 {
-            for _ in 1..PATIENCE {
-                if came {
-                    break;
-                }
-                came = wait()?;
+        let mut came = false;
+        let limits = if self.ahead > 0 {
+            MORE_PATIENCE
+        } else {
+            PATIENCE
+        };
+        for _ in 0..limits {
+            came = wait()?;
+            if came {
+                break;
             }
         }
         if !came {
