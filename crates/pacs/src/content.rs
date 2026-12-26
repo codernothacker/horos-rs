@@ -2,13 +2,14 @@
 //!
 //! ROIs are files of their own: reports that name images, and masks that belong to a report. Those
 //! that this program or Horos has written are meant here. Reports and segmentations of others
-//! belong to the study, whatever is in them.
+//! belong to the study, whatever is in them. A file that cannot be read any more is judged by what
+//! the library has noted of its series.
 
 use std::collections::{HashMap, HashSet};
 
-use viewer_dicom_core::DicomFile;
-use viewer_library::{ImageId, Library, StoredFile, StudyId};
-use viewer_roi_store::{Origin, ReadError, Version, is_roi_file, lineages, read};
+use viewer_library::{ImageId, Library, SeriesId, SeriesRow, StoredFile, StudyId};
+use viewer_roi::horos::SERIES_DESCRIPTION;
+use viewer_roi_store::{Origin, Problem, ReadError, Report, Version, is_roi_file, lineages, read};
 
 use crate::error::Result;
 
@@ -41,6 +42,10 @@ pub struct Contents {
     keys: Vec<ImageId>,
     /// ROIs on key images, in the newest version.
     key_rois: Vec<ImageId>,
+    /// Files with ROIs that cannot be read, so that nobody knows on which images they are.
+    lost: usize,
+    /// Reports that cannot be read, and that nothing else says enough about.
+    unclear: usize,
 }
 
 impl std::fmt::Debug for Contents {
@@ -48,6 +53,32 @@ impl std::fmt::Debug for Contents {
         f.debug_struct("Contents").finish_non_exhaustive()
     }
 }
+
+/// Whether a series is one of ROIs, as this program and Horos name them.
+fn is_ours(series: &SeriesRow) -> bool {
+    matches!(
+        (series.modality.as_str(), series.description.as_str()),
+        ("SR", "ROI measurements" | SERIES_DESCRIPTION) | ("SEG", "ROI segmentation")
+    )
+}
+
+/// An image with an ROI may be missing in what was read.
+fn is_incomplete(report: &Report) -> bool {
+    report.problems.iter().any(|p| {
+        !matches!(
+            p,
+            // Masks are not asked for here, and the rest names the image all the same.
+            Problem::SegmentationMissing { .. }
+                | Problem::PrivateDamaged
+                | Problem::SeveralFrames { .. }
+                | Problem::EmptySegmentation
+                | Problem::OnWholeSeries { .. }
+        )
+    })
+}
+
+/// Series Instance UIDs of a series, and whether its ROIs are ours.
+type Series = HashMap<SeriesId, (Vec<String>, bool)>;
 
 impl Contents {
     /// Reads all reports of the studies, so call it where that may take a while.
@@ -62,8 +93,13 @@ impl Contents {
                 }
             }
             out.keys.extend(&keys);
+            let series: Series = library
+                .series(*study)?
+                .into_iter()
+                .map(|s| (s.id, (s.series_instance_uids.clone(), is_ours(&s))))
+                .collect();
             for (_, files) in library.files_by_study(*study)? {
-                out.add(&files, &keys);
+                out.add(&files, &keys, &series);
             }
         }
         let mut once = HashSet::new();
@@ -84,8 +120,19 @@ impl Contents {
         }
     }
 
+    /// Files that cannot be read, so that it is not certain whether the ROIs in them go along as
+    /// `what` says. Those that may be anything are sent with all images, and not with key images.
+    pub fn unread(&self, what: Content) -> usize {
+        match (what.key_images, what.rois) {
+            (false, false) => self.unclear,
+            (true, true) => self.lost + self.unclear,
+            _ => 0,
+        }
+    }
+
     /// The files of one study.
-    fn add(&mut self, files: &[StoredFile], keys: &[ImageId]) {
+    fn add(&mut self, files: &[StoredFile], keys: &[ImageId], all_series: &Series) {
+        let ours = |f: &StoredFile| all_series.get(&f.series).is_some_and(|s| s.1);
         self.all.extend(files.iter().map(|f| f.image));
         let uid = |f: &StoredFile| f.sop_instance_uid.clone();
         let class = |f: &StoredFile| f.sop_class_uid.clone().unwrap_or_default();
@@ -104,25 +151,35 @@ impl Contents {
             .partition(|f| class(f) == SEGMENTATION);
         let (mut versions, mut found, mut series): (Vec<Version>, Vec<_>, HashSet<String>) =
             Default::default();
+        // By their UIDs. A later version may make up for them.
+        let mut lost = Vec::new();
         for file in texts {
-            let Ok(bytes) = std::fs::read(&file.path) else {
-                continue;
-            };
             let mut asked = Vec::new();
-            let report = read(bytes, &mut |mask| {
-                asked.push(mask.to_owned());
-                None
+            let report = std::fs::read(&file.path).ok().map(|bytes| {
+                read(bytes, &mut |mask| {
+                    asked.push(mask.to_owned());
+                    None
+                })
             });
             let report = match report {
-                Ok(report) => report,
+                Some(Ok(report)) => report,
                 // Damaged ones, which only Horos writes so.
-                Err(ReadError::NoImage | ReadError::NoArchive | ReadError::Archive(_)) => {
+                Some(Err(ReadError::NoImage | ReadError::NoArchive | ReadError::Archive(_))) => {
                     self.rois.insert(file.image);
+                    lost.push(uid(file));
                     continue;
                 }
-                Err(_) => continue,
+                None | Some(Err(_)) if ours(file) => {
+                    self.rois.insert(file.image);
+                    lost.push(uid(file));
+                    continue;
+                }
+                None | Some(Err(_)) => {
+                    self.unclear += 1;
+                    continue;
+                }
             };
-            if report.origin != Origin::Horos && !report.version.written_here {
+            if report.origin != Origin::Horos && !report.version.written_here && !ours(file) {
                 continue;
             }
             let mut set = vec![file.image];
@@ -132,26 +189,31 @@ impl Contents {
             let on = |i: &viewer_roi_store::LoadedImage| {
                 keys.contains(i.image.sop_instance_uid.trim_end_matches([' ', '\0']))
             };
-            found.push((set, report.images.iter().any(on)));
+            let on_key = report.images.iter().any(on);
+            found.push((set, on_key, !on_key && is_incomplete(&report)));
             versions.push(report.version);
         }
-        // Those of older versions whose report is gone.
-        for file in masks.iter().filter(|_| !series.is_empty()) {
-            let of = DicomFile::open(&file.path);
-            let of = of
-                .ok()
-                .and_then(|f| f.metadata().series_instance_uid.clone());
-            if of.is_some_and(|s| series.contains(&s)) {
+        // Also those whose report is gone or cannot be read.
+        for file in masks {
+            let of = all_series.get(&file.series);
+            if ours(file) || of.is_some_and(|s| s.0.iter().any(|uid| series.contains(uid))) {
                 self.rois.insert(file.image);
             }
         }
+        let is_replaced = |uid: &Option<String>| {
+            let uid = uid.as_deref();
+            let mut before = versions.iter().flat_map(|v| &v.predecessors);
+            before.any(|p| Some(p.as_str()) == uid)
+        };
+        self.lost += lost.iter().filter(|uid| !is_replaced(uid)).count();
         for set in lineages(&versions) {
             // Of a conflict all versions, as nobody has decided.
             for head in set.heads {
-                let (files, on_key) = &found[head];
+                let (files, on_key, incomplete) = &found[head];
                 if *on_key {
                     self.key_rois.extend(files);
                 }
+                self.lost += usize::from(*incomplete);
             }
         }
     }

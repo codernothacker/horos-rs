@@ -1469,6 +1469,28 @@ fn key_images_are_sent_with_and_without_rois() {
     until(&mut p, "sent", |a| sent(a, 2));
     assert_eq!(other.images(), 3);
 
+    // The files with ROIs, of Horos and of this program, are gone: they stay here, and that they are missing is told.
+    let library = app(&mut p).library().unwrap().clone();
+    let files = library.files_by_study(study).unwrap();
+    let report = "1.2.840.10008.5.1.4.1.1.88.";
+    let is_report = |f: &&viewer_library::StoredFile| {
+        let class = f.sop_class_uid.as_deref();
+        class.is_some_and(|c| c.starts_with(report))
+    };
+    for file in files.iter().flat_map(|f| &f.1).filter(is_report) {
+        std::fs::remove_file(&file.path).unwrap();
+    }
+    dialog(&mut p, Command::SendStudies(vec![study]));
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("1 file");
+    p.get_by_label_contains("Not readable: 2 files that may have ROIs on the key images.");
+    p.get_by_label("With the ROIs").click();
+    p.run_steps(2);
+    assert!(p.query_by_label_contains("Not readable").is_none());
+    p.get_by_label("Cancel").click();
+    p.run_steps(2);
+
     // Without key images nothing can be sent.
     let without = study_of(&mut p, "EX-2000");
     dialog(&mut p, Command::SendStudies(vec![without]));

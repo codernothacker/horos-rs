@@ -142,6 +142,31 @@ impl Send {
         }
     }
 
+    /// What is not certain about the ROIs, because files cannot be read.
+    pub fn unread(&self) -> Option<String> {
+        let Some(contents) = &self.contents else {
+            return None;
+        };
+        let Some(contents) = contents else {
+            let all = self.what == Content::default();
+            let text = "The studies could not be looked through for key images and ROIs.";
+            return (!all).then(|| text.into());
+        };
+        let files = match contents.unread(self.what) {
+            0 => return None,
+            n => count(n, "file", "files"),
+        };
+        Some(match self.what.key_images {
+            true => format!(
+                "Not readable: {files} that may have ROIs on the key images. Such ROIs are not \
+                 sent, or only older ones."
+            ),
+            false => format!(
+                "Not readable: {files} that may have ROIs. What cannot be read is sent as well."
+            ),
+        })
+    }
+
     pub fn number(&self) -> u32 {
         self.number
     }
@@ -339,6 +364,9 @@ impl Send {
                 ui,
                 "ROIs that were drawn here or in Horos stay here. Reports and segmentations of other programs go along.",
             ),
+        }
+        if let Some(text) = self.unread().filter(|_| !nothing) {
+            warn(ui, &text);
         }
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut self.when, When::Now, "Now");
