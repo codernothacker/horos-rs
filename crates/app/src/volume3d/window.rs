@@ -3,6 +3,7 @@
 use super::cuts::Cuts;
 use super::fusion::{Adding, SavedOver};
 use super::gpu::{Detail, Gfx};
+use super::kept::Place;
 use super::phases::Phases;
 use super::scene::{Mode, SavedScene, Scene};
 use crate::browser::date;
@@ -125,6 +126,8 @@ pub struct Window {
     as_of: AsOf,
     /// What is hidden, for a new start of the program. It goes with the window.
     pub cuts_file: PathBuf,
+    /// The folder of the library.
+    library: PathBuf,
     wake: Arc<dyn Fn() + Send + Sync>,
     pub drawn: bool,
     /// In the frame before.
@@ -216,6 +219,7 @@ impl Window {
             requests: 0,
             as_of: AsOf::now(env.services.library.root()),
             cuts_file: cuts_file(env.services.library.root(), tab),
+            library: env.services.library.root().to_path_buf(),
             wake: Arc::new(env.wake()),
             drawn: false,
             was_drawn: false,
@@ -492,6 +496,7 @@ impl Window {
         scene.measures.store = shared.map(|m| (m.0, Arc::clone(&m.1)));
         scene.wake = Arc::clone(&self.wake);
         scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
+        let named = self.body.is_some();
         if let Some(name) = self.body.take() {
             scene.show_bodies(Some(name));
         }
@@ -502,10 +507,29 @@ impl Window {
         if let Some(begin) = self.begin.take() {
             scene.begin_with(&begin);
         }
+        scene.is_fresh();
+        let place = self.kept_place();
+        let kept = place.and_then(|p| p.read(scene.kept_as(), scene.volume.grid()));
         if let Some(saved) = self.saved.take() {
             scene.restore(&saved);
+        } else if let Some((kept, cuts)) = kept.filter(|_| !named) {
+            scene.go_on(&kept, cuts);
         }
         Stage::Ready(Box::new(scene))
+    }
+
+    fn kept_place(&self) -> Option<Place> {
+        let row = self.study.as_ref()?.series(self.series)?;
+        Place::of(&self.library, row)
+    }
+
+    /// When it is closed: how it is, for the next time.
+    pub fn keep(&self) {
+        // While cuts are on their way, the file does not belong to what is shown.
+        let scene = self.scene().filter(|s| !s.cuts.is_busy());
+        if let Some((scene, place)) = scene.zip(self.kept_place()) {
+            place.write(scene, &self.cuts_file);
+        }
     }
 
     /// Everything that can be shown is on screen. A tab behind another one shows nothing.

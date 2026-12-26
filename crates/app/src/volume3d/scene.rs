@@ -11,6 +11,7 @@ use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
 use super::fly::{Fly, SavedFly};
 use super::fusion::{Over, SavedOver};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
+use super::kept::Kind as KeptAs;
 use super::measure::{Aim, Measuring};
 use super::phases::Phases;
 use super::planes::Planes;
@@ -258,6 +259,10 @@ pub struct Scene {
     pub naming: Option<String>,
     /// Picture without anything on it, for a comparison with the reference.
     pub bare: bool,
+    /// As it began, to know whether something was changed.
+    fresh: Option<Box<SavedScene>>,
+    /// It is as the user left the series the last time. Until the user goes on with it.
+    pub as_left: bool,
     /// How the series was opened.
     pub note: Option<String>,
     /// Where a picture that is added to the study belongs.
@@ -342,6 +347,8 @@ impl Scene {
             wake: Arc::new(|| {}),
             naming: None,
             bare: false,
+            fresh: None,
+            as_left: false,
             note: None,
             ids: None,
             lost: false,
@@ -1197,7 +1204,7 @@ impl Scene {
 
     pub fn save(&self) -> SavedScene {
         SavedScene {
-            eye: self.eye,
+            eye: self.eye.bare(),
             mode: self.mode,
             look: self.look.save(),
             curve: self.curve.clone(),
@@ -1214,6 +1221,64 @@ impl Scene {
                 Kept::Lost(_) => SavedCuts::Lost,
             },
         }
+    }
+
+    /// For the next window with the series. What lies on top, stereo and the resolution are for
+    /// this window only.
+    pub fn save_kept(&self) -> SavedScene {
+        SavedScene {
+            over: None,
+            stereo: Stereo::default(),
+            detail: Detail::Full,
+            appearance: Some(self.appearance.save(false)),
+            ..self.save()
+        }
+    }
+
+    pub fn kept_as(&self) -> KeptAs {
+        match (&self.endo, self.mode) {
+            (Some(_), _) => KeptAs::Inside,
+            (None, Mode::Volume) => KeptAs::Rendering,
+            _ => KeptAs::Projection,
+        }
+    }
+
+    /// Now it is as a new window begins.
+    pub fn is_fresh(&mut self) {
+        self.fresh = Some(Box::new(self.save_kept()));
+    }
+
+    /// Something is not as in a new window.
+    pub fn is_changed(&self) -> bool {
+        let now = self.save_kept();
+        self.fresh.as_deref().is_some_and(|fresh| *fresh != now)
+    }
+
+    /// As the series was left. The cuts are in a file.
+    pub fn go_on(&mut self, saved: &SavedScene, cuts: std::path::PathBuf) {
+        self.cuts.from = Some(cuts);
+        self.restore(saved);
+        self.as_left = true;
+    }
+
+    /// As if the series were opened for the first time. Hidden parts can be hidden again with
+    /// undo.
+    pub fn begin_afresh(&mut self) {
+        let Some(fresh) = self.fresh.clone() else {
+            return;
+        };
+        self.fly.stop();
+        self.fly.reset();
+        self.restore(&fresh);
+        if let Some(endo) = &self.endo {
+            let first = Endo::new(endo.fill, &self.body);
+            self.look_inside(first);
+        }
+        if self.cuts.hides() {
+            self.cut(Action::ShowAll);
+        }
+        (self.outline, self.marked, self.chosen) = (None, None, None);
+        self.as_left = false;
     }
 
     /// What is not usable stays as at the start.
@@ -1293,6 +1358,12 @@ pub struct SavedScene {
     stereo: Stereo,
     #[serde(default)]
     cuts: SavedCuts,
+}
+
+impl SavedScene {
+    pub fn has_cuts(&self) -> bool {
+        self.cuts == SavedCuts::File
+    }
 }
 
 /// The cuts themselves are in a file, which is written when they change.

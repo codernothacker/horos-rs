@@ -525,6 +525,7 @@ const VOLUME: &[Line] = &[
     ("3d.invert", "Invert", &[(NONE, Key::I)]),
     ("3d.fit", "Fit", &[(NONE, Key::F)]),
     ("3d.reset", "Reset", &[(NONE, Key::R)]),
+    ("3d.afresh", "Begin afresh", &[(SHIFT, Key::R)]),
     (
         "3d.undo",
         "Undo the last cut, or measurement",

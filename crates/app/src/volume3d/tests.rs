@@ -2260,3 +2260,87 @@ fn a_picture_for_the_paper_is_that_of_the_screen_without_text() {
     assert!(rgba.chunks(4).zip(screen.chunks(4)).all(same));
     assert!(rgba.chunks(4).any(|v| v[0] > 100));
 }
+
+/// As in Horos a series is as it was left: view, curve, crop, cuts and path. Rendering and
+/// projection have their own, and "Begin afresh" forgets all of it.
+#[test]
+fn a_series_is_as_it_was_left() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let rendering = |p: &mut Program| {
+        let command = Command::OpenRendering(series(p, 4000, "Straight"));
+        app(p).request(Request::To(Kind::Volume3d, command));
+        p.step();
+        let tab = app(p).features.volume3d.last;
+        until(p, "3D", |a| {
+            let volumes = &a.features.volume3d;
+            let window = volumes.window(tab).and_then(Window::scene);
+            volumes.answered() && window.is_some_and(|s| !s.cuts.is_busy())
+        });
+        p.run_steps(3);
+        tab
+    };
+    let first = rendering(&mut p);
+    let fresh = scene(&mut p, first).save_kept();
+    assert!(!scene(&mut p, first).as_left);
+
+    let s = scene(&mut p, first);
+    s.look_from(ViewFrom::Left);
+    s.zoom_at(2.0, [100.0, 80.0]);
+    s.curve.set_window(viewer_types::Window {
+        center: 321.0,
+        width: 456.0,
+    });
+    s.crop.on = true;
+    s.set_side(
+        Side {
+            axis: 0,
+            high: false,
+        },
+        0.2,
+    );
+    s.add_key();
+    s.turn([50.0, 0.0]);
+    s.add_key();
+    let [x, y] = pixel_of(s, [0.0, 0.0, 70.0]);
+    p.run_steps(3);
+    let s = scene(&mut p, first);
+    let square = [[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]];
+    s.outline = Some(super::scene::Outline {
+        seen: s.view(),
+        points: square.map(|q| [x + q[0], y + q[1]]).to_vec(),
+    });
+    s.cut_outline(Cut::RemoveInside);
+    until(&mut p, "the cut", |a| {
+        let window = a.features.volume3d.window(first).and_then(Window::scene);
+        window.is_some_and(|s| !s.cuts.is_busy())
+    });
+    let s = scene(&mut p, first);
+    let hidden = s.cuts.state.voxels;
+    assert!(hidden > 0);
+    let left = s.save_kept();
+    assert_ne!(left, fresh);
+    close(&mut p, first);
+
+    // The projection has nothing of that.
+    let other = open(&mut p, 4000, "Straight");
+    assert!(!scene(&mut p, other).as_left);
+    assert!(!scene(&mut p, other).crop.hides());
+    close(&mut p, other);
+
+    let again = rendering(&mut p);
+    assert_eq!(scene(&mut p, again).save_kept(), left);
+    assert_eq!(scene(&mut p, again).cuts.state.voxels, hidden);
+    p.get_by_label("As you left this series.");
+    p.get_by_label("Begin afresh").click();
+    until(&mut p, "all of it", |a| {
+        let window = a.features.volume3d.window(again).and_then(Window::scene);
+        window.is_some_and(|s| !s.cuts.is_busy() && !s.as_left)
+    });
+    assert_eq!(scene(&mut p, again).save_kept(), fresh);
+    assert_eq!(scene(&mut p, again).cuts.state.voxels, 0);
+    close(&mut p, again);
+    let kept = folder.path().join("library/3d-kept");
+    let files = std::fs::read_dir(&kept).map_or(0, |f| f.count());
+    assert_eq!(files, 0, "nothing was changed, so nothing is kept");
+}

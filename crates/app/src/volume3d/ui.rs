@@ -241,6 +241,9 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     if pressed(Key::R) > 0 {
         scene.reset();
     }
+    if of_3d(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) > 0 {
+        scene.begin_afresh();
+    }
     // As in Horos: Enter keeps what is inside, Delete takes it away, and Tab brings it back.
     if scene.outline.is_some() {
         let delete = pressed(Key::Delete) + pressed(Key::Backspace);

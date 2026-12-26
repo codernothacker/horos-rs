@@ -95,6 +95,14 @@ impl Eye {
         }
     }
 
+    /// Without what belongs to the window, for a file.
+    pub fn bare(self) -> Self {
+        Self {
+            covered: 0.0,
+            ..self
+        }
+    }
+
     /// A part of the height, from 0 to 1. More than half is never left out.
     pub fn leave_free(&mut self, covered: f64) {
         self.covered = covered.clamp(0.0, 0.5);

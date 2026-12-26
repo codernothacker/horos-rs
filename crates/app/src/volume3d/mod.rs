@@ -44,6 +44,7 @@ mod fusion;
 mod fusion_tests;
 mod gpu;
 mod icons;
+mod kept;
 mod measure;
 #[cfg(test)]
 mod measure_tests;
@@ -473,6 +474,7 @@ impl Feature for Volume3d {
     /// Dropping the window cancels its work and frees its volume.
     fn tab_closed(&mut self, tab: u32) {
         if let Some(window) = self.windows.remove(&tab) {
+            window.keep();
             let _ = std::fs::remove_file(&window.cuts_file);
         }
     }

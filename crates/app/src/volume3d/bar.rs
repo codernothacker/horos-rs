@@ -49,6 +49,8 @@ enum What {
     Perspective,
     Sides,
     Reset,
+    /// Without anything kept for the series.
+    Afresh,
     Cuts,
     Surface,
     Measure,
@@ -163,6 +165,7 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         entries.extend([
             item(W::Text, "Annotations", Usual, 7, false),
             item(W::Fit, "Fit", Offered, 6, false),
+            item(W::Afresh, "Begin Afresh", Offered, 5, false),
         ]);
     }
     entries
@@ -319,6 +322,12 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
             };
             if toolbar::button(ui, "Reset", Icon::Reset, false, hint).clicked() {
                 scene.reset();
+            }
+        }
+        What::Afresh => {
+            let hint = "Begin afresh: view, curve, crop, cuts and path as at the first opening (Ctrl+Shift+R)";
+            if toolbar::button(ui, "Begin Afresh", Icon::Reset, false, hint).clicked() {
+                scene.begin_afresh();
             }
         }
         What::Cuts => cuts(ui, scene, f),
@@ -1034,6 +1043,7 @@ fn has_to_say(scene: &Scene, hidden: bool) -> bool {
     let said = [&cuts.said, &scene.saving.said, &scene.turning.said];
     let more = scene.endo.is_none() && matches!(scene.tool, Tool::Scissor | Tool::Connected)
         || scene.marked_text().is_some()
+        || scene.as_left
         || cuts.state.voxels > 0;
     more && !hidden
         || scene.spot().is_some_and(|s| s != Spot::Free)
@@ -1086,6 +1096,12 @@ fn says(ui: &mut Ui, scene: &mut Scene) {
                 scene.go_to_hollow();
             }
             return;
+        }
+        if scene.as_left {
+            dim(ui, "As you left this series.");
+            if ui.button("Begin afresh").clicked() {
+                scene.begin_afresh();
+            }
         }
         match scene.tool {
             Tool::Scissor | Tool::Connected if scene.stereo.is_on() => {

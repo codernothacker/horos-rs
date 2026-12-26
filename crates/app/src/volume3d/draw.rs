@@ -153,6 +153,10 @@ pub fn mouse(
         Some(r) if p.x >= r.left() => p - (r.min - rect.min),
         _ => p,
     };
+    if response.drag_started() || response.clicked() {
+        // The user goes on with it, so there is no need to say that it was kept.
+        scene.as_left = false;
+    }
     if response.drag_started() {
         let from = ui.input(|i| i.pointer.press_origin());
         let from = left(from.unwrap_or(rect.center()));

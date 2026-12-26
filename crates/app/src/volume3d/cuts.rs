@@ -170,6 +170,8 @@ pub struct Cuts {
     pub kept: Kept,
     /// For a new start of the program.
     file: Option<PathBuf>,
+    /// Another file that they come from.
+    pub from: Option<PathBuf>,
     /// The cuts of before the restart are not there yet, so there must be no picture.
     restoring: bool,
 }
@@ -184,7 +186,7 @@ impl Cuts {
 
     /// Brings back what [`Kept::File`] stands for.
     pub fn restore(&mut self, volume: &Arc<SeriesVolume>, wake: Arc<dyn Fn() + Send + Sync>) {
-        if let Some(file) = self.file.clone() {
+        if let Some(file) = self.from.take().or_else(|| self.file.clone()) {
             self.restoring = true;
             self.start(Action::Load(file), volume, None, wake);
         }
