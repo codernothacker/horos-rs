@@ -83,6 +83,8 @@ impl Buttons {
 pub struct Scrolling {
     /// Turning the wheel towards the user goes back.
     pub reversed: bool,
+    /// The wheel goes over more images when it is turned fast.
+    pub faster: bool,
     /// After the last image comes the first one again.
     pub round: bool,
     /// After the last image comes the next series.
@@ -97,11 +99,42 @@ impl Default for Scrolling {
     fn default() -> Self {
         Self {
             reversed: false,
+            faster: false,
             round: false,
             next_series: false,
             next_projection: true,
             at_pointer: true,
         }
+    }
+}
+
+/// How fast the wheel turns, for [`Scrolling::faster`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Turning {
+    /// Notches in a second, with the direction.
+    speed: f32,
+    at: Option<f64>,
+}
+
+impl Turning {
+    /// Up to this speed one notch is one image.
+    const SLOW: f32 = 10.0;
+    /// From one turn to the next in seconds. After more it begins again.
+    const PAUSE: f64 = 0.2;
+    const MOST: f32 = 6.0;
+
+    /// Images for these notches, which came in one frame at a time in seconds.
+    pub fn images(&mut self, notches: f32, now: f64) -> f32 {
+        let gap = self.at.replace(now).map(|at| now - at);
+        let gap = gap.filter(|g| *g < Self::PAUSE && self.speed * notches >= 0.0);
+        // The first turn says nothing about the speed.
+        self.speed = gap.map_or(0.0, |gap| {
+            (self.speed + notches / gap.max(0.001) as f32) / 2.0
+        });
+        notches
+            * (self.speed.abs() / Self::SLOW)
+                .clamp(1.0, Self::MOST)
+                .floor()
     }
 }
 
@@ -229,6 +262,25 @@ impl Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fast_wheel_skips_images() {
+        // Five notches in a second, then forty.
+        let mut slow = Turning::default();
+        let images = (0..10).map(|i| slow.images(1.0, f64::from(i) * 0.2));
+        assert_eq!(images.sum::<f32>(), 10.0);
+        let mut fast = Turning::default();
+        let images = |fast: &mut Turning, from: f64, by: f32| {
+            let at = |i: i32| from + f64::from(i) * 0.025;
+            (0..8).map(|i| fast.images(by, at(i))).collect::<Vec<_>>()
+        };
+        let on = images(&mut fast, 0.0, 1.0);
+        assert_eq!(on[0], 1.0);
+        assert!(on[7] >= 3.0 && on[7] <= 4.0, "{on:?}");
+        // The other way round, and after a pause, it begins with one image.
+        assert_eq!(images(&mut fast, 0.2, -1.0)[0], -1.0);
+        assert_eq!(images(&mut fast, 9.0, -1.0)[0], -1.0);
+    }
     use eframe::egui::pos2;
 
     #[test]

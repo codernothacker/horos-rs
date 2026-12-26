@@ -331,6 +331,8 @@ pub static ENTRIES: &[Entry] = &[
     choice!(Mouse, "Right button", "mouse tool", "", TOOLS, MouseTool::ALL, viewer.mouse.right),
     switch!(Mouse, "Wheel the other way round", "scroll direction reverse", "",
         viewer.scrolling.reversed),
+    switch!(Mouse, "More images at a time when the wheel is turned fast", "acceleration scroll",
+        "Otherwise one image for each notch.", viewer.scrolling.faster),
     switch!(Mouse, "First image after the last one", "wheel scroll loop", "",
         viewer.scrolling.round),
     switch!(Mouse, "Next series after the last image", "wheel scroll", "",

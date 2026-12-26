@@ -111,6 +111,7 @@ impl StudyView {
         search::sub(ui, "Wheel and Zoom", |ui| {
             let s = &mut cx.settings.scrolling;
             ui.checkbox(&mut s.reversed, "Wheel the Other Way Round");
+            ui.checkbox(&mut s.faster, "More Images at a Time when Turned Fast");
             ui.checkbox(&mut s.round, "First Image after the Last One");
             ui.checkbox(&mut s.next_series, "Next Series after the Last Image");
             let one = "Next Radiograph or Mammogram after the Last Image";
