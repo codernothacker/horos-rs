@@ -1,7 +1,9 @@
 //! ROIs on the image: outlines, handles, brushes and the values beside them.
 
 use super::images::Facts;
-use super::places::{CHOSEN, IN_A_FRAME, Lines, MANY, Scene, Wanted};
+use super::places::{
+    CHOSEN, IN_A_FRAME, Lines, MANY, Scene, Trace, Wanted, goes_through, points_of_each,
+};
 use super::settings::LETTERS;
 use super::sheet::{Kept, Sheet};
 use super::values::{self, Pixels};
@@ -43,6 +45,8 @@ pub struct Drawings {
     /// The brushes of the document that are on the graphics card as they are.
     loaded: HashMap<RoiId, Arc<Roi>>,
     blocks: HashMap<RoiId, (Arc<Roi>, Blocks)>,
+    /// Points on the edges of brushes.
+    edges: HashMap<RoiId, (Arc<Roi>, Arc<Vec<Point>>)>,
     outlines: HashMap<RoiId, Outline>,
     drawn: HashSet<Option<RoiId>>,
 }
@@ -78,12 +82,29 @@ impl Drawings {
         *self = Self::default();
     }
 
+    /// Points on the edge of the painted pixels.
+    fn edge(&mut self, id: Option<RoiId>, roi: &Arc<Roi>, mask: &Mask) -> Arc<Vec<Point>> {
+        let Some(id) = id else {
+            return Arc::new(edge_of(mask));
+        };
+        self.drawn.insert(Some(id));
+        match self.edges.get(&id) {
+            Some((of, edge)) if Arc::ptr_eq(of, roi) => Arc::clone(edge),
+            _ => {
+                let edge = Arc::new(edge_of(mask));
+                self.edges.insert(id, (Arc::clone(roi), Arc::clone(&edge)));
+                edge
+            }
+        }
+    }
+
     /// After a frame: what was not shown gives its memory back.
     pub fn end_frame(&mut self) {
         let drawn = std::mem::take(&mut self.drawn);
         self.brushes.retain(|id, _| drawn.contains(id));
         self.loaded.retain(|id, _| drawn.contains(&Some(*id)));
         self.blocks.retain(|id, _| drawn.contains(&Some(*id)));
+        self.edges.retain(|id, _| drawn.contains(&Some(*id)));
         self.outlines.retain(|id, _| drawn.contains(&Some(*id)));
     }
 
@@ -404,6 +425,8 @@ pub(super) struct Pen<'a> {
     sheet: Option<Sheet>,
     /// Where it has drawn, for the values that are written beside the ROIs.
     lines: Option<Lines>,
+    /// The outline of one ROI, in this part of the screen.
+    trace: Option<(Rect, Trace)>,
 }
 
 impl<'a> Pen<'a> {
@@ -415,11 +438,30 @@ impl<'a> Pen<'a> {
             painter,
             sheet,
             lines: None,
+            trace: None,
+        }
+    }
+
+    /// Notes what belongs to the outline of the ROI.
+    fn follow(&mut self, points: &[Pos2], closed: bool) {
+        if let Some((room, trace)) = &mut self.trace {
+            let last = closed.then(|| Some([*points.last()?, *points.first()?]));
+            let pieces = points.windows(2).map(|w| [w[0], w[1]]);
+            for [a, b] in pieces.chain(last.flatten()) {
+                trace.line(*room, a, b);
+            }
         }
     }
 
     /// Something that is not a line, and is not to be covered either.
     fn mark(&mut self, place: Rect) {
+        let corners = [
+            place.left_top(),
+            place.right_top(),
+            place.right_bottom(),
+            place.left_bottom(),
+        ];
+        self.follow(&corners, true);
         if let Some(lines) = &mut self.lines {
             let mut y = place.top();
             while y < place.bottom() {
@@ -438,6 +480,7 @@ impl<'a> Pen<'a> {
                 lines.line(a, b);
             }
         }
+        self.follow(&points, closed);
         if let Some(sheet) = &mut self.sheet {
             let clip = self.painter.clip_rect().expand(width + 1.5);
             if !Rect::from_points(&points).intersects(clip) {
@@ -540,8 +583,28 @@ impl Rois {
             }
             // Not the contours: there can be so many that nothing else is left.
             pen.lines = (!many).then(|| Lines::new(room_of(canvas)));
+            // Of very many only those that can have their values beside them.
+            let under = many.then(|| self.under_pointer(ui, canvas)).flatten();
+            let most = points_of_each(shown.len());
+            let mut selected = 0;
+            let mut outlines = Vec::with_capacity(shown.len());
             for now in &shown {
+                selected += usize::from(now.selected);
+                let is_first = now.id.is_none() || now.id == under;
+                let traced = !many || is_first || now.selected && selected <= 2 * CHOSEN;
+                pen.trace = traced.then(|| (canvas.rect, Trace::default()));
                 self.outline(ui, &mut pen, canvas, now, many);
+                let mut points = pen.trace.take().map_or_else(Vec::new, |t| t.1.points(most));
+                if let Shape::Brush(mask) = &now.roi.shape
+                    && traced
+                {
+                    let stored = now.id.filter(|_| !now.moving);
+                    let edge = self.drawings.edge(stored, &now.roi, mask);
+                    let edge = edge.iter().step_by(edge.len().div_ceil(2 * most).max(1));
+                    let edge = edge.map(|p| canvas.to_screen(*p));
+                    points = edge.filter(|p| canvas.rect.contains(*p)).collect();
+                }
+                outlines.push(Arc::new(points));
             }
             self.handles(&mut pen, canvas, &shown);
             let lines = pen.lines.take();
@@ -563,7 +626,15 @@ impl Rois {
             if self.faded {
                 painter.set_opacity(0.25);
             }
-            self.labels_of(ui, &painter, tile, canvas, &shown, lines, settings);
+            self.labels_of(
+                ui,
+                &painter,
+                tile,
+                canvas,
+                (&shown, outlines),
+                lines,
+                settings,
+            );
             painter.set_opacity(1.0);
             self.graph_mark(&painter, canvas);
             if let Some([a, b]) = self.editor.selection_frame(canvas.key) {
@@ -668,6 +739,7 @@ impl Rois {
                     |l: &[Point; 2]| canvas.to_screen(l[0]).lerp(canvas.to_screen(l[1]), 0.5);
                 let line = Stroke::new(1.0, color);
                 let ends = [middle(first), middle(second)];
+                pen.follow(&ends, false);
                 painter.extend(Line::dashed_line(&ends, line, 4.0, 4.0));
             }
             Shape::Axis(p) => {
@@ -677,6 +749,8 @@ impl Rois {
                 for axis in axes(p) {
                     let [a, b] = axis.map(|p| canvas.to_screen(p));
                     let on = (b - a).normalized() * BEYOND;
+                    pen.follow(&[a - on, a], false);
+                    pen.follow(&[b, b + on], false);
                     painter.extend(Line::dashed_line(&[a, a - on], line, 6.0, 4.0));
                     painter.extend(Line::dashed_line(&[b, b + on], line, 6.0, 4.0));
                 }
@@ -690,6 +764,7 @@ impl Rois {
                     let along = (foot - a).dot(b - a) / (b - a).length_sq().max(1e-6);
                     let end = if along < 0.0 { a } else { b };
                     if !(0.0..=1.0).contains(&along) {
+                        pen.follow(&[end, foot], false);
                         painter.extend(Line::dashed_line(&[end, foot], stroke, 4.0, 4.0));
                     }
                 }
@@ -793,7 +868,7 @@ impl Rois {
         painter: &Painter,
         tile: usize,
         canvas: &Canvas,
-        shown: &[Now],
+        (shown, outlines): (&[Now], Vec<Arc<Vec<Pos2>>>),
         lines: Option<Lines>,
         settings: &Settings,
     ) {
@@ -818,10 +893,23 @@ impl Rois {
                 .copied()
                 .collect()
         };
-        let cards: Vec<Card> = chosen
+        let mut all_cards = |small: bool| -> Vec<Card> {
+            let all = chosen.iter().filter_map(|now| {
+                let mut card = self.card(painter, canvas, now, settings, small)?;
+                card.wanted.own = shown.iter().position(|n| std::ptr::eq(n, *now));
+                Some(card)
+            });
+            all.collect()
+        };
+        let mut cards = all_cards(false);
+        // So many cards would hide the image, and leave no way for the lines between them.
+        let area: f32 = cards
             .iter()
-            .filter_map(|now| self.card(painter, canvas, now, settings))
-            .collect();
+            .map(|c| c.wanted.size.x * c.wanted.size.y)
+            .sum();
+        if cards.len() > 1 && area > 0.35 * room_of(canvas).area() && cards[0].card {
+            cards = all_cards(true);
+        }
         let of = chosen.iter().map(|now| extent(&now.roi, canvas));
         let boxes = if shown.len() <= MANY {
             // Of the others the lines are enough: the box of a slanting one is nearly empty.
@@ -835,14 +923,21 @@ impl Rois {
             texts: canvas.texts.clone(),
             boxes,
             lines: lines.unwrap_or_else(|| Lines::new(room_of(canvas))),
+            outlines,
+            crowded: shown.len() > MANY,
             wanted: cards.iter().map(|c| c.wanted.clone()).collect(),
         };
         let places = self.places.of(tile, canvas.key, scene);
         // No line goes over the values of another ROI.
-        for (card, at) in cards.iter().zip(&places) {
-            card.tie(painter, *at);
+        let ties = self.places.ties(tile, canvas.key);
+        for (i, (card, line)) in cards.iter().zip(ties).enumerate() {
+            let others = places.iter().enumerate().filter(|(n, _)| *n != i);
+            if let Some(line) = line {
+                tie(painter, *line, others.map(|o| *o.1), card.color);
+            }
         }
-        for (card, at) in cards.into_iter().zip(places) {
+        let ties = ties.to_vec();
+        for ((card, at), line) in cards.into_iter().zip(places).zip(ties) {
             card.draw(painter, at);
             self.labels.push(Label {
                 tile,
@@ -850,6 +945,7 @@ impl Rois {
                 rect: at,
                 base: card.wanted.base(),
                 card: card.card,
+                tie: line,
                 lines: card.lines,
             });
         }
@@ -896,6 +992,7 @@ impl Rois {
         canvas: &Canvas,
         now: &Now,
         settings: &Settings,
+        small: bool,
     ) -> Option<Card> {
         let roi = &now.roi;
         let mut lines = Vec::new();
@@ -923,7 +1020,7 @@ impl Rois {
         }
         let color = color_of_values(roi);
         let room = room_of(canvas);
-        let card = !self.plain && has_room_for_cards(room, &canvas.texts);
+        let card = !small && !self.plain && has_room_for_cards(room, &canvas.texts);
         let scale = settings.letters() / LETTERS;
         let galley = if card {
             let named = !roi.name.is_empty();
@@ -948,6 +1045,8 @@ impl Rois {
                 size,
                 gap,
                 moved,
+                own: None,
+                tied: card,
             },
             lines,
             galley,
@@ -1087,14 +1186,6 @@ struct Card {
 }
 
 impl Card {
-    /// The line to its ROI. A small box beside that needs none.
-    fn tie(&self, painter: &Painter, at: Rect) {
-        let near = self.wanted.of.expand(self.wanted.gap + 4.0);
-        if self.card || !near.intersects(at) {
-            tie(painter, at, self.wanted.of, self.color);
-        }
-    }
-
     fn draw(&self, painter: &Painter, at: Rect) {
         if self.card {
             let ground = crate::look::shape(painter.ctx(), at, 16.0);
@@ -1169,16 +1260,66 @@ fn value_in(line: &str) -> Option<(&str, &str)> {
     (line.starts_with(char::is_alphabetic) && what != "X").then_some((what, value))
 }
 
-/// A light curve from a card to what it is about.
-fn tie(painter: &Painter, card: Rect, of: Rect, color: Color32) {
-    let from = of.clamp(card.center());
-    let to = card.clamp(from);
-    let middle = from + (to - from) * 0.5;
-    let bend = (to - from).rot90() * 0.18;
-    let points = [from, middle + bend, to];
+/// From the outline of an ROI to its values. A little bent, so that nobody takes it for a line
+/// that was measured, unless the bend would go through other values.
+fn tie(
+    painter: &Painter,
+    [from, turn, to]: [Pos2; 3],
+    others: impl Iterator<Item = Rect>,
+    color: Color32,
+) {
     let line = Stroke::new(1.5, color.gamma_multiply(0.8));
-    let curve = QuadraticBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, line);
-    painter.add(curve);
+    let bent = turn + (to - from).rot90() * 0.18;
+    let is_straight = turn.distance(from.lerp(to, 0.5)) < 0.5;
+    let is_free = |at: Rect| !goes_through([from, bent, to], at);
+    let mut others = others;
+    if is_straight && others.all(is_free) {
+        let points = [from, bent, to];
+        let none = Color32::TRANSPARENT;
+        painter.add(QuadraticBezierShape::from_points_stroke(
+            points, false, none, line,
+        ));
+    } else {
+        painter.add(Line::line(vec![from, turn, to], line));
+    }
+    // Which of two lines it belongs to.
+    painter.circle_filled(from, 2.5, color);
+}
+
+/// Points on the edge of the painted pixels and some between them, of not too many rows and
+/// columns.
+fn edge_of(mask: &Mask) -> Vec<Point> {
+    const EACH: usize = 100;
+    const MOST: usize = 1000;
+    let (x, y, w, h) = mask.bounds();
+    let (wide, high) = (w as usize, h as usize);
+    let data = mask.data();
+    let at = |col: f64, row: f64| Point::new(f64::from(x) + col - 0.5, f64::from(y) + row - 0.5);
+    let mut points = Vec::new();
+    // Where it begins and ends, and every so often between that.
+    let mut along = |length: usize, is_on: &dyn Fn(usize) -> bool, to: &dyn Fn(f64) -> Point| {
+        let between = length.div_ceil(10).max(1);
+        let mut before = false;
+        for i in 0..=length {
+            let on = i < length && is_on(i);
+            if on != before || on && i % between == 0 {
+                points.push(to(i as f64));
+            }
+            before = on;
+        }
+    };
+    for row in (0..high).step_by(high.div_ceil(EACH).max(1)) {
+        along(wide, &|col| data[row * wide + col] != 0, &|v| {
+            at(v, row as f64 + 0.5)
+        });
+    }
+    for col in (0..wide).step_by(wide.div_ceil(EACH).max(1)) {
+        along(high, &|row| data[row * wide + col] != 0, &|v| {
+            at(col as f64 + 0.5, v)
+        });
+    }
+    let step = points.len().div_ceil(MOST).max(1);
+    points.into_iter().step_by(step).collect()
 }
 
 fn brush(

@@ -854,3 +854,184 @@ fn the_bar_is_whole_and_not_in_the_way() {
     p.run_steps(3);
     assert!(shown(&p));
 }
+
+/// As if one drew all of these, in one colour and without names.
+fn side_by_side() -> Vec<Shape> {
+    let p = |x: f64, y: f64| Point::new(x, y);
+    let round = |x: f64, y: f64, rx: f64, ry: f64| Shape::Oval {
+        center: p(x, y),
+        rx,
+        ry,
+    };
+    vec![
+        Shape::Length {
+            a: p(10.0, 12.0),
+            b: p(50.0, 32.0),
+        },
+        Shape::Arrow {
+            head: p(100.0, 30.0),
+            tail: p(70.0, 12.0),
+        },
+        Shape::Angle {
+            a: p(120.0, 10.0),
+            vertex: p(120.0, 35.0),
+            b: p(155.0, 35.0),
+        },
+        Shape::Cobb {
+            first: [p(165.0, 8.0), p(195.0, 12.0)],
+            second: [p(165.0, 36.0), p(195.0, 30.0)],
+        },
+        Shape::Rect {
+            a: p(9.5, 55.5),
+            b: p(39.5, 70.5),
+        },
+        round(75.0, 65.0, 17.0, 10.0),
+        Shape::ClosedPolygon(vec![
+            p(110.0, 55.0),
+            p(140.0, 58.0),
+            p(135.0, 80.0),
+            p(112.0, 76.0),
+        ]),
+        Shape::OpenPolygon(vec![
+            p(155.0, 58.0),
+            p(170.0, 75.0),
+            p(180.0, 58.0),
+            p(192.0, 75.0),
+        ]),
+        Shape::Pencil(vec![
+            p(15.0, 105.0),
+            p(30.0, 100.0),
+            p(42.0, 112.0),
+            p(30.0, 125.0),
+            p(14.0, 118.0),
+        ]),
+        Shape::Point(p(75.0, 110.0)),
+    ]
+}
+
+/// Each value is plainly beside its own ROI, or has a line that ends at that and goes through no
+/// other values. How many there are, and how many have a line.
+fn check_values(p: &mut Program, what: &str) -> (usize, usize) {
+    settle(p);
+    p.run_steps(5);
+    let labels = rois(p).labels.clone();
+    let (mut lines, mut crossed) = (0, 0);
+    for (i, label) in labels.iter().enumerate() {
+        let canvas = rois(p).on_screen.iter().find(|c| c.0 == label.tile);
+        let canvas = canvas.unwrap().1.clone();
+        // All that is drawn of them, worked out again.
+        let away = |roi: &Roi, from: eframe::egui::Rect| {
+            let mut least = f32::INFINITY;
+            let mut parts = super::paint::paths(roi);
+            if let Shape::Cobb { first, second } = &roi.shape {
+                let middle =
+                    |l: &[Point; 2]| Point::new((l[0].x + l[1].x) / 2.0, (l[0].y + l[1].y) / 2.0);
+                parts.push(super::paint::Path {
+                    points: vec![middle(first), middle(second)],
+                    closed: false,
+                });
+            }
+            for part in &mut parts {
+                if part.closed {
+                    part.points.push(part.points[0]);
+                }
+                for ends in part.points.windows(2) {
+                    let [a, b] = [ends[0], ends[1]].map(|p| canvas.to_screen(p));
+                    for i in 0..=200_u8 {
+                        let at = a.lerp(b, f32::from(i) / 200.0);
+                        least = least.min(from.distance_to_pos(at));
+                    }
+                }
+            }
+            if let Shape::Point(at) = &roi.shape {
+                let r = roi.thickness + 4.0;
+                least = (from.distance_to_pos(canvas.to_screen(*at)) - r).max(0.0);
+            }
+            least
+        };
+        let document = &rois(p).document;
+        let own = document.get(label.id.unwrap()).unwrap();
+        let all = document.rois(canvas.key);
+        let others = all.filter(|(id, _)| Some(*id) != label.id);
+        let next = others.map(|(_, roi)| away(roi, label.rect));
+        let next = next.fold(f32::INFINITY, f32::min);
+        let near = away(own, label.rect);
+        let what = format!("{what}, tile {}: {:?}", label.tile, label.lines);
+        let Some(tie) = label.tie else {
+            assert!(near < next && near < 14.0, "{what} {near} {next}");
+            continue;
+        };
+        lines += 1;
+        let [from, _, to] = tie;
+        let end = eframe::egui::Rect::from_min_max(from, from);
+        // A length has a short line across each end.
+        assert!(away(own, end) < 7.0, "{what} {from:?}");
+        assert!(label.rect.distance_to_pos(to) < 0.1, "{what} {to:?}");
+        for (n, other) in labels.iter().enumerate() {
+            let is_other = n != i && other.tile == label.tile;
+            let through = is_other && super::places::goes_through(tie, other.rect);
+            // Where there is no room for the boxes themselves, there is none for lines either.
+            let all = labels.iter().filter(|l| l.tile == label.tile);
+            let all: Vec<_> = all.map(|l| l.rect).collect();
+            let is_full = all.iter().enumerate().any(|(i, a)| {
+                let mut next = all[i + 1..].iter();
+                next.any(|b| a.intersect(*b).is_positive())
+            });
+            crossed += usize::from(through);
+            assert!(!through || is_full, "{what} goes through {:?}", other.lines);
+        }
+    }
+    println!(
+        "{what}: {} values, {lines} lines, {crossed} crossed",
+        labels.len()
+    );
+    (labels.len(), lines)
+}
+
+#[test]
+fn values_beside_another_roi_have_a_line_to_their_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let id = study(&mut p).series_ids()[0];
+    let near = |i: u32| Shape::Oval {
+        center: Point::new(
+            60.0 + f64::from(i % 3) * 26.0,
+            45.0 + f64::from(i / 3) * 26.0,
+        ),
+        rx: 11.0,
+        ry: 11.0,
+    };
+    let scenes = [
+        ("every kind", side_by_side()),
+        ("in rows", (0..9).map(near).collect()),
+        ("alone", vec![near(4)]),
+    ];
+    for (rows, columns) in [(1, 1), (1, 2), (2, 2)] {
+        let a = app(&mut p);
+        let v = view(a).unwrap().id;
+        a.set_layout(v, rows, columns);
+        let tiles = (rows * columns) as usize;
+        for tile in 0..tiles {
+            a.with_view(v, |view, services| view.show_series(tile, id, services));
+        }
+        settle(&mut p);
+        for (what, shapes) in &scenes {
+            clear(&mut p);
+            let key = rois(&mut p).active_canvas().unwrap().key;
+            let all = shapes.iter().cloned().map(|shape| {
+                let mut roi = Roi::new(shape);
+                roi.color = [0.0, 1.0, 0.0];
+                roi
+            });
+            rois(&mut p).document.load(key, all.collect::<Vec<_>>());
+            let name = format!("{what} {rows}x{columns}");
+            let (all, lines) = check_values(&mut p, &name);
+            let shown = rois(&mut p).on_screen.iter().filter(|c| c.1.key == key);
+            let shown = shown.count();
+            assert!(all >= shown * (shapes.len() - 1).max(1), "{name}: {all}");
+            if *what == "alone" && rows == 2 {
+                assert_eq!(lines, 0, "{name}");
+            }
+        }
+    }
+}

@@ -202,6 +202,8 @@ pub struct Label {
     base: egui::Pos2,
     /// Nothing of the image can be seen below it.
     card: bool,
+    /// The line from the outline of its ROI, where there is one.
+    tie: places::Tie,
     pub lines: Vec<String>,
 }
 
