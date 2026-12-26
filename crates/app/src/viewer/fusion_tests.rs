@@ -189,6 +189,23 @@ fn another_frame_of_reference_needs_the_choice_of_the_user() {
         assert!(written(&mut p).contains(&notice), "{:?}", written(&mut p));
     }
     assert!(p.query_by_label("Lay over anyway").is_none());
+
+    // The values of an ROI say it, too.
+    let tool = viewer_roi_tools::Tool::Rect;
+    study(&mut p).rois_mut().set_tool(Some(tool));
+    until(&mut p, "description", |a| {
+        view(a).unwrap().rois().is_described(0)
+    });
+    let points = [[20.0, 20.0], [40.0, 40.0]];
+    study(&mut p)
+        .rois_mut()
+        .draw(0, tool, &points, false)
+        .unwrap();
+    until(&mut p, "values", |a| {
+        let labels = view(a).unwrap().rois().labels();
+        let lines = || labels.iter().flat_map(|l| &l.lines);
+        lines().any(|l| l.starts_with("PT ")) && lines().any(|l| *l == notice)
+    });
 }
 
 #[test]

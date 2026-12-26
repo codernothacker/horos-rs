@@ -3,6 +3,7 @@
 
 use crate::mpr::look::reading;
 use std::sync::Arc;
+use viewer_engine::Refusal;
 use viewer_mpr::{Sample, SeriesVolume};
 use viewer_roi::{Point, Roi, Shape};
 use viewer_roi_tools::{RoiId, bounds};
@@ -17,24 +18,37 @@ pub struct Fused {
     volume: Arc<SeriesVolume>,
     /// The plane of the image in the space of the volume.
     plane: PlaneGeometry,
+    /// Why the files say that it does not fit, when the user laid it there all the same.
+    despite: Option<Refusal>,
 }
 
 impl Fused {
-    pub fn new(volume: &Arc<SeriesVolume>, plane: PlaneGeometry) -> Self {
+    pub fn new(volume: &Arc<SeriesVolume>, plane: PlaneGeometry, despite: Option<Refusal>) -> Self {
         Self {
             volume: Arc::clone(volume),
             plane,
+            despite,
         }
     }
 
     fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.volume, &other.volume) && self.plane == other.plane
+        Arc::ptr_eq(&self.volume, &other.volume)
+            && self.plane == other.plane
+            && self.despite == other.despite
     }
 
     /// Of the pixels of the series itself, and not of values between them: those of its slice
     /// nearest to the image whose middle is in the ROI. The largest value is then one that was
     /// measured, and the same as for an ROI at this place on the series alone.
     pub fn lines(&self, roi: &Roi) -> Vec<String> {
+        let mut lines = self.of(roi);
+        if let Some(why) = self.despite.filter(|_| !lines.is_empty()) {
+            lines.push(format!("Fused by user choice: {why}"));
+        }
+        lines
+    }
+
+    fn of(&self, roi: &Roi) -> Vec<String> {
         let name = self.volume.modality().unwrap_or("Series over it");
         let value = |value: f64| {
             reading(&Sample {

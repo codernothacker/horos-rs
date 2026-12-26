@@ -340,8 +340,12 @@ impl Slice {
 
     /// For the ROIs on the image.
     pub fn fused(&self) -> Option<Fused> {
-        let seen = matches!(self.laid(), Laid::Shown | Laid::Despite(_));
-        Some(Fused::new(&self.volume, self.plane.filter(|_| seen)?))
+        let despite = match self.laid() {
+            Laid::Shown => None,
+            Laid::Despite(refusal) => Some(refusal),
+            _ => return None,
+        };
+        Some(Fused::new(&self.volume, self.plane?, despite))
     }
 
     /// The value at a pixel of the image.
