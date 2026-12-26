@@ -313,6 +313,12 @@ fn describe(
     );
     say(first.by_hand, "PixelWidthAndHeightAre", "set by hand");
     say(first.changed, "ValuesWere", "changed by hand");
+    let mut headers = part.images.iter().map(|i| &i.1);
+    say(
+        headers.any(|h| h.shutter.is_some() || h.shutter_fault),
+        "Shutter",
+        "The file has a shutter. These are all values, also those below it.",
+    );
     let file = &first.file;
     let text = |t: &Option<String>| t.clone().unwrap_or_default();
     say(true, "Modality", &text(&file.modality));
