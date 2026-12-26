@@ -701,7 +701,8 @@ fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect, taken: &mut
         }
     }
     let at = end - vec2(0.0, 7.0);
-    image_text(painter, at, align, &bar.label, size, theme::ANNOTATION);
+    let label = crate::length::bar(&bar);
+    image_text(painter, at, align, &label, size, theme::ANNOTATION);
 }
 
 /// What limits the picture, where nobody overlooks it.

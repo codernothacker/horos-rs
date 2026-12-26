@@ -127,7 +127,7 @@ fn a_length_goes_through_the_volume_and_not_along_the_picture() {
         (found - true_mm).abs() < 1.2 && found > flat_mm + 1.0,
         "{found} {true_mm}"
     );
-    let text = format!("{found:.1} mm");
+    let text = crate::length::short(found);
     assert!(picture_texts(&mut p, tab).contains(&text));
     // The end is shown on its image. The first one is at z = 2, and the next 2 mm above it.
     let s = scene(&mut p, tab);
@@ -222,10 +222,10 @@ fn an_end_that_is_not_certain_says_so() {
     };
     scene(&mut p, tab).keep_ends(&[wide(-15.0), wide(15.0)], String::new());
     p.run_steps(3);
-    let text = "Ends not certain: 30.0 to 50.0 mm";
+    let text = "Ends not certain: 3.00 cm to 5.00 cm";
     assert!(picture_texts(&mut p, tab).iter().any(|t| t == text));
     assert!(
-        p.query_by_label("The length is between 30.0 and 50.0 mm.")
+        p.query_by_label("The length is between 3.00 cm and 5.00 cm.")
             .is_some()
     );
 }
@@ -279,7 +279,12 @@ fn they_are_those_of_mpr_and_stay_with_the_study() {
     app(&mut p).with_features(|_, cx| cx.settings.viewer.hide_identity = true);
     p.run_steps(2);
     let all = picture_texts(&mut p, tab);
-    assert!(!all.contains(&"Apex".to_owned()) && all.contains(&"30.0 mm".to_owned()));
+    assert!(!all.contains(&"Apex".to_owned()) && all.contains(&"3.00 cm".to_owned()));
+    // In mm by the setting of the program.
+    app(&mut p).with_features(|_, cx| cx.settings.program.length = crate::length::Unit::Mm);
+    p.run_steps(2);
+    assert!(picture_texts(&mut p, tab).contains(&"30.0 mm".to_owned()));
+    app(&mut p).with_features(|_, cx| cx.settings.program.length = crate::length::Unit::Cm);
     let undo = |p: &mut Program, key| {
         p.key_press_modifiers(Modifiers::COMMAND, key);
         p.run_steps(2);
@@ -319,7 +324,7 @@ fn they_are_those_of_mpr_and_stay_with_the_study() {
     let planes = window.and_then(|w| w.scene_mut()).unwrap();
     let (_, text) = planes.about(&doubtful);
     assert!(
-        text.contains("Made in a 3D projection\nDepth not certain: 18.0 mm"),
+        text.contains("Made in a 3D projection\nDepth not certain: 1.80 cm"),
         "{text}"
     );
     planes.put_end(&doubtful, 0, [1.0, 2.0, 70.0]);

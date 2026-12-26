@@ -381,11 +381,15 @@ pub fn depth(reach: &[Vec3; 2]) -> f64 {
 /// What is not certain about points that were found in a 3D picture.
 pub fn unsure(m: &SpaceMeasure) -> Option<String> {
     if let Some([low, high]) = range(m) {
-        return Some(format!("Ends not certain: {low:.1} to {high:.1} mm"));
+        return Some(format!(
+            "Ends not certain: {} to {}",
+            crate::length::short(low),
+            crate::length::short(high)
+        ));
     }
     let deepest = m.sight.as_ref()?.reach.iter().map(depth);
     let deepest = deepest.fold(0.0, f64::max);
-    (deepest > 0.0).then(|| format!("Depth not certain: {deepest:.1} mm"))
+    (deepest > 0.0).then(|| format!("Depth not certain: {}", crate::length::short(deepest)))
 }
 
 /// Where it was made, when that was not in a plane.

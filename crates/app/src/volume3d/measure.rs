@@ -321,7 +321,7 @@ impl Scene {
             return sizes(shape, &m.points).concat();
         }
         match (value(&m.points), m.points.len()) {
-            (Some(mm), 2) => format!("{mm:.1} mm"),
+            (Some(mm), 2) => crate::length::short(mm),
             (Some(degrees), _) => format!("{degrees:.1}°"),
             (None, _) => match self.volume.sample(m.points[0]) {
                 Some(sample) => reading(&sample),
@@ -783,7 +783,11 @@ fn about(ui: &mut Ui, scene: &mut Scene, m: &SpaceMeasure, f: &Frame) {
     if let Some([low, high]) = range(m) {
         warn(
             ui,
-            &format!("The length is between {low:.1} and {high:.1} mm."),
+            &format!(
+                "The length is between {} and {}.",
+                crate::length::short(low),
+                crate::length::short(high)
+            ),
         );
     }
     if let Some(on) = on {
