@@ -406,15 +406,22 @@ function parse(buffer) {
   const image = {
     width: data.getUint32(4, true), height: data.getUint32(8, true),
     colour: data.getUint8(12) === 1, method: data.getUint8(13), inverted: data.getUint8(14) === 1,
-    lossy: (data.getUint8(15) & 1) !== 0,
+    lossy: (data.getUint8(15) & 1) !== 0, noShutter: (data.getUint8(15) & 8) !== 0,
     slope: real(16), intercept: real(20), center: real(24), span: real(28), aspect: real(32) || 1, rate: real(36),
     sides: [40, 43, 46, 49].map((at) => String.fromCharCode(...new Uint8Array(buffer, at, 3)).replaceAll("\0", "")),
     bytes: buffer.byteLength,
   };
-  const size = image.width * image.height * (image.colour ? 3 : 2);
-  if (buffer.byteLength !== 52 + size) throw new Error("This is not an image.");
+  const count = image.width * image.height;
+  const size = count * (image.colour ? 3 : 2);
+  const covered = (data.getUint8(15) & 4) !== 0 ? Math.ceil(count / 8) : 0;
+  if (buffer.byteLength !== 52 + size + (covered && covered + 1)) throw new Error("This is not an image.");
   // All browsers run on little-endian computers.
-  image.pixels = image.colour ? new Uint8Array(buffer, 52) : new Uint16Array(buffer, 52);
+  image.pixels = image.colour ? new Uint8Array(buffer, 52, size) : new Uint16Array(buffer, 52, count);
+  if (covered) {
+    // A bit for each pixel.
+    image.covered = new Uint8Array(buffer, 52 + size, covered);
+    image.shade = data.getUint8(52 + size + covered);
+  }
   return image;
 }
 
@@ -535,6 +542,10 @@ function paint() {
       const grey = table(image);
       for (let i = 0; i < rgba.length; i++) rgba[i] = 0xff000000 | grey[from[i]] * 0x010101;
     }
+    if (image.covered) {
+      const shade = 0xff000000 | image.shade * 0x010101;
+      for (let i = 0; i < rgba.length; i++) if (image.covered[i >> 3] >> (i & 7) & 1) rgba[i] = shade;
+    }
     to.putImageData(data, 0, 0);
     painted = name;
   }
@@ -556,7 +567,10 @@ function texts(image) {
   ["left", "right", "top", "bottom"].forEach((side, i) => { $(`side-${side}`).textContent = image ? image.sides[i] : ""; });
   let levels = "";
   if (image && !image.colour) levels = image.method === 3 ? "Table of the file" : `W ${short(view.span)}  L ${short(view.center)}`;
-  lines("bottom-right", [levels, "Not for diagnostic use"]);
+  let shutter = "";
+  if (image && image.covered) shutter = "Shutter of the file";
+  if (image && image.noShutter) shutter = "The shutter of the file cannot be used";
+  lines("bottom-right", [levels, shutter, "Not for diagnostic use"]);
 }
 
 // Tools

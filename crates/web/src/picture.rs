@@ -4,6 +4,7 @@ use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
+use viewer_dicom_core::Cover;
 use viewer_engine::{
     CancelToken, DicomSource, FrameSource, LoadedFrame, ViewTransform, header_edge_labels,
 };
@@ -51,6 +52,17 @@ impl Rgb {
         }
     }
 
+    fn below(mut self, cover: Option<&Cover>) -> Self {
+        if let Some(cover) = cover {
+            for (i, p) in self.bytes.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                if hides(cover, i) {
+                    *p = [cover.gray; 3];
+                }
+            }
+        }
+        self
+    }
+
     /// Not larger than this, by the mean of the pixels that become one.
     pub fn within(self, most: [u32; 2]) -> Self {
         let [w, h] = self.size;
@@ -92,6 +104,19 @@ pub(crate) fn load(source: &DicomSource, frame: &FrameRef) -> Option<LoadedFrame
     source.decode(frame, &CancelToken::default()).ok()
 }
 
+/// What the shutter of the file covers.
+fn cover(loaded: &LoadedFrame) -> Option<Cover> {
+    let size = [loaded.frame.width, loaded.frame.height];
+    let shutter = loaded.header.shutter.as_ref()?;
+    Cover::new(shutter, size, loaded.header.pixel_aspect)
+}
+
+/// Whether it hides a pixel, counted row by row.
+fn hides(cover: &Cover, pixel: usize) -> bool {
+    let width = cover.size()[0] as usize;
+    cover.hides([(pixel % width) as f64, (pixel / width) as f64])
+}
+
 /// The window that a program shows at first.
 fn first_window(loaded: &LoadedFrame) -> Window {
     let range = |[a, b]: [f64; 2]| Window {
@@ -112,12 +137,12 @@ fn function(frame: &Frame) -> VoiFunction {
     }
 }
 
-/// As a picture, at `window` or as it is shown at first.
+/// As a picture, at `window` or as it is shown at first, below the shutter of its file.
 pub(crate) fn shown(loaded: &LoadedFrame, window: Option<(Window, VoiFunction)>) -> Rgb {
     let frame = &loaded.frame;
     let size = [frame.width, frame.height];
     let values = match &frame.pixels {
-        Pixels::Rgba8(rgba) => return Rgb::of_rgba(size, rgba),
+        Pixels::Rgba8(rgba) => return Rgb::of_rgba(size, rgba).below(cover(loaded).as_ref()),
         Pixels::Gray(values) => values,
     };
     let lut = frame.voi_lut.as_ref();
@@ -143,17 +168,20 @@ pub(crate) fn shown(loaded: &LoadedFrame, window: Option<(Window, VoiFunction)>)
         let grey = if frame.inverted { 255 - grey } else { grey };
         bytes.extend([grey; 3]);
     }
-    Rgb { size, bytes }
+    Rgb { size, bytes }.below(cover(loaded).as_ref())
 }
 
 /// The values themselves for our own viewer, which has the window in the browser.
 ///
 /// 52 bytes, all little-endian: `HWF1`, width, height (u32); kind (0 grey, 1 colour),
 /// function (0 linear, 1 linear exact, 2 sigmoid, 3 a table that is applied already), inverted,
-/// flags (1 compressed with loss, 2 values are rounded) (u8); slope, intercept, centre, width,
+/// flags (1 compressed with loss, 2 values are rounded, 4 a shutter covers a part, 8 the file has
+/// a shutter that cannot be used) (u8); slope, intercept, centre, width,
 /// height / width of a pixel, frames per second or 0 (f32); the letters of the left, right, upper
 /// and lower side of the patient, three bytes each with zeros at the end. Then u16 for each pixel,
-/// or three bytes for a coloured one.
+/// or three bytes for a coloured one. With a shutter a bit for each pixel follows, the lowest of
+/// a byte first, 1 where it is covered, and at the end the grey of what is covered. The pixels
+/// below it are 0 then.
 pub(crate) fn values(loaded: &LoadedFrame) -> Vec<u8> {
     let frame = &loaded.frame;
     let window = first_window(loaded);
@@ -197,11 +225,30 @@ pub(crate) fn values(loaded: &LoadedFrame) -> Vec<u8> {
             }
         }
     }
-    let mut out = Vec::with_capacity(HEADER + pixels.len());
+    let cover = cover(loaded);
+    let mut covered = Vec::new();
+    if let Some(cover) = &cover {
+        let one = if kind == 1 { 3 } else { 2 };
+        covered = vec![0; (pixels.len() / one).div_ceil(8)];
+        for (i, pixel) in pixels.chunks_exact_mut(one).enumerate() {
+            if hides(cover, i) {
+                pixel.fill(0);
+                covered[i / 8] |= 1 << (i % 8);
+            }
+        }
+        covered.push(cover.gray);
+    }
+    let mut out = Vec::with_capacity(HEADER + pixels.len() + covered.len());
     out.extend(b"HWF1");
     out.extend(frame.width.to_le_bytes());
     out.extend(frame.height.to_le_bytes());
-    let flags = u8::from(loaded.header.file.lossy) | u8::from(rounded) << 1;
+    let flags = [
+        loaded.header.file.lossy,
+        rounded,
+        cover.is_some(),
+        loaded.header.shutter_fault,
+    ];
+    let flags = (0..).zip(flags).map(|(i, on)| u8::from(on) << i).sum();
     out.extend([kind, code, u8::from(frame.inverted), flags]);
     let rate = loaded.header.file.cine.rate.unwrap_or(0.0) as f32;
     let aspect = loaded.header.pixel_aspect as f32;
@@ -226,6 +273,7 @@ pub(crate) fn values(loaded: &LoadedFrame) -> Vec<u8> {
     }
     debug_assert_eq!(out.len(), HEADER);
     out.append(&mut pixels);
+    out.append(&mut covered);
     out
 }
 
@@ -309,6 +357,51 @@ mod tests {
         assert_eq!(grey, [0, 128, 255, 255]);
         assert_eq!(&rgb.png().unwrap()[..4], b"\x89PNG");
         assert_eq!(&rgb.jpeg().unwrap()[..2], b"\xFF\xD8");
+    }
+
+    /// Of three rows with three pixels the shutter leaves the middle of the second one.
+    #[test]
+    fn a_shutter_covers_grey_and_coloured_pixels() {
+        use viewer_dicom_core::{Shutter, ShutterShape};
+        let mut image = loaded(&[900.0; 9], None);
+        image.frame.width = 3;
+        image.frame.height = 3;
+        let shutter = Shutter {
+            shapes: vec![ShutterShape::Rectangle {
+                columns: [1.0, 1.0],
+                rows: [1.0, 1.0],
+            }],
+            gray: 80,
+        };
+        image.header = Arc::new(FrameHeader {
+            shutter: Some(Arc::new(shutter)),
+            ..FrameHeader::default()
+        });
+        let window = Window {
+            center: 500.0,
+            width: 100.0,
+        };
+        let wanted = |free: [u8; 3]| {
+            let mut all = [[80; 3]; 9];
+            all[4] = free;
+            all.concat()
+        };
+        let rgb = shown(&image, Some((window, VoiFunction::Linear)));
+        assert_eq!(rgb.bytes, wanted([255; 3]));
+        let covered = [0b1110_1111, 1, 80];
+        let out = values(&image);
+        assert_eq!((out[15], &out[HEADER + 18..]), (4, &covered[..]));
+        // The range is from 900 to 900, so all pixels are 0 here.
+        assert_eq!(out[HEADER..HEADER + 18], [0; 18]);
+
+        image.frame.pixels = Pixels::Rgba8([7, 8, 9, 255].repeat(9).into());
+        assert_eq!(shown(&image, None).bytes, wanted([7, 8, 9]));
+        let out = values(&image);
+        let mut pixels = [0; 27];
+        pixels[12..15].copy_from_slice(&[7, 8, 9]);
+        assert_eq!((out[12], out[15]), (1, 4));
+        assert_eq!(out[HEADER..HEADER + 27], pixels);
+        assert_eq!(out[HEADER + 27..], covered);
     }
 
     #[test]
