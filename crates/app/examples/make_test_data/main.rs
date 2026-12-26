@@ -49,7 +49,7 @@ fn main() {
     let made = match part.to_str() {
         _ if folder.as_os_str().is_empty() => None,
         Some("base") => Some(base::make(&folder, slices)),
-        Some("viewer") => Some(viewer::make(&folder)),
+        Some("viewer" | "hand") => Some(viewer::make(&folder)),
         Some("video") => Some(video::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
         Some("persons") => Some(browser::make_persons(&folder)),

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLine, COVERED_BY_FILE, Corner, FitLine,
     FrameHeader, Identity, Rect as Area, ViewTransform, Viewport, annotation_field,
-    annotation_lines, fit_text, header_edge_labels, person_name, scale_bar,
+    annotation_lines, fit_text, header_edge_labels, person_name, scale_bar, slice_words,
 };
 
 /// Text that stays readable on any image, white ones too.
@@ -163,6 +163,33 @@ fn without_middle(words: &str, width: f32, measure: impl Fn(&str) -> f32) -> Str
         }
     }
     cut(fits)
+}
+
+/// The time of an image that was acquired on the day of its study, which is told above it
+/// already. `None` when nothing is left.
+fn without_day(time: &str, day: &str) -> Option<String> {
+    let day = day.trim();
+    if day.len() != 8 || !day.is_ascii() {
+        return Some(time.to_owned());
+    }
+    let day = format!("{}-{}-{}", &day[..4], &day[4..6], &day[6..]);
+    let rest = time.replace(&day, "").replace(":  ", ": ");
+    let rest = rest.trim();
+    (!rest.is_empty() && !rest.ends_with(':')).then(|| rest.to_owned())
+}
+
+#[test]
+fn the_day_of_the_study_is_told_once() {
+    let short = |time: &str| without_day(time, "20260402");
+    assert_eq!(short("2026-04-02 09:10:11").unwrap(), "09:10:11");
+    assert_eq!(
+        short("Content: 2026-04-02 09:10:11").unwrap(),
+        "Content: 09:10:11"
+    );
+    // Another day than that of the study, for example after midnight.
+    assert_eq!(short("2026-04-03 00:10:11").unwrap(), "2026-04-03 00:10:11");
+    assert_eq!(short("Study: 2026-04-02"), None);
+    assert_eq!(without_day("Study: 1999", "1999").unwrap(), "Study: 1999");
 }
 
 /// What is written on one image.
@@ -479,6 +506,21 @@ impl ImageText<'_> {
         let fields = fields.iter().filter(|f| !self.repeated || each.contains(f));
         for field in fields {
             lines.extend(annotation_field(*field, &input).map(|w| (w, Weight::Medium, dim)));
+            if *field == AnnotationField::Window {
+                // One line, of what has room beside the scale.
+                let mut words = slice_words(self.header, self.viewport);
+                let wide = |words: &[String]| {
+                    let font = look::text(body, Weight::Medium);
+                    let galley = painter.layout_no_wrap(words.join(", "), font, dim);
+                    galley.size().x
+                };
+                // Not as far as the letter of the side in the middle, which would go up for it.
+                let most = whole / 2.0 - self.right - 14.0;
+                while !words.is_empty() && wide(&words) > most {
+                    words.pop();
+                }
+                lines.extend((!words.is_empty()).then(|| (words.join(", "), Weight::Medium, dim)));
+            }
         }
         let state = self.viewport.state();
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
@@ -547,7 +589,9 @@ impl ImageText<'_> {
             };
             let series = without_middle(&self.series, room - wide(&day), wide);
             more.push(day + &series);
-            more.extend(annotation_field(AnnotationField::ImageTime, &input));
+            let time = annotation_field(AnnotationField::ImageTime, &input);
+            let day = self.header.file.study_date.as_deref().unwrap_or_default();
+            more.extend(time.and_then(|time| without_day(&time, day)));
         }
         let first = more.len();
         more.extend(self.more.iter().map(|l| l.text.clone()));

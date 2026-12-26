@@ -10,6 +10,9 @@ use viewer_library::{SeriesId, SeriesRow};
 /// Fewer images than this do not go round, as in Horos.
 const ROUND: usize = 4;
 
+/// Often one image each, so that the wheel would do nothing. As in Horos.
+const PROJECTIONS: [&str; 6] = ["CR", "MG", "RF", "DR", "DX", "OT"];
+
 impl Content {
     /// The step that reaches the end of the series stops there, and only the one after it goes
     /// on.
@@ -43,8 +46,9 @@ impl StudyView {
             return;
         };
         let forward = by > 0;
+        let single = PROJECTIONS.contains(&content.row.modality.as_str());
         // All phases side by side are one series.
-        if how.next_series
+        if (how.next_series || how.next_projection && single)
             && content.is_at_end(forward)
             && !content.held
             && let Some(next) = self.series_after(tile, forward, true)

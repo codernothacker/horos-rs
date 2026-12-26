@@ -48,13 +48,16 @@ pub enum Tool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
     /// Drawing and handles: lines at multiples of 45 degrees, squares and circles, all in
-    /// the patient if the spacing is known. Moving: along one axis. Selecting: adds to
-    /// the selection or takes out of it.
+    /// the patient if the spacing is known. Held at the press of a drawing tool: a new ROI,
+    /// also on another one. Moving: along one axis. Selecting: adds to the selection or takes
+    /// out of it.
     pub shift: bool,
-    /// Rectangles from the centre, ovals from corner to corner. Select tool: a click on
-    /// an outline adds a point, a click on a point removes it.
+    /// Pressed after the drag began: rectangles from the centre, ovals from corner to corner.
+    /// Held at the press it is for the viewer, or on an ROI: a click on an outline adds a
+    /// point, a click on a point removes it.
     pub alt: bool,
-    /// Brush and eraser change places.
+    /// Brush and eraser change places, on what is painted already. Elsewhere it is for the
+    /// viewer.
     pub command: bool,
 }
 
@@ -320,6 +323,10 @@ pub struct Editor {
     gesture: Option<(ImageKey, Gesture)>,
     /// The new ROI that is being drawn.
     draft: Option<Roi>,
+    /// Added by this click or the one before: the rest of a double click opens nothing.
+    fresh: [Option<RoiId>; 2],
+    /// See [`Editor::draw_anew`].
+    anew: bool,
 }
 
 impl Editor {
@@ -460,6 +467,35 @@ impl Editor {
         edge.or(inside)
     }
 
+    /// What lies under the pointer for somebody who draws: a line, or a handle that is drawn or
+    /// at the end of a line. The inside is free for another ROI. Handles of selected ROIs come
+    /// first, then the ROI on top.
+    pub fn grip(&self, document: &Document, view: View<'_>, at: Point) -> Option<(RoiId, Hit)> {
+        let params = self.params(view)?;
+        let reach = [params.scale_x, params.scale_y].map(|s| params.radius / s);
+        let mut found = None;
+        let mut tested = 0;
+        for (id, roi) in document.near(view.image.key, at, reach).rev() {
+            let selected = self.selection.contains(&id);
+            if !roi.selectable || (!selected && (found.is_some() || tested >= MAX_TESTED)) {
+                continue;
+            }
+            tested += 1;
+            match roi.hit_test(at, params) {
+                Some(hit @ Hit::Handle(_)) if selected => return Some((id, hit)),
+                Some(hit @ Hit::Handle(_)) => {
+                    let alone = matches!(roi.shape, Shape::Point(_) | Shape::Text { .. });
+                    if alone || roi.is_on_outline(at, params) {
+                        found = found.or(Some((id, hit)));
+                    }
+                }
+                Some(hit @ Hit::Edge(_)) => found = found.or(Some((id, hit))),
+                _ => {}
+            }
+        }
+        found
+    }
+
     pub fn handle(&mut self, document: &mut Document, view: View<'_>, event: Event) -> Outcome {
         self.selection.retain(|id| document.get(*id).is_some());
         match event {
@@ -537,12 +573,30 @@ impl Editor {
 
     // Button down.
 
+    /// The next press draws, whatever lies there. For steps that nobody makes with a hand.
+    pub fn draw_anew(&mut self) {
+        self.anew = true;
+    }
+
     fn press(&mut self, document: &mut Document, view: View<'_>, p: Pointer) -> Outcome {
+        let anew = std::mem::take(&mut self.anew);
         if let Some((_, Gesture::Clicks { .. })) = self.gesture {
+            if p.modifiers.alt || p.modifiers.command {
+                // The image can be moved between two points.
+                return Outcome::Ignored;
+            }
             return self.click(document, view, p);
         }
         // The last `Up` was lost.
         self.cancel();
+        self.fresh = [None, self.fresh[0]];
+        if self.is_for_viewer(document, view, p) {
+            return Outcome::Ignored;
+        }
+        let grip = self.grip_of_tool(document, view, p).filter(|_| !anew);
+        if let Some((id, hit)) = grip {
+            return self.press_on(document, view, p, id, hit);
+        }
         let start = p.at;
         match self.tool {
             Tool::Select => return self.press_select(document, view, p),
@@ -594,9 +648,91 @@ impl Editor {
             self.start(view, Gesture::Frame { start, end: start });
             return Outcome::Selection;
         };
+        self.press_on(document, view, p, id, hit)
+    }
+
+    /// Whether a tool draws, so that an ROI under the pointer has to be looked for first. Brush,
+    /// eraser and repulsor work on what is there anyway.
+    fn draws(&self) -> bool {
+        !matches!(
+            self.tool,
+            Tool::Select | Tool::Brush | Tool::Eraser | Tool::Repulsor
+        )
+    }
+
+    /// The ROI that a press with this tool changes instead of drawing another one.
+    pub fn grip_of_tool(
+        &self,
+        document: &Document,
+        view: View<'_>,
+        p: Pointer,
+    ) -> Option<(RoiId, Hit)> {
+        let looks = self.draws() && !p.modifiers.shift && !self.is_active();
+        looks.then(|| self.grip(document, view, p.at)).flatten()
+    }
+
+    /// With Ctrl or Alt held, a press beside all ROIs moves the image or changes its window, as
+    /// without a tool.
+    pub fn is_for_viewer(&self, document: &Document, view: View<'_>, p: Pointer) -> bool {
+        if !p.modifiers.alt && !p.modifiers.command {
+            return false;
+        }
+        match self.tool {
+            Tool::Brush | Tool::Eraser => {
+                p.modifiers.alt || self.touched(document, view, p.at).is_none()
+            }
+            Tool::Select => self.hit(document, view, p.at).is_none(),
+            _ => self.grip(document, view, p.at).is_none(),
+        }
+    }
+
+    /// The topmost brush with paint at this place, a selected one first.
+    fn painted(&self, document: &Document, view: View<'_>, at: Point) -> Option<RoiId> {
+        let brushes = document.near(view.image.key, at, [0.0; 2]).rev();
+        let mut brushes = brushes.filter(|(_, roi)| {
+            matches!(roi.shape, Shape::Brush(_))
+                && !roi.locked
+                && roi.selectable
+                && roi.contains(at)
+        });
+        let first = brushes.next()?.0;
+        if self.selection.contains(&first) {
+            return Some(first);
+        }
+        let selected = brushes.find(|(id, _)| self.selection.contains(id));
+        Some(selected.map_or(first, |b| b.0))
+    }
+
+    /// The brush that the circle of the tool touches, so that an edge can be cut from outside.
+    fn touched(&self, document: &Document, view: View<'_>, at: Point) -> Option<RoiId> {
+        let (x, y) = self.settings.brush.in_pixels(view.image.spacing).ok()?;
+        let ring = (0..32).map(|i| {
+            // Every second one half as far away.
+            let (s, c) = (f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
+            let part = if i % 2 == 0 { 1.0 } else { 0.5 };
+            Point::new(at.x + part * x * c, at.y + part * y * s)
+        });
+        let mut places = std::iter::once(at).chain(ring);
+        places.find_map(|at| self.painted(document, view, at))
+    }
+
+    fn press_on(
+        &mut self,
+        document: &mut Document,
+        view: View<'_>,
+        p: Pointer,
+        id: RoiId,
+        hit: Hit,
+    ) -> Outcome {
+        self.point = None;
+        let start = p.at;
         let Some(original) = document.get(id).cloned() else {
             return Outcome::Ignored;
         };
+        if self.draws() && matches!(hit, Hit::Handle(_)) && !self.selection.contains(&id) {
+            // The end of a line can be taken at once.
+            self.selection = [id].into();
+        }
         let selected = self.selection.contains(&id);
         let polygon = matches!(
             original.shape,
@@ -694,11 +830,22 @@ impl Editor {
         if on && items.len() != 1 {
             items.clear();
         }
-        if !on && items.is_empty() {
-            items.extend(brushes().find(|(_, roi)| roi.contains(p.at)));
-            if items.is_empty() {
-                return Outcome::Ignored;
+        let under = match on {
+            true => self.painted(document, view, p.at),
+            false => self.touched(document, view, p.at),
+        };
+        if on && p.modifiers.shift {
+            // Another one, also on this one.
+            items.clear();
+        } else if let Some(id) = under {
+            // The one under the pointer goes before one that is selected elsewhere.
+            if !items.iter().any(|i| i.0 == id) {
+                items = brushes().filter(|b| b.0 == id).collect();
+                self.selection = [id].into();
             }
+        }
+        if !on && items.is_empty() {
+            return Outcome::Ignored;
         }
         let items: Vec<_> = items
             .into_iter()
@@ -1129,6 +1276,7 @@ impl Editor {
                 if let Ok(applied) = &result {
                     self.selection = applied.added.iter().copied().collect();
                     self.point = None;
+                    self.fresh[0] = applied.added.first().copied();
                 }
                 outcome(result)
             }
@@ -1178,6 +1326,15 @@ impl Editor {
             return self
                 .hit(document, view, p.at)
                 .map_or(Outcome::Ignored, |(id, _)| Outcome::Open(id));
+        }
+        if self.draws() && !matches!(self.gesture, Some((_, Gesture::Clicks { .. }))) {
+            let found = self.grip(document, view, p.at);
+            let found = found.filter(|(id, _)| !self.fresh.contains(&Some(*id)));
+            let Some((id, _)) = found else {
+                return Outcome::Ignored;
+            };
+            self.cancel();
+            return Outcome::Open(id);
         }
         if self.needed().is_some() {
             return Outcome::Ignored;

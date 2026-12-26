@@ -163,17 +163,17 @@ fn every_dragged_kind() {
             ids
         );
         assert_eq!((t.doc.steps().0, t.editor.is_active()), (1, false));
-        // Escape during the drag.
-        t.down(a.x, a.y);
-        t.move_to(b.x, b.y);
+        // Escape during the drag, beside what is there.
+        t.down(a.x, a.y + 40.0);
+        t.move_to(b.x, b.y + 40.0);
         assert_eq!(t.send(Event::Escape), Outcome::Cancelled);
-        assert_eq!(t.up(b.x, b.y), Outcome::Ignored);
+        assert_eq!(t.up(b.x, b.y + 40.0), Outcome::Ignored);
         assert_eq!(
             (t.shapes().len(), t.editor.shown(&t.doc, KEY).count()),
             (1, 1)
         );
         // A click without a drag makes nothing, except for a point, text and perpendiculars.
-        let made = matches!(t.click(a.x, a.y), Outcome::Applied(_));
+        let made = matches!(t.click(a.x, a.y + 40.0), Outcome::Applied(_));
         let by_click = [Tool::Point, Tool::Text, Tool::Perpendicular];
         assert_eq!(made, by_click.contains(&tool), "{tool:?}");
     }
@@ -293,7 +293,12 @@ fn modifiers_work_in_the_patient() {
         let mut t = Bench::new(tool);
         t.image.spacing = spacing;
         t.modifiers = modifiers;
-        applied(t.drag((40.0, 40.0), to));
+        // Alt at the press belongs to the viewer.
+        t.modifiers.alt = false;
+        t.down(40.0, 40.0);
+        t.modifiers = modifiers;
+        t.move_to(44.0, 41.0);
+        applied(t.up(to.0, to.1));
         t.only()
     };
     let c = pt(40.0, 40.0);
@@ -747,8 +752,8 @@ fn new_rois_get_numbers() {
     t.image.key = ImageKey(9);
     applied(t.drag((11.0, 1.0), (15.0, 5.0)));
     t.editor.set_tool(Tool::Point);
-    let point = applied(t.click(3.0, 3.0));
-    applied(t.click(5.0, 3.0));
+    let point = applied(t.click(40.0, 40.0));
+    applied(t.click(60.0, 40.0));
     assert_eq!(
         names(&t),
         ["", "Rectangle 1", "Rectangle 2", "Point 1", "Point 2"]
@@ -763,13 +768,13 @@ fn new_rois_get_numbers() {
             ..Roi::new(Shape::Point(pt(1.0, 1.0)))
         }),
     );
-    applied(t.click(8.0, 3.0));
+    applied(t.click(80.0, 40.0));
     assert_eq!(names(&t).last().unwrap(), "Point 1");
-    applied(t.click(8.0, 8.0));
+    applied(t.click(40.0, 60.0));
     assert_eq!(names(&t).last().unwrap(), "Point 4");
     // A text of the user is taken as it is.
     t.editor.settings.style.name = "mine".into();
-    applied(t.click(8.0, 9.0));
+    applied(t.click(60.0, 60.0));
     assert_eq!(names(&t).last().unwrap(), "mine");
 }
 
@@ -882,4 +887,141 @@ fn brush_to_polygons_and_back() {
     let (mut t, ids) = Bench::with([noise]);
     let result = edit::to_polygon(&mut t.doc, &ids);
     assert_eq!(result, Err(Refusal::TooManyParts));
+}
+
+/// The end point of a length is corrected, and the next one drawn, with one tool.
+#[test]
+fn a_drawing_tool_changes_what_is_under_it() {
+    let mut t = Bench::new(Tool::Length);
+    let line = |t: &Bench, i: usize| match t.shapes()[i] {
+        Shape::Length { a, b } => [a, b],
+        _ => panic!(),
+    };
+    applied(t.drag((10.0, 10.0), (40.0, 10.0)));
+    let first = *t.editor.selection().iter().next().unwrap();
+    applied(t.drag((10.0, 50.0), (40.0, 50.0)));
+    // The end of the first one, which is not selected any more: 0.5 pixels are 2 on the screen.
+    assert_eq!(t.down(40.5, 10.0), Outcome::Preview);
+    t.move_to(50.0, 14.0);
+    assert!(applied(t.up(60.5, 20.0)).is_empty());
+    assert_eq!(line(&t, 0), [pt(10.0, 10.0), pt(60.0, 20.0)]);
+    assert_eq!(t.editor.selection().iter().collect::<Vec<_>>(), [&first]);
+    // The middle of a line moves all of it.
+    t.drag((25.0, 50.0), (25.0, 60.0));
+    assert_eq!(line(&t, 1), [pt(10.0, 60.0), pt(40.0, 60.0)]);
+    // A click selects, and a double click opens it. Nothing is drawn.
+    t.click(35.0, 15.0);
+    assert!(t.editor.selection().contains(&first));
+    t.click(35.0, 15.0);
+    assert_eq!(
+        t.send(Event::DoubleClick(t.at(35.0, 15.0))),
+        Outcome::Open(first)
+    );
+    assert_eq!(t.shapes().len(), 2);
+    assert_eq!(t.editor.tool(), Tool::Length);
+
+    // Shift makes a new one there, and without the key any direction is free afterwards.
+    t.modifiers = SHIFT;
+    t.down(60.0, 20.0);
+    t.modifiers = Modifiers::default();
+    applied(t.up(70.0, 24.0));
+    assert_eq!(line(&t, 2), [pt(60.0, 20.0), pt(70.0, 24.0)]);
+}
+
+/// Ovals and rectangles inside of each other, and points beside each other.
+#[test]
+fn inside_of_an_roi_there_is_room_for_another() {
+    let mut t = Bench::new(Tool::Oval);
+    applied(t.drag((50.0, 50.0), (80.0, 80.0)));
+    // From the same centre, from a corner of the box around it, and 3 pixels off the line,
+    // which are 12 on the screen.
+    applied(t.drag((50.0, 50.0), (60.0, 60.0)));
+    t.editor.select([]);
+    applied(t.drag((80.0, 80.0), (90.0, 90.0)));
+    applied(t.drag((77.0, 50.0), (74.0, 52.0)));
+    assert_eq!(t.shapes().len(), 4);
+
+    t.editor.set_tool(Tool::Point);
+    applied(t.click(10.0, 10.0));
+    // 1.75 pixels are 7 on the screen.
+    applied(t.click(11.75, 10.0));
+    assert_eq!(t.shapes().len(), 6);
+    t.click(11.0, 10.0);
+    assert_eq!(t.shapes().len(), 6);
+    // The rest of a double click that made one opens nothing.
+    applied(t.click(20.0, 90.0));
+    t.click(20.0, 90.0);
+    let double = Event::DoubleClick(t.at(20.0, 90.0));
+    assert_eq!(t.send(double), Outcome::Ignored);
+    t.click(20.0, 90.0);
+    assert!(matches!(t.send(double), Outcome::Open(_)));
+    assert_eq!(t.shapes().len(), 7);
+}
+
+#[test]
+fn ctrl_and_alt_beside_all_rois_are_for_the_viewer() {
+    for tool in [
+        Tool::Select,
+        Tool::Length,
+        Tool::Rect,
+        Tool::ClosedPolygon,
+        Tool::Brush,
+        Tool::Eraser,
+        Tool::Repulsor,
+    ] {
+        for modifiers in [ALT, COMMAND] {
+            let mut t = Bench::new(tool);
+            let line = Shape::Length {
+                a: pt(10.0, 10.0),
+                b: pt(40.0, 10.0),
+            };
+            t.doc.load(KEY, [Roi::new(line)]);
+            t.modifiers = modifiers;
+            assert_eq!(t.down(50.0, 50.0), Outcome::Ignored, "{tool:?}");
+            assert!(!t.editor.is_active());
+            assert_eq!(t.up(50.0, 50.0), Outcome::Ignored);
+            assert_eq!(t.shapes().len(), 1);
+        }
+    }
+    // Between two points of a polygon, which goes on.
+    let mut t = Bench::new(Tool::OpenPolygon);
+    t.click(10.0, 10.0);
+    t.modifiers = COMMAND;
+    assert_eq!(t.down(50.0, 50.0), Outcome::Ignored);
+    t.modifiers = Modifiers::default();
+    t.click(20.0, 20.0);
+    applied(t.send(Event::Finish));
+    let points = vec![pt(10.0, 10.0), pt(20.0, 20.0)];
+    assert_eq!(t.only(), Shape::OpenPolygon(points));
+}
+
+/// The brush under the pointer goes on, Shift begins another one, and Ctrl cuts an edge off,
+/// also from outside.
+#[test]
+fn a_brush_goes_on_with_what_is_under_it() {
+    let mut t = Bench::new(Tool::Brush);
+    t.editor.settings.brush = Radius::Pixels(4.0);
+    let counts = |t: &Bench| -> Vec<u64> {
+        let count = |s: &Shape| match s {
+            Shape::Brush(mask) => mask.count() as u64,
+            _ => panic!(),
+        };
+        t.shapes().iter().map(count).collect()
+    };
+    applied(t.click(20.0, 20.0));
+    t.modifiers = SHIFT;
+    applied(t.click(60.0, 60.0));
+    applied(t.click(61.0, 60.0));
+    assert_eq!(counts(&t).len(), 3);
+    t.modifiers = Modifiers::default();
+    let before = counts(&t);
+    // The first one, although the last one is selected.
+    applied(t.drag((20.0, 20.0), (30.0, 20.0)));
+    let after = counts(&t);
+    assert!(after[0] > before[0] && after[1..] == before[1..]);
+    // Outside of its paint, but the circle reaches it.
+    t.modifiers = COMMAND;
+    assert_eq!(t.down(20.0, 29.0), Outcome::Ignored);
+    applied(t.drag((20.0, 27.0), (20.0, 26.0)));
+    assert!(counts(&t)[0] < after[0]);
 }

@@ -85,6 +85,8 @@ pub fn steps() -> Steps {
                     on_top: "HotIron".into(),
                     opacity: "Logarithmic Table".into(),
                     fixed_minimum: true,
+                    // These steps choose what is over what.
+                    fuse: false,
                 };
                 Ok(())
             },

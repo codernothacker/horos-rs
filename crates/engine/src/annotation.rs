@@ -365,6 +365,34 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
     (!text.is_empty()).then_some(text)
 }
 
+/// How thick the slice is and where, how large it is shown, and what sets apart the series of
+/// an MR. In few words, the most important ones first, for one line.
+pub fn slice_words(header: &FrameHeader, viewport: &Viewport) -> Vec<String> {
+    let mut words = Vec::new();
+    // Zero and less are entered for "not known".
+    let thickness = header.slice_thickness.filter(|t| *t > 0.0);
+    words.extend(thickness.map(|t| format!("{} thick", length(t))));
+    let at = location(header, header.geometry);
+    let last = header.slab.as_ref().and_then(|s| s.last);
+    let to = last.and_then(|plane| location(header, Some(plane)));
+    words.extend(at.map(|first| match to {
+        Some(last) => format!("at {first:.1} to {last:.1} mm"),
+        None => format!("at {first:.1} mm"),
+    }));
+    if let Some(view) = viewport.view() {
+        words.push(format!("zoom {:.0}%", view.zoom * 100.0));
+    }
+    if header.file.modality.as_deref() == Some("MR") {
+        // Up to two decimals, and none that are zero.
+        let short = |v: f64| (v * 100.0).round() / 100.0;
+        let info = &header.acquisition;
+        for (name, value) in [("TR", info.repetition_time_ms), ("TE", info.echo_time_ms)] {
+            words.extend(value.map(|v| format!("{name} {}", short(v))));
+        }
+    }
+    words
+}
+
 fn image_time(header: &FrameHeader) -> Option<String> {
     let (file, info) = (&header.file, &header.acquisition);
     if let Some(time) = info.acquisition_time {

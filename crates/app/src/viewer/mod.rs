@@ -8,6 +8,9 @@ mod cell;
 mod changes;
 mod check;
 mod cine;
+mod context;
+#[cfg(test)]
+mod context_tests;
 mod controls;
 mod flat;
 pub mod fusion;
@@ -145,9 +148,12 @@ pub enum ViewRequest {
     MenuBar,
 }
 
+/// A study, its series, and what mammograms are placed by.
+type Opened = (StudyRow, Vec<SeriesRow>, hanging::Sides);
+
 /// Results of work on other threads. The numbers tell whether somebody still waits for them.
 pub enum Answer {
-    Study(u64, Result<Box<(StudyRow, Vec<SeriesRow>)>, String>),
+    Study(u64, Result<Box<Opened>, String>),
     /// Images for a tile.
     Frames(u64, Result<Vec<FrameEntry>, String>),
     Arrived(u64, Result<Box<arrivals::Arrived>, String>),
@@ -400,13 +406,18 @@ impl StudyView {
         self.following = None;
         let library = services.library.clone();
         let (view, request, study) = (self.id, self.requests, self.study);
+        let to_hang = !self.laid_out;
         services.tasks.query(move |bus: &Bus| {
             let read = || -> Result<_, viewer_library::Error> {
                 let row = library.study(study)?;
                 let row = row.ok_or(viewer_library::Error::NotFound("study"))?;
                 Ok((row, library.series(study)?))
             };
-            let result = read().map(Box::new).map_err(|e| e.to_string());
+            let result = read().map_err(|e| e.to_string());
+            let result = result.map(|(row, series)| {
+                let sides = to_hang.then(|| hanging::sides_of(&series));
+                Box::new((row, series, sides.unwrap_or_default()))
+            });
             bus.send(Message::View(view, Answer::Study(request, result)));
         });
     }
@@ -472,14 +483,11 @@ impl StudyView {
         }
     }
 
-    fn study_arrived(
-        &mut self,
-        result: Result<Box<(StudyRow, Vec<SeriesRow>)>, String>,
-        services: Services,
-    ) {
+    fn study_arrived(&mut self, result: Result<Box<Opened>, String>, services: Services) {
         match result {
             Ok(study) => {
-                let (row, series) = *study;
+                let (row, series, sides) = *study;
+                self.hung.sides.extend(sides);
                 self.rois.set_locked(row.locked);
                 if self.row.is_some() {
                     self.rois.look_again();
@@ -743,7 +751,7 @@ impl StudyView {
 
     /// Of the ROIs while one of their tools is active, else of the view.
     fn undo(&mut self, back: bool) {
-        if self.rois.tool().is_some() {
+        if self.rois.tool().is_some() || (back && self.rois.undoes()) {
             self.rois.undo(back);
             return;
         }
@@ -909,7 +917,7 @@ impl StudyView {
         self.active
     }
 
-    #[cfg(test)]
+    /// For `--flow` and tests: one tile has all the place.
     pub fn is_enlarged(&self) -> bool {
         self.enlarged.is_some()
     }
@@ -990,6 +998,7 @@ impl StudyView {
         }
         self.begin_pets(&cx.settings.pet);
         self.follow_protocol(cx);
+        self.fuse_as_hung(cx.settings.pet.fuse, cx.services);
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
             self.keys(ui, cx);
@@ -1296,6 +1305,7 @@ impl StudyView {
         let other = cx.pair.as_ref().filter(|_| partner.is_some());
         title.other = other.map_or(0.0, |p| p.view.title_needs);
         let mut turned = 0.0;
+        let responses: Vec<_> = drawn.iter().map(|d| (d.0, d.2.clone())).collect();
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);
@@ -1346,6 +1356,7 @@ impl StudyView {
                 dropped = Some((i, d.1, ui.input(|i| i.pointer.interact_pos())));
             }
         }
+        self.right_button(ui, responses, cx);
         Self::turn_magnifier(ui, turned, cx);
         self.check_status(ui, cx);
         self.rois.end_paint(ui.ctx());

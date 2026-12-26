@@ -23,6 +23,8 @@ pub struct Page {
     /// Keys are only caught while the page is in sight.
     drawn: bool,
     all_usual: bool,
+    /// The same for the keys as in Horos.
+    horos: bool,
 }
 
 impl Page {
@@ -70,6 +72,10 @@ impl Page {
                         if button(ui, "All as Usual\u{2026}", any).clicked() {
                             self.all_usual = true;
                         }
+                        let text = "Keys as in Horos\u{2026}";
+                        if button(ui, text, true).clicked() {
+                            self.horos = true;
+                        }
                     });
                 });
                 if self.all_usual {
@@ -85,6 +91,23 @@ impl Page {
                     }
                 }
             });
+            if self.horos {
+                card(ui, |ui| {
+                    let text = "Give the viewer the keys that Horos has? W, M, Z and I choose \
+                                what the mouse does, and Reset, Invert and others get theirs \
+                                together with Shift. The keys that you chose for the viewer are \
+                                replaced.";
+                    match question(ui, text, "Keys as in Horos") {
+                        Answered::NotYet => {}
+                        Answered::No => self.horos = false,
+                        Answered::Yes => {
+                            settings.as_in_horos();
+                            self.horos = false;
+                            self.end();
+                        }
+                    }
+                });
+            }
             for group in GROUPS {
                 let search = self.search.trim().to_lowercase();
                 let fits = |a: &&'static Action| {

@@ -64,6 +64,8 @@ pub struct PetDefaults {
     pub opacity: String,
     /// Dragging only moves the upper end of the window. The lower one is [`Self::from`].
     pub fixed_minimum: bool,
+    /// A PET/CT opens with the PET over the CT.
+    pub fuse: bool,
 }
 
 impl Default for PetDefaults {
@@ -76,13 +78,15 @@ impl Default for PetDefaults {
             on_top: ON_TOP[0].into(),
             opacity: BY_VALUE.into(),
             fixed_minimum: false,
+            fuse: true,
         }
     }
 }
 
 impl PetDefaults {
-    /// The three things in which Horos begins otherwise.
+    /// The three things in which Horos begins otherwise, and that it fuses.
     pub fn set_as_in_horos(&mut self) {
+        self.fuse = true;
         self.alone = INVERTED.into();
         (self.fixed_minimum, self.from) = (true, 0.0);
         self.opacity = LOGARITHMIC.into();

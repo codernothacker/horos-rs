@@ -20,6 +20,7 @@ fn pet() -> PetDefaults {
         on_top: "HotIron".into(),
         opacity: "Logarithmic Table".into(),
         fixed_minimum: true,
+        fuse: false,
     }
 }
 

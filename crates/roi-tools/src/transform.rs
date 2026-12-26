@@ -87,7 +87,7 @@ impl Affine {
 }
 
 /// `[left, top, right, bottom]` of the outline. Not finite for an ROI without points.
-pub(crate) fn bounds(roi: &Roi) -> [f64; 4] {
+pub fn bounds(roi: &Roi) -> [f64; 4] {
     if let Shape::Brush(mask) = &roi.shape {
         let (x, y, w, h) = mask.bounds();
         let (x, y) = (f64::from(x), f64::from(y));

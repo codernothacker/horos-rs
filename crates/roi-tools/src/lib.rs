@@ -31,4 +31,4 @@ pub use clipboard::{Clipboard, Pasted, Placed, Placement, propagate};
 pub use document::{Applied, Change, Document, ImageKey, Limits, RoiId};
 pub use editor::{Editor, Event, Modifiers, Outcome, Pointer, Settings, Shown, Style, Tool, View};
 pub use image::{ImageInfo, Radius, Refusal};
-pub use transform::Affine;
+pub use transform::{Affine, bounds};

@@ -29,8 +29,8 @@ Tests:
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
                      measure, pacs, network, share, serve, mpr, combine, tools, volume3d, fly, cpr,
                      print, media, report, migrate, metadata, movie, video, home, data,
-                     formats, databases, settings, persons, plugins, output, handout, arrange or
-                     phases.
+                     formats, databases, settings, persons, plugins, output, handout, arrange,
+                     phases or hand.
                      Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
@@ -48,8 +48,8 @@ Tests:
   --bench N          here: animate N frames in every window, print timings and exit
   --capture DIR      save each window's own rendering as PNG in DIR and exit
 
-In an image: wheel or arrow keys change the slice, drag to window/level, right-drag to pan,
-Ctrl or Cmd + wheel to zoom, double-click to fit.";
+In an image: wheel or arrow keys change the slice, drag to window/level, Ctrl or Cmd + drag to
+pan, right-drag to zoom, right click for a menu, double-click for one image alone.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -104,6 +104,8 @@ pub enum FlowPart {
     Contours,
     /// What is covered around the images.
     Shutter,
+    /// The viewer with the mouse, the wheel and keys that are held.
+    Hand,
     /// The settings for PET, and two series in one image.
     Pet,
     Documents,
@@ -319,6 +321,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "output" => FlowPart::Output,
                         "arrange" => FlowPart::Arrange,
                         "phases" => FlowPart::Phases,
+                        "hand" => FlowPart::Hand,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

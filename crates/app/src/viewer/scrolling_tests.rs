@@ -350,3 +350,45 @@ fn status_and_comments_from_the_viewer() {
     p.run_steps(3);
     assert!(!view(app(&mut p)).is_some_and(StudyView::edits_comments));
 }
+
+/// Four views in the order in which they were often taken, each a series of its own.
+fn mammograms(folder: &std::path::Path) -> std::io::Result<usize> {
+    use crate::testing::make_test_data::dicom::{Canvas, Dicom, EXPLICIT, Files};
+    let mut files = Files::new(folder);
+    let class = "1.2.840.10008.5.1.4.1.1.1.2";
+    let views = [("L", "MLO"), ("L", "CC"), ("R", "MLO"), ("R", "CC")];
+    for (number, (side, projection)) in (1..).zip(views) {
+        let image = Dicom::new(191, number, 1, class, "MG", &format!("Series {number}"))
+            .patient("Example^Breast", "EX-0191", "19700101", "F")
+            .study("20260403", "Breast")
+            .set(0x0018, 0x5101, "CS", projection)
+            .set(0x0020, 0x0062, "CS", side)
+            .signed(&Canvas::new(64, 96, 3000.0), 0.0, 1.0);
+        files.write(&format!("{number}.dcm"), image.bytes(EXPLICIT))?;
+    }
+    Ok(files.count)
+}
+
+#[test]
+fn mammograms_open_in_their_places_and_the_wheel_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, mammograms);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0191");
+    let id = view(app(&mut p)).unwrap().id;
+    // R CC, L CC above R MLO, L MLO.
+    assert_eq!(tiles(&mut p), [[3, 0], [1, 0], [2, 0], [0, 0]]);
+
+    app(&mut p).set_layout(id, 1, 1);
+    let first = all(&mut p)[0];
+    app(&mut p).with_view(id, |v, s| v.show_series(0, first, s));
+    placed(&mut p);
+    over_image(&mut p);
+    wheel(&mut p, -1.0, Modifiers::NONE);
+    assert_eq!(tiles(&mut p), [[1, 0]]);
+    wheel(&mut p, 1.0, Modifiers::NONE);
+    assert_eq!(tiles(&mut p), [[0, 0]]);
+    app(&mut p).settings_mut().viewer.scrolling.next_projection = false;
+    wheel(&mut p, -1.0, Modifiers::NONE);
+    assert_eq!(tiles(&mut p), [[0, 0]]);
+}

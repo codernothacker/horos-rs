@@ -20,6 +20,7 @@ mod formats;
 mod fused3d;
 mod grow;
 mod guest;
+mod hand;
 mod handout;
 mod handover;
 mod home;
@@ -561,6 +562,7 @@ impl Flow {
             FlowPart::Output => output::steps(),
             FlowPart::Arrange => arrange::steps(),
             FlowPart::Phases => phases::steps(),
+            FlowPart::Hand => hand::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

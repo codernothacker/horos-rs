@@ -171,6 +171,33 @@ const COUNTED: SpaceRules = SpaceRules {
     max_distance: None,
 };
 
+/// Each image has its own window, as in Horos.
+const OWN_WINDOW: [&str; 2] = ["CR", "NM"];
+/// Projections of the same part, each with its own size, as in Horos.
+const OWN_ZOOM: [&str; 5] = ["CR", "DR", "DX", "RF", "XA"];
+
+/// Of the modalities of two series.
+fn windows_go_together(a: &str, b: &str) -> bool {
+    a == b && !OWN_WINDOW.contains(&a)
+}
+
+fn zooms_go_together(a: &str, b: &str) -> bool {
+    !(OWN_ZOOM.contains(&a) && OWN_ZOOM.contains(&b))
+}
+
+/// Without what these two do not share, although it is linked.
+fn shared(from: &Content, to: &Content, changed: Changed) -> Changed {
+    let [a, b] = [from, to].map(|c| c.row.modality.as_str());
+    let colours = |c: &Content| c.viewport.state().clut.clone();
+    let subtracted = |c: &Content| c.changes.mask.is_some();
+    let alike = colours(from) == colours(to) && subtracted(from) == subtracted(to);
+    Changed {
+        window: changed.window && alike && windows_go_together(a, b),
+        view: changed.view && zooms_go_together(a, b),
+        ..changed
+    }
+}
+
 impl StudyView {
     /// Remembers from which images the tiles are counted. A tile that got another series since
     /// then is counted from what it shows now.
@@ -347,7 +374,9 @@ impl StudyView {
             // Asks only whether the planes are parallel.
             refused(FrameSync::Index).map(&mut refuse);
         }
-        if settings.sync_window && !of.same_unit(on) {
+        // Nobody expects a PET to have the window of the CT beside it.
+        let alike = of.row.modality == on.row.modality;
+        if settings.sync_window && alike && !of.same_unit(on) {
             refuse(Refusal::DifferentUnit);
         }
         if settings.reference_lines && settings.annotations {
@@ -384,7 +413,7 @@ fn follow_now(source: &Content, target: &mut Content, changed: Changed, by: Sync
         return false;
     }
     let (from, to) = (source.geometry(), target.geometry());
-    let mut changed = changed;
+    let mut changed = shared(source, target, changed);
     // All phases of one series are side by side and show the same place.
     if by != SyncBy::Position && !(source.held && target.held) {
         // One that plays by itself goes on.
@@ -427,4 +456,35 @@ fn follow_now(source: &Content, target: &mut Content, changed: Changed, by: Sync
         target.changed_from(&before);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ViewerController propagateSettingsToViewer:` and the defaults of Horos 4.0.1.
+    #[test]
+    fn the_exceptions_are_those_of_horos() {
+        for modality in ["CT", "MR", "PT", "MG", "US", "DX", "XA"] {
+            assert!(windows_go_together(modality, modality), "{modality}");
+        }
+        for (a, b) in [("CR", "CR"), ("NM", "NM"), ("PT", "CT"), ("CT", "MR")] {
+            assert!(!windows_go_together(a, b), "{a} {b}");
+        }
+        for (a, b) in [("CT", "PT"), ("MR", "MR"), ("MG", "MG"), ("CR", "CT")] {
+            assert!(zooms_go_together(a, b), "{a} {b}");
+        }
+        for (a, b) in [("CR", "CR"), ("DX", "CR"), ("XA", "RF"), ("DR", "DR")] {
+            assert!(!zooms_go_together(a, b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn what_was_saved_stays_and_new_users_have_it_on() {
+        let new = Settings::default();
+        assert!(new.sync_window && new.sync_zoom);
+        let saved = r#"{"sync_window": false, "sync_zoom": false}"#;
+        let saved: Settings = serde_json::from_str(saved).unwrap();
+        assert!(!saved.sync_window && !saved.sync_zoom && saved.sync_position);
+    }
 }

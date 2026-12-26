@@ -28,6 +28,7 @@ pub mod copies;
 mod copies_tests;
 pub mod derived;
 mod floating;
+mod fused;
 mod graphs;
 #[cfg(test)]
 mod graphs_tests;
@@ -80,6 +81,7 @@ pub use by_hand::Calibration;
 pub use by_hand::{AsOf, Book, adjustment, back_up, revision};
 pub use canvas::Canvas;
 pub use commands::in_menu;
+pub use fused::Fused;
 pub use graphs::Kind as GraphKind;
 pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
@@ -198,6 +200,8 @@ pub struct Label {
     pub rect: Rect,
     /// Where it would be if it was in nobody's way. The user moves it from there.
     base: egui::Pos2,
+    /// Nothing of the image can be seen below it.
+    card: bool,
     pub lines: Vec<String>,
 }
 
@@ -214,6 +218,10 @@ pub struct Rois {
     editor: Editor,
     /// None leaves the mouse to the viewer.
     tool: Option<Tool>,
+    /// The ROI that the menu of the right button is about.
+    pointed: Option<RoiId>,
+    /// The state after something was done to ROIs without a tool, which the next "Undo" is about.
+    loose: Option<u64>,
     images: Images,
     store: Store,
     worker: Option<Worker>,
@@ -234,8 +242,11 @@ pub struct Rois {
     /// Pixels that cannot be read.
     unreadable: HashMap<RoiId, Arc<Roi>>,
     texts: HashMap<RoiId, (Arc<Roi>, Vec<String>)>,
+    /// How many ROIs there were at this revision, for `color_in_turn`.
+    counted: Option<(u64, usize)>,
     /// The same on thick images. These are never saved.
     slabs: slab::Texts,
+    fused: fused::Texts,
 
     /// What the newest version has.
     saved: Content,
@@ -359,6 +370,8 @@ impl Rois {
             document: Document::new(Limits::default()),
             editor: Editor::default(),
             tool: None,
+            pointed: None,
+            loose: None,
             images: Images::default(),
             store,
             worker: worker.ok(),
@@ -372,7 +385,9 @@ impl Rois {
             measured: HashMap::new(),
             unreadable: HashMap::new(),
             texts: HashMap::new(),
+            counted: None,
             slabs: slab::Texts::default(),
+            fused: fused::Texts::default(),
             saved: Content::default(),
             seen: None,
             unsaved: false,
@@ -606,6 +621,7 @@ impl Rois {
         self.unreadable.clear();
         self.texts.clear();
         self.slabs.clear();
+        self.fused.clear();
         self.rows = list::Rows::default();
         self.forget_volume();
         if let Some(worker) = &self.worker {
@@ -1129,6 +1145,21 @@ impl Rois {
         if let Some(lines) = self.slabs.lines(id, roi, facts, &on.frame) {
             return lines;
         }
+        let mut lines = self.own_text_of(id, roi, facts, on);
+        if let Some(over) = &on.fused {
+            lines.extend(self.fused.lines(id, roi, over));
+        }
+        lines
+    }
+
+    /// Of the image alone, without what lies over it.
+    fn own_text_of(
+        &mut self,
+        id: RoiId,
+        roi: &Arc<Roi>,
+        facts: &Facts,
+        on: &Canvas,
+    ) -> Vec<String> {
         if let Some((of, lines)) = self.texts.get(&id)
             && Arc::ptr_eq(of, roi)
         {
