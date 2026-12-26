@@ -123,6 +123,11 @@ fn made(made: &[String; 2]) -> String {
 }
 
 impl ReportPage {
+    #[cfg(test)]
+    pub fn comment(&self) -> Option<&str> {
+        self.row.as_ref().map(|r| r.comment.as_str())
+    }
+
     pub fn new(study: StudyId) -> Self {
         Self {
             study,

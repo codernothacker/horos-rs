@@ -31,6 +31,8 @@ pub enum Message {
     Opened(Option<StudyId>, browser::Report),
     Browser(browser::Answer),
     View(ViewId, viewer::Answer),
+    /// Images arrived for these studies, or for what is merged into them.
+    Arrived(Vec<StudyId>),
     /// Studies with such images, all of them or those of one series.
     Marked(Marked, Option<SeriesId>, Result<Vec<StudyId>, String>),
     /// The study of the next patient in the list, or of the one before with `false`.
