@@ -77,6 +77,11 @@ impl Editor {
                     true => "all".to_owned(),
                     false => protocol.modalities.join("+"),
                 };
+                // Two with the same name are told apart by what they do.
+                let about = match protocol.layout {
+                    LayoutRule::Grid(g) => format!("{about}  {} x {}", g.rows(), g.columns()),
+                    _ => about,
+                };
                 let line = egui::Button::selectable(on, text)
                     .shortcut_text(about)
                     .truncate()

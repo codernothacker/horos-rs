@@ -1,7 +1,7 @@
 //! The toolbar of the MPR window, in the order and with the words of Horos, and the parts
 //! of it that the 3D and the curved window have too.
 
-use super::draw::{Drag, mode_name};
+use super::draw::{Drag, Said, mode_name};
 use super::film::Route;
 use super::icons::Icon;
 use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets, unit_of};
@@ -149,8 +149,27 @@ pub fn escape(ui: &Ui, id: egui::Id) -> bool {
     floating::escape::<Tool>(ui, id)
 }
 
+fn asked_id() -> egui::Id {
+    egui::Id::unique("text clicked on a view")
+}
+
+/// A text on a view was clicked: its choice opens above the dock.
+pub fn ask(ctx: &egui::Context, said: Said) {
+    ctx.data_mut(|d| d.insert_temp(asked_id(), Some(said)));
+}
+
 /// Everything that floats above the planes.
 pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
+    let asked = ui
+        .data_mut(|d| d.remove_temp::<Option<Said>>(asked_id()))
+        .flatten();
+    if let Some(said) = asked {
+        let tool = match said {
+            Said::Levels => Tool::Levels,
+            Said::Slab => Tool::Slab,
+        };
+        floating::toggle(ui.ctx(), floating::id(NAME, w.tab), tool, first(w));
+    }
     let about = About {
         close: "Close MPR",
         own_window: f.own_window,

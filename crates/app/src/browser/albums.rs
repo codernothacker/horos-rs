@@ -388,6 +388,14 @@ impl Browser {
                     for album in &overview.albums {
                         self.album_row(ui, album);
                     }
+                    if overview.albums.is_empty() && !self.overview_due && !self.overview_waits {
+                        ui.add_space(6.0);
+                        let hint = "Just Added, Today CT, and the others that Horos begins with";
+                        let button = ui.button("Create default albums");
+                        if button.on_hover_text(hint).clicked() {
+                            self.create_default_albums();
+                        }
+                    }
                 });
         });
     }

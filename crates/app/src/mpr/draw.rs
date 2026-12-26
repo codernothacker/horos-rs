@@ -2,7 +2,7 @@
 //! `viewer-mpr` in pixels of the view.
 
 use super::gpu::Gfx;
-use super::look::{opacity_text, reading};
+use super::look::{CLUTS, opacity_text, reading};
 use super::scene::{Grab, Scene, Show, name, position};
 use crate::theme;
 use crate::theme::font;
@@ -922,6 +922,66 @@ pub fn mode_name(mode: SlabMode) -> &'static str {
     }
 }
 
+/// Texts on a view that a click changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Said {
+    Levels,
+    Slab,
+}
+
+impl Said {
+    fn id(self, view: View) -> egui::Id {
+        egui::Id::unique(("text on a view", self, view))
+    }
+
+    fn put(self, painter: &Painter, view: View, place: Rect) {
+        let id = self.id(view);
+        painter.ctx().data_mut(|d| d.insert_temp(id, Some(place)));
+    }
+
+    /// Where it was written just now.
+    fn take(self, ui: &Ui, view: View) -> Option<Rect> {
+        ui.data_mut(|d| d.remove_temp::<Option<Rect>>(self.id(view)))
+            .flatten()
+    }
+}
+
+/// The choice whose text on this view was clicked.
+pub fn clicked_text(ui: &Ui, view: View) -> Option<Said> {
+    let mut clicked = None;
+    for said in [Said::Levels, Said::Slab] {
+        let Some(place) = said.take(ui, view) else {
+            continue;
+        };
+        let sense = egui::Sense::click();
+        let text = ui.interact(place, ui.scope_id().with((said, view)), sense);
+        let what = match said {
+            Said::Levels => "Window and colours of the",
+            Said::Slab => "Thickness of the",
+        };
+        let hint = format!("{what} {} view", format!("{view:?}").to_lowercase());
+        let enabled = ui.is_enabled();
+        text.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &hint));
+        if text.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            let line = Stroke::new(1.0, theme::DIM);
+            let outside = StrokeKind::Outside;
+            ui.painter()
+                .rect_stroke(place.expand(2.0), 4.0, line, outside);
+        }
+        if text.on_hover_text(hint).clicked() {
+            clicked = Some(said);
+        }
+    }
+    clicked
+}
+
+/// The part of a text that has these of its lines.
+fn lines_of(text: Rect, step: f32, from: usize, count: usize) -> Rect {
+    let top = text.top() + step * from as f32;
+    Rect::from_x_y_ranges(text.x_range(), top..=top + step * count as f32)
+}
+
 /// The kind and thickness of what is shown.
 pub fn slab_text(scene: &Scene, view: View) -> String {
     let (thickness, mode) = scene.planes.get().slab(view);
@@ -1010,19 +1070,31 @@ fn left_corner(
     let size = text_size(rect);
     // The colour stands before the name.
     let mut lines = vec![plain(format!("     {title}"))];
+    let mut levels = (0, 0);
     if input.text {
         let [width, height] = out.size;
         if rect.height() >= 300.0 {
             lines.push(plain(format!("View size: {width} x {height}")));
         }
+        levels.0 = lines.len();
         for layer in scene.layers() {
             if let Some(unit) = layer.unit() {
-                lines.push(plain(unit.window(layer.look.window)));
+                let mut text = unit.window(layer.look.window);
+                // Greys are what one expects.
+                if layer.look.clut != 0 {
+                    text += &format!("  {}", CLUTS[layer.look.clut].name);
+                }
+                lines.push(plain(text));
             }
         }
+        levels.1 = lines.len();
         lines.extend(values(scene, out, place, response));
     }
     let there = write(painter, rect, &lines, Align2::LEFT_TOP, size, taken);
+    if levels.1 > levels.0 {
+        let place = lines_of(there, size + 3.0, levels.0, levels.1 - levels.0);
+        Said::Levels.put(painter, out.view, place);
+    }
     let tag = Rect::from_min_size(
         there.min + vec2(0.0, (size + 3.0 - TAG) / 2.0),
         vec2(TAG, TAG),
@@ -1053,14 +1125,11 @@ fn low_corner(
         format!("Zoom: {zoom:.0}%"),
     ];
     let lines = lines.map(plain);
-    write(
-        painter,
-        rect,
-        &lines,
-        Align2::LEFT_BOTTOM,
-        text_size(rect),
-        taken,
-    )
+    let size = text_size(rect);
+    let there = write(painter, rect, &lines, Align2::LEFT_BOTTOM, size, taken);
+    let place = lines_of(there, size + 3.0, 1, 1);
+    Said::Slab.put(painter, out.view, place);
+    there
 }
 
 /// What the volumes hold under the pointer. For a slab it is the value of the picture at rest,
