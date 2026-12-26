@@ -498,7 +498,7 @@ impl StudyView {
         use crate::feature::Command as C;
         let series = match command {
             C::OpenSeries(series) | C::OpenRendering(series) => *series,
-            C::OpenPlanes(planes) => planes.series,
+            C::OpenPlanes(planes) | C::OpenVolume(planes, _) => planes.series,
             _ => return false,
         };
         let same = |c: &Content| c.row.id == series && c.is_changed();

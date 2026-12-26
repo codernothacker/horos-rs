@@ -33,7 +33,7 @@ use viewer_mpr::{SeriesVolume, Warning};
 use viewer_render::{
     Camera, CropBox, GpuVolume, RayMode, RenderError, SlabMode, ViewFrom, VolumeShape,
 };
-use viewer_types::{Vec3, dot};
+use viewer_types::{Vec3, VoiFunction, dot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
@@ -354,6 +354,28 @@ impl Scene {
             phases: None,
             volume,
         })
+    }
+
+    /// The window and the colours of the images it is opened from. A rendering takes only what
+    /// the user has set: by itself it begins with colours that tell the tissues apart.
+    pub fn begin_with(&mut self, images: &crate::feature::Planes) {
+        if self.endo.is_some() {
+            return;
+        }
+        let window = images.window.filter(|w| w.function != VoiFunction::Lut);
+        if let Some(w) = window {
+            (self.look.window, self.look.voi) = (w.window, w.function);
+            if images.set {
+                // With the numbers that the images say.
+                self.curve.set_window(w.window);
+            }
+        }
+        if let Some(colours) = &images.colours {
+            self.look.take_colours(colours);
+            if colours.0.is_some() && self.look.clut != 0 {
+                self.curve.use_table(self.look.clut);
+            }
+        }
     }
 
     pub fn unit(&self) -> Unit {

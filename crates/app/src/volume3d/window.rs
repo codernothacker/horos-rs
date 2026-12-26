@@ -110,6 +110,8 @@ pub struct Window {
     saved: Option<SavedScene>,
     /// Without anything saved.
     pub first: First,
+    /// The images it was opened from, whose window and colours it takes.
+    pub begin: Option<crate::feature::Planes>,
     /// The name of the ROIs that it was opened for.
     pub body: Option<String>,
     /// When the volume shows only a part of the series.
@@ -206,6 +208,7 @@ impl Window {
             no_phases: None,
             saved: None,
             first: First::Mode(Mode::default()),
+            begin: None,
             body: None,
             note: None,
             phase: None,
@@ -495,6 +498,9 @@ impl Window {
         match self.first {
             First::Mode(mode) => scene.mode = mode,
             First::Inside => scene.go_inside(viewer_flight::Fill::Air),
+        }
+        if let Some(begin) = self.begin.take() {
+            scene.begin_with(&begin);
         }
         if let Some(saved) = self.saved.take() {
             scene.restore(&saved);

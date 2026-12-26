@@ -264,6 +264,11 @@ pub struct Planes {
     /// A point of the patient, in the coordinates of the series.
     pub at: Option<[f64; 3]>,
     pub window: Option<Windowing>,
+    /// The user has set this window. Without that it is the one of the files.
+    pub set: bool,
+    /// The colour table of the images and whether they are inverted. `None` keeps what the
+    /// window begins with.
+    pub colours: Option<(Option<String>, bool)>,
     /// Window, colours and opacity of the series on top.
     pub look_on_top: Option<(SavedLook, f32)>,
 }
@@ -277,7 +282,21 @@ impl Planes {
             view: None,
             at: None,
             window: None,
+            set: false,
+            colours: None,
             look_on_top: None,
+        }
+    }
+
+    /// Only the window and the colours: the place, and what lies on top, as the volume begins
+    /// by itself.
+    pub fn whole(self) -> Self {
+        Self {
+            over: None,
+            view: None,
+            at: None,
+            look_on_top: None,
+            ..self
         }
     }
 }
@@ -294,6 +313,9 @@ pub enum Command {
     OpenPlanes(Planes),
     /// 3D that begins with volume rendering instead of the projection of the largest value.
     OpenRendering(SeriesId),
+    /// 3D with the window and the colours of the images it is opened from: volume rendering,
+    /// or the projection of the largest value.
+    OpenVolume(Planes, bool),
     /// 3D with the ROIs of this name as a body.
     ShowBody(SeriesId, String),
     /// 3D Endoscopy: from inside a hollow organ or a vessel.

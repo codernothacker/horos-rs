@@ -4,6 +4,7 @@ use super::fusion::Laid;
 use super::slab::Slab;
 use super::{State, StudyView, Tile};
 use crate::app::App;
+use crate::feature::Feature;
 use crate::mpr::look::PET as PET_COLOURS;
 use crate::testing::make_test_data::mpr::{self as data, HOT, HOT_SUV, SUV_FACTOR};
 use crate::testing::*;
@@ -283,6 +284,61 @@ fn other_planes_open_in_mpr_at_the_same_place_with_the_same_window() {
         app(&mut p).open(id, None);
         p.run_steps(3);
     }
+}
+
+/// 3D MPR, MIP and rendering show the window and the colours of the images, and begin with the
+/// whole volume. A rendering keeps its own look until the user has set a window.
+#[test]
+fn volumes_open_with_the_window_and_colours_of_the_images() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, HOT[2]);
+    let id = study(&mut p).study;
+    let volume = |p: &mut Program, entry: &str| {
+        choose(p, "2D/3D", entry);
+        until(p, "3D", |a| {
+            a.features.volume3d.settled() && !a.features.volume3d.is_empty()
+        });
+        let window = app(p).features.volume3d.newest().unwrap();
+        let scene = window.scene().unwrap();
+        let shown = (scene.look.clone(), scene.curve.clone());
+        app(p).open(id, None);
+        p.run_steps(3);
+        shown
+    };
+    let (_, first) = volume(&mut p, "3D Volume Rendering");
+
+    study(&mut p).apply(Command::DragWindow { dx: 30.0, dy: 5.0 });
+    study(&mut p).apply(Command::SetClut(viewer_engine::Clut::Named("Hot".into())));
+    study(&mut p).apply(Command::SetInvert(true));
+    p.run_steps(2);
+    let window = study(&mut p).active().unwrap().viewport.windowing();
+    let window = window.unwrap();
+    let same = |look: &crate::mpr::look::Look| {
+        assert_eq!((look.window, look.voi), (window.window, window.function));
+        assert_eq!(crate::mpr::look::CLUTS[look.clut].name, "Hot");
+        assert!(look.invert);
+    };
+    let (look, _) = volume(&mut p, "3D MIP");
+    same(&look);
+    let (_, set) = volume(&mut p, "3D Volume Rendering");
+    assert_ne!(first.window(), window.window);
+    assert_eq!(set.window(), window.window);
+    // Of "Hot": from black over red to white.
+    assert_eq!((set.color_at(0.0), set.color_at(1.0)), ([0.0; 3], [1.0; 3]));
+
+    choose(&mut p, "2D/3D", "3D MPR");
+    until(&mut p, "3D MPR", |a| {
+        a.features
+            .mpr
+            .window(1)
+            .is_some_and(|w| w.scene().is_some())
+    });
+    let scene = app(&mut p).features.mpr.window(1).unwrap().scene().unwrap();
+    same(&scene.base.look);
+    assert_eq!(scene.enlarged, None);
+    let planes = scene.planes.get();
+    assert_eq!(planes.crosshair(), planes.grid().center());
 }
 
 /// What is on may push other tools into the menu, and they say there whether they are on.

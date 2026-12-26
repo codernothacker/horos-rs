@@ -413,6 +413,9 @@ impl Window {
             if let Some(w) = window {
                 (scene.base.look.window, scene.base.look.voi) = (w.window, w.function);
             }
+            if let Some(colours) = &begin.colours {
+                scene.base.look.take_colours(colours);
+            }
         }
         if let Some(saved) = &self.saved {
             scene.restore(saved);

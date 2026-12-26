@@ -838,12 +838,17 @@ impl App {
             Some(content) => content.planes(None),
             None => Planes::of(series),
         };
+        let whole = planes.clone().whole();
         let entries = [
-            (VOLUME[0], Kind::Mpr, Command::OpenSeries(series)),
+            (VOLUME[0], Kind::Mpr, Command::OpenPlanes(whole.clone())),
             (VOLUME[1], Kind::Cpr, Command::OpenSeries(series)),
             (VOLUME[2], Kind::Mpr, Command::OpenPlanes(planes)),
-            (VOLUME[3], Kind::Volume3d, Command::OpenSeries(series)),
-            (VOLUME[4], Kind::Volume3d, Command::OpenRendering(series)),
+            (
+                VOLUME[3],
+                Kind::Volume3d,
+                Command::OpenVolume(whole.clone(), false),
+            ),
+            (VOLUME[4], Kind::Volume3d, Command::OpenVolume(whole, true)),
             (VOLUME[5], Kind::Volume3d, Command::OpenEndoscopy(series)),
         ];
         for (text, kind, command) in entries {

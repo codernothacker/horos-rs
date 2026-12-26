@@ -161,6 +161,16 @@ impl Volume3d {
         self.windows.get(&tab)
     }
 
+    #[cfg(test)]
+    pub fn newest(&self) -> Option<&Window> {
+        self.windows.get(&self.last)
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
     pub fn window_mut(&mut self, tab: u32) -> Option<&mut Window> {
         self.windows.get_mut(&tab)
     }
@@ -379,6 +389,13 @@ impl Feature for Volume3d {
         match command {
             Command::OpenSeries(series) => self.open(series, First::Mode(Mode::Mip), cx),
             Command::OpenRendering(series) => self.open(series, First::Mode(Mode::Volume), cx),
+            Command::OpenVolume(planes, rendering) => {
+                let mode = if rendering { Mode::Volume } else { Mode::Mip };
+                self.open(planes.series, First::Mode(mode), cx);
+                if let Some(window) = self.windows.get_mut(&self.last) {
+                    window.begin = Some(planes);
+                }
+            }
             Command::ShowBody(series, name) => self.show_body(series, name, cx),
             Command::OpenEndoscopy(series) => self.open(series, First::Inside, cx),
             Command::HandOn(tab, to) => {

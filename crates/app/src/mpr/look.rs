@@ -350,6 +350,12 @@ impl Look {
         }
     }
 
+    /// The colour table and the inversion of images. A table that is not there is grey.
+    pub fn take_colours(&mut self, (table, invert): &(Option<String>, bool)) {
+        let table = table.as_deref().and_then(|name| CLUTS.find(name));
+        (self.clut, self.invert) = (table.unwrap_or(0), *invert);
+    }
+
     pub fn save(&self) -> SavedLook {
         SavedLook {
             center: self.window.center,

@@ -858,6 +858,10 @@ impl StudyView {
                     ui.colored_label(theme::WARN, super::ORIGINALS);
                 }
                 let planes = self.active().map(|c| c.planes(None));
+                let whole = planes.clone().map(feature::Planes::whole);
+                let Some(whole) = whole else {
+                    return;
+                };
                 let button = Button::new("2D Orthogonal MPR");
                 if let Some(planes) = planes
                     && ui.add_enabled(several, button).clicked()
@@ -867,10 +871,18 @@ impl StudyView {
                     ui.close();
                 }
                 for (name, kind, command) in [
-                    ("3D MPR", Kind::Mpr, C::OpenSeries(id)),
+                    ("3D MPR", Kind::Mpr, C::OpenPlanes(whole.clone())),
                     ("3D Curved-MPR", Kind::Cpr, C::OpenSeries(id)),
-                    ("3D MIP", Kind::Volume3d, C::OpenSeries(id)),
-                    ("3D Volume Rendering", Kind::Volume3d, C::OpenRendering(id)),
+                    (
+                        "3D MIP",
+                        Kind::Volume3d,
+                        C::OpenVolume(whole.clone(), false),
+                    ),
+                    (
+                        "3D Volume Rendering",
+                        Kind::Volume3d,
+                        C::OpenVolume(whole, true),
+                    ),
                     ("3D Endoscopy", Kind::Volume3d, C::OpenEndoscopy(id)),
                 ] {
                     if ui.add_enabled(several, Button::new(name)).clicked() {

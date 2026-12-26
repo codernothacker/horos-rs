@@ -18,7 +18,9 @@ use eframe::egui::{self, Color32, Pos2, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
-use viewer_engine::{FrameHeader, Refusal, SeriesGeometry, SpaceRules, moved_plane};
+use viewer_engine::{
+    Clut, FrameHeader, Refusal, SeriesGeometry, SpaceRules, WindowChoice, moved_plane,
+};
 use viewer_library::{FrameEntry, PatientId, SeriesId, SeriesRow};
 use viewer_mpr::{BuildOptions, Job, SeriesFrames, SeriesVolume, View, slice_for};
 use viewer_types::{Frame, FrameRef, PlaneGeometry, Vec3};
@@ -397,6 +399,14 @@ impl Content {
             view,
             at: middle,
             window: self.viewport.windowing().filter(|_| !self.is_changed()),
+            set: matches!(self.viewport.state().window, WindowChoice::Fixed(_)),
+            colours: Some((
+                match &self.viewport.state().clut {
+                    Clut::Gray => None,
+                    Clut::Named(name) => Some(name.clone()),
+                },
+                self.viewport.state().invert,
+            )),
             look_on_top: self
                 .over
                 .as_ref()
