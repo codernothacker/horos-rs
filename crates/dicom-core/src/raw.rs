@@ -469,7 +469,42 @@ fn header(
         return obj;
     }
 
-    // PS3.3 A.75, the Parametric Map.
+    let map = FloatImage {
+        spacing: spacing.as_deref(),
+        distance: distance.as_deref(),
+        position: position.as_deref(),
+        axes: &axes,
+        place: &uids_.place,
+        frame,
+        double: format.kind == RawKind::F64,
+        label: ["RAW_DATA", "RAW"],
+        explanation: "Values of the raw file",
+    };
+    put_parametric_map(o, &map);
+    obj
+}
+
+/// What a Parametric Map says about its only frame. Lengths and places are texts of DICOM.
+#[derive(Clone, Copy, Debug)]
+pub struct FloatImage<'a> {
+    pub spacing: Option<&'a str>,
+    pub distance: Option<&'a str>,
+    /// With `axes`, or the image has no place.
+    pub position: Option<&'a str>,
+    pub axes: &'a str,
+    /// UID of what the images have in common.
+    pub place: &'a str,
+    /// From 0.
+    pub frame: u32,
+    /// 64 bits.
+    pub double: bool,
+    /// Content Label and LUT Label.
+    pub label: [&'a str; 2],
+    pub explanation: &'a str,
+}
+
+/// Everything that belongs to a Parametric Map (PS3.3 A.75) but not to a Secondary Capture.
+pub fn put_parametric_map(o: &mut InMemDicomObject, map: &FloatImage) {
     const TYPE: &str = "DERIVED\\PRIMARY\\VOLUME\\QUANTITY";
     let code = |value: &str, scheme: &str, meaning: &str| {
         let mut item = InMemDicomObject::new_empty();
@@ -484,7 +519,7 @@ fn header(
         (tags::MANUFACTURER_MODEL_NAME, VR::LO, "Viewer"),
         (tags::DEVICE_SERIAL_NUMBER, VR::LO, "0"),
         (tags::SOFTWARE_VERSIONS, VR::LO, env!("CARGO_PKG_VERSION")),
-        (tags::CONTENT_LABEL, VR::CS, "RAW_DATA"),
+        (tags::CONTENT_LABEL, VR::CS, map.label[0]),
         (tags::CONTENT_DESCRIPTION, VR::LO, ""),
         (tags::CONTENT_CREATOR_NAME, VR::PN, ""),
         (tags::CONTENT_QUALIFICATION, VR::CS, "RESEARCH"),
@@ -502,11 +537,11 @@ fn header(
         &mut item,
         tags::DIMENSION_ORGANIZATION_UID,
         VR::UI,
-        uids_.place.as_str(),
+        map.place,
     );
     sequence(o, tags::DIMENSION_ORGANIZATION_SEQUENCE, vec![item]);
     let mut index = InMemDicomObject::new_empty();
-    let pointer = match position {
+    let pointer = match map.position {
         Some(_) => tags::IMAGE_POSITION_PATIENT,
         None => tags::INSTANCE_NUMBER,
     };
@@ -514,7 +549,7 @@ fn header(
         &mut index,
         tags::DIMENSION_ORGANIZATION_UID,
         VR::UI,
-        uids_.place.as_str(),
+        map.place,
     );
     put(
         &mut index,
@@ -522,7 +557,7 @@ fn header(
         VR::AT,
         PrimitiveValue::Tags([pointer].as_slice().into()),
     );
-    if position.is_some() {
+    if map.position.is_some() {
         put(
             &mut index,
             tags::FUNCTIONAL_GROUP_POINTER,
@@ -535,25 +570,20 @@ fn header(
     let mut shared = InMemDicomObject::new_empty();
     let mut measures = InMemDicomObject::new_empty();
     for (tag, value) in [
-        (tags::PIXEL_SPACING, &spacing),
-        (tags::SLICE_THICKNESS, &distance),
-        (tags::SPACING_BETWEEN_SLICES, &distance),
+        (tags::PIXEL_SPACING, map.spacing),
+        (tags::SLICE_THICKNESS, map.distance),
+        (tags::SPACING_BETWEEN_SLICES, map.distance),
     ] {
         if let Some(value) = value {
-            put(&mut measures, tag, VR::DS, value.as_str());
+            put(&mut measures, tag, VR::DS, value);
         }
     }
-    if spacing.is_some() || distance.is_some() {
+    if map.spacing.is_some() || map.distance.is_some() {
         sequence(&mut shared, tags::PIXEL_MEASURES_SEQUENCE, vec![measures]);
     }
-    if position.is_some() {
+    if map.position.is_some() {
         let mut item = InMemDicomObject::new_empty();
-        put(
-            &mut item,
-            tags::IMAGE_ORIENTATION_PATIENT,
-            VR::DS,
-            axes.as_str(),
-        );
+        put(&mut item, tags::IMAGE_ORIENTATION_PATIENT, VR::DS, map.axes);
         sequence(&mut shared, tags::PLANE_ORIENTATION_SEQUENCE, vec![item]);
     }
     let mut kind = InMemDicomObject::new_empty();
@@ -565,9 +595,9 @@ fn header(
     );
     let mut world = InMemDicomObject::new_empty();
     // All that the type can hold: the values mean themselves.
-    let most = match format.kind {
-        RawKind::F32 => f64::from(f32::MAX),
-        _ => f64::MAX,
+    let most = match map.double {
+        false => f64::from(f32::MAX),
+        true => f64::MAX,
     };
     for (tag, value) in [
         (
@@ -580,13 +610,8 @@ fn header(
     ] {
         put(&mut world, tag, VR::FD, value);
     }
-    put(&mut world, tags::LUT_LABEL, VR::SH, "RAW");
-    put(
-        &mut world,
-        tags::LUT_EXPLANATION,
-        VR::LO,
-        "Values of the raw file",
-    );
+    put(&mut world, tags::LUT_LABEL, VR::SH, map.label[1]);
+    put(&mut world, tags::LUT_EXPLANATION, VR::LO, map.explanation);
     let units = code("1", "UCUM", "no units");
     sequence(
         &mut world,
@@ -606,16 +631,15 @@ fn header(
         &mut content,
         tags::DIMENSION_INDEX_VALUES,
         VR::UL,
-        frame + 1,
+        map.frame + 1,
     );
     sequence(&mut own, tags::FRAME_CONTENT_SEQUENCE, vec![content]);
-    if let Some(position) = position {
+    if let Some(position) = map.position {
         let mut plane = InMemDicomObject::new_empty();
         put(&mut plane, tags::IMAGE_POSITION_PATIENT, VR::DS, position);
         sequence(&mut own, tags::PLANE_POSITION_SEQUENCE, vec![plane]);
     }
     sequence(o, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE, vec![own]);
-    obj
 }
 
 /// Writes a DICOM file for each image into `folder`, all of one new study and series, and gives
