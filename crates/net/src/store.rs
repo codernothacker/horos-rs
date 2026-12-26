@@ -3,7 +3,7 @@
 use crate::assoc::{Association, Context, Ctl, MAX_CONTEXTS};
 use crate::command::{Command, elem, field};
 use crate::dataset::{self, FileInfo};
-use crate::error::{Error, Result};
+use crate::error::{Error, ProtocolError, Result};
 use crate::scu::{DicomClient, uncompressed_context};
 use crate::status::Status;
 use crate::uid;
@@ -60,6 +60,13 @@ pub enum StoreOutcome {
     NotCompleted,
 }
 
+impl StoreOutcome {
+    /// Whether the peer has the object now.
+    pub fn is_accepted(&self) -> bool {
+        matches!(self, Self::Answered { status, .. } if status.is_accepted())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StoreItem {
     pub path: PathBuf,
@@ -84,9 +91,16 @@ impl StoreReport {
     pub fn accepted(&self) -> usize {
         self.items
             .iter()
-            .filter(|i| matches!(&i.outcome, StoreOutcome::Answered { status, .. } if status.is_accepted()))
+            .filter(|i| i.outcome.is_accepted())
             .count()
     }
+}
+
+/// The C-MOVE that objects are sent for.
+#[derive(Clone, Debug)]
+pub(crate) struct Originator {
+    pub ae_title: String,
+    pub message_id: u16,
 }
 
 type Contexts = Vec<(String, Vec<String>)>;
@@ -119,6 +133,18 @@ impl DicomClient {
         &self,
         files: &[PathBuf],
         transcoder: Option<Arc<dyn Transcoder>>,
+        on_item: impl FnMut(&StoreItem) + Send,
+        cancel: &CancellationToken,
+    ) -> Result<StoreReport> {
+        self.store_for(files, transcoder, None, on_item, cancel)
+            .await
+    }
+
+    pub(crate) async fn store_for(
+        &self,
+        files: &[PathBuf],
+        transcoder: Option<Arc<dyn Transcoder>>,
+        originator: Option<Originator>,
         mut on_item: impl FnMut(&StoreItem) + Send,
         cancel: &CancellationToken,
     ) -> Result<StoreReport> {
@@ -181,9 +207,14 @@ impl DicomClient {
                     None => StoreOutcome::Unreadable,
                     Some(info) => {
                         let transcoder = transcoder.as_ref();
-                        match send_file(&mut assoc, message_id, &files[i], info, transcoder, cancel)
-                            .await
-                        {
+                        let sending = Sending {
+                            message_id,
+                            path: &files[i],
+                            info,
+                            transcoder,
+                            originator: originator.as_ref(),
+                        };
+                        match sending.send(&mut assoc, cancel).await {
                             Ok(outcome) => outcome,
                             Err(e) => {
                                 failure = Some(e);
@@ -220,85 +251,127 @@ impl DicomClient {
     }
 }
 
-async fn send_file(
-    assoc: &mut Association,
-    message_id: u16,
-    path: &Path,
-    info: &FileInfo,
-    transcoder: Option<&Arc<dyn Transcoder>>,
-    cancel: &CancellationToken,
-) -> Result<StoreOutcome> {
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    // Found first: a reference to the association must not live across an
-    // await, or the future could not move between threads.
-    let of_class = |c: &&Context| c.abstract_syntax == info.sop_class;
-    let mut usable = assoc.contexts().iter().filter(of_class);
-    let unchanged = usable
-        .clone()
-        .find(|c| c.transfer_syntax == info.transfer_syntax)
-        .cloned();
-    let uncompressed = usable
-        .find(|c| uid::UNCOMPRESSED.contains(&c.transfer_syntax.as_str()))
-        .cloned();
-    let request = Command::request(field::C_STORE_RQ, message_id, &info.sop_class)
-        .uid(elem::AFFECTED_SOP_INSTANCE, &info.sop_instance)
-        .u16(elem::PRIORITY, 0)
-        .with_data_set();
+/// One object on its way.
+pub(crate) struct Sending<'a> {
+    pub message_id: u16,
+    pub path: &'a Path,
+    pub info: &'a FileInfo,
+    pub transcoder: Option<&'a Arc<dyn Transcoder>>,
+    pub originator: Option<&'a Originator>,
+}
 
-    let context = if let Some(context) = unchanged {
-        // The bytes of the file are sent unchanged.
-        let mut file = tokio::fs::File::open(path).await.map_err(Error::Storage)?;
-        file.seek(SeekFrom::Start(info.offset))
-            .await
-            .map_err(Error::Storage)?;
-        assoc.send_command(context.id, &request).await?;
-        assoc
-            .send_dataset(context.id, &mut file, info.len, Some(cancel))
+impl Sending<'_> {
+    /// Send it, and wait for the answer.
+    async fn send(
+        &self,
+        assoc: &mut Association,
+        cancel: &CancellationToken,
+    ) -> Result<StoreOutcome> {
+        let context = match self.request(assoc, cancel).await? {
+            Ok(context) => context,
+            Err(outcome) => return Ok(outcome),
+        };
+        let mut ctl = Ctl::abort_on(cancel);
+        let response = assoc
+            .recv_response(&mut ctl, field::C_STORE_RQ, self.message_id)
             .await?;
-        context
-    } else if let Some(context) = uncompressed {
-        let target = context.transfer_syntax.clone();
-        let source = path.to_owned();
-        let encoded = if dataset::is_uncompressed(&info.transfer_syntax) {
-            let info = info.clone();
-            spawn_blocking(move || dataset::reencode(&source, &info, &target).ok()).await
-        } else if let Some(transcoder) = transcoder {
-            let transcoder = transcoder.clone();
-            let request = TranscodeRequest {
-                path: source,
-                from_transfer_syntax: info.transfer_syntax.clone(),
-                to_transfer_syntax: target,
+        self.outcome(&response, context)
+    }
+
+    pub fn outcome(&self, response: &Command, context: Context) -> Result<StoreOutcome> {
+        if response.has_data_set()? {
+            return Err(ProtocolError::MalformedCommand.into());
+        }
+        Ok(StoreOutcome::Answered {
+            status: response.status()?,
+            transfer_syntax: context.transfer_syntax,
+        })
+    }
+
+    /// Send it without waiting. The inner error is for what cannot be sent; nothing has gone
+    /// over the association then.
+    pub async fn request(
+        &self,
+        assoc: &mut Association,
+        cancel: &CancellationToken,
+    ) -> Result<std::result::Result<Context, StoreOutcome>> {
+        let Self {
+            message_id,
+            path,
+            info,
+            transcoder,
+            originator,
+        } = *self;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // Found first: a reference to the association must not live across an
+        // await, or the future could not move between threads.
+        if !assoc.may_send(&info.sop_class) {
+            return Ok(Err(StoreOutcome::NotAccepted));
+        }
+        let of_class = |c: &&Context| c.abstract_syntax == info.sop_class;
+        let mut usable = assoc.contexts().iter().filter(of_class);
+        let unchanged = usable
+            .clone()
+            .find(|c| c.transfer_syntax == info.transfer_syntax)
+            .cloned();
+        let uncompressed = usable
+            .find(|c| uid::UNCOMPRESSED.contains(&c.transfer_syntax.as_str()))
+            .cloned();
+        let mut request = Command::request(field::C_STORE_RQ, message_id, &info.sop_class)
+            .uid(elem::AFFECTED_SOP_INSTANCE, &info.sop_instance)
+            .u16(elem::PRIORITY, 0)
+            .with_data_set();
+        if let Some(by) = originator {
+            request = request
+                .ae(elem::MOVE_ORIGINATOR, &by.ae_title)
+                .u16(elem::MOVE_ORIGINATOR_ID, by.message_id);
+        }
+
+        let context = if let Some(context) = unchanged {
+            // The bytes of the file are sent unchanged.
+            let mut file = tokio::fs::File::open(path).await.map_err(Error::Storage)?;
+            file.seek(SeekFrom::Start(info.offset))
+                .await
+                .map_err(Error::Storage)?;
+            assoc.send_command(context.id, &request).await?;
+            assoc
+                .send_dataset(context.id, &mut file, info.len, Some(cancel))
+                .await?;
+            context
+        } else if let Some(context) = uncompressed {
+            let target = context.transfer_syntax.clone();
+            let source = path.to_owned();
+            let encoded = if dataset::is_uncompressed(&info.transfer_syntax) {
+                let info = info.clone();
+                spawn_blocking(move || dataset::reencode(&source, &info, &target).ok()).await
+            } else if let Some(transcoder) = transcoder {
+                let transcoder = transcoder.clone();
+                let request = TranscodeRequest {
+                    path: source,
+                    from_transfer_syntax: info.transfer_syntax.clone(),
+                    to_transfer_syntax: target,
+                };
+                spawn_blocking(move || transcoder.transcode(&request).ok()).await
+            } else {
+                return Ok(Err(StoreOutcome::NeedsTranscoding));
             };
-            spawn_blocking(move || transcoder.transcode(&request).ok()).await
+            let Some(data) = encoded.ok().flatten().filter(|d| !d.is_empty()) else {
+                return Ok(Err(StoreOutcome::TranscodeFailed));
+            };
+            let len = data.len() as u64;
+            assoc.send_command(context.id, &request).await?;
+            assoc
+                .send_dataset(context.id, &mut Cursor::new(data), len, Some(cancel))
+                .await?;
+            context
         } else {
-            return Ok(StoreOutcome::NeedsTranscoding);
+            return Ok(Err(StoreOutcome::NotAccepted));
         };
-        let Some(data) = encoded.ok().flatten().filter(|d| !d.is_empty()) else {
-            return Ok(StoreOutcome::TranscodeFailed);
-        };
-        let len = data.len() as u64;
-        assoc.send_command(context.id, &request).await?;
-        assoc
-            .send_dataset(context.id, &mut Cursor::new(data), len, Some(cancel))
-            .await?;
-        context
-    } else {
-        return Ok(StoreOutcome::NotAccepted);
-    };
 
-    let mut ctl = Ctl::abort_on(cancel);
-    let response = assoc
-        .recv_response(&mut ctl, field::C_STORE_RQ, message_id)
-        .await?;
-    if response.has_data_set()? {
-        return Err(crate::error::ProtocolError::MalformedCommand.into());
+        Ok(Ok(context))
     }
-    Ok(StoreOutcome::Answered {
-        status: response.status()?,
-        transfer_syntax: context.transfer_syntax,
-    })
 }
 
 #[cfg(test)]

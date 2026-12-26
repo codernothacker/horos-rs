@@ -1,10 +1,11 @@
-//! DICOM networking for the viewer: Verification, Storage and Study Root
+//! DICOM networking for the viewer: Verification, Storage and
 //! Query/Retrieve over TCP or TLS.
 //!
 //! * [`DicomClient`] is the SCU side: C-ECHO, C-STORE, C-FIND, C-MOVE and C-GET.
 //! * [`Session`] is the SCU side of the services with "N-", as printers want them.
 //! * [`ScpServer`] is the SCP side: C-ECHO and C-STORE, driven by a
-//!   [`StoreHandler`] which decides the status of every received object.
+//!   [`StoreHandler`] which decides the status of every received object. With an [`Archive`]
+//!   it answers C-FIND, C-MOVE and C-GET as well, Study Root and Patient Root.
 //!
 //! Every client operation takes a [`CancellationToken`] and is bounded by
 //! [`Timeouts`]. Results carry a structured [`Status`].
@@ -35,6 +36,7 @@ mod query;
 mod receive;
 mod scp;
 mod scu;
+mod serve;
 mod status;
 mod store;
 mod tls;
@@ -52,6 +54,9 @@ pub use receive::{
 };
 pub use scp::{ScpConfig, ScpServer};
 pub use scu::{ClientConfig, DicomClient, RemoteNode, Timeouts};
+pub use serve::{
+    Archive, Caller, Files, Key, Level, Match, Question, Root, ServeLimits, Served, ServedEvent,
+};
 pub use status::{Status, StatusClass};
 pub use store::{
     StoreItem, StoreOutcome, StoreReport, TranscodeError, TranscodeRequest, Transcoder,

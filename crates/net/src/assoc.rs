@@ -101,9 +101,17 @@ pub(crate) struct Proposal {
 }
 
 /// Acceptor policy.
-pub(crate) trait Policy: Sync {
-    fn check(&self, calling_ae: &str, called_ae: &str) -> Result<(), Rejection>;
-    fn supports(&self, abstract_syntax: &str) -> bool;
+pub(crate) trait Policy: Send + Sync {
+    /// Asked first, once. The other questions are about the same peer.
+    fn check(
+        &mut self,
+        calling_ae: &str,
+        called_ae: &str,
+    ) -> impl Future<Output = Result<(), Rejection>> + Send;
+    /// `sends` when the peer wants to get objects of this class over its own association.
+    fn supports(&self, abstract_syntax: &str, sends: bool) -> bool;
+    /// Whether we may send it objects of this class then.
+    fn sends(&self, abstract_syntax: &str) -> bool;
     fn choose<'p>(&self, abstract_syntax: &str, proposed: &'p [String]) -> Option<&'p str>;
 }
 
@@ -113,8 +121,12 @@ pub(crate) struct Association {
     outbox: Vec<u8>,
     pending: VecDeque<PDataValue>,
     contexts: Vec<Context>,
-    /// SOP classes for which the peer granted us the SCP role.
+    /// SOP classes for which the peer granted us the SCP role. For the acceptor, those for
+    /// which the peer has it, so that we may send.
     scp_roles: Vec<String>,
+    /// Of a command that has not arrived completely, with its context.
+    partial: Option<(u8, Vec<u8>)>,
+    requestor: bool,
     peer_ae: String,
     peer_address: Option<SocketAddr>,
     peer_max: u32,
@@ -133,6 +145,8 @@ impl Association {
             pending: VecDeque::new(),
             contexts: Vec::new(),
             scp_roles: Vec::new(),
+            partial: None,
+            requestor: false,
             peer_ae: String::new(),
             peer_address,
             peer_max: pdu::DEFAULT_MAX_PDU,
@@ -164,6 +178,12 @@ impl Association {
         self.scp_roles.iter().any(|c| c == sop_class)
     }
 
+    /// Whether objects of this class can be sent: always over an association of our own, and
+    /// over that of a peer when it is to receive them.
+    pub fn may_send(&self, sop_class: &str) -> bool {
+        self.requestor || self.is_scp_for(sop_class)
+    }
+
     pub fn peer_ae(&self) -> &str {
         &self.peer_ae
     }
@@ -190,6 +210,7 @@ impl Association {
             ));
         }
         let mut this = Self::new(io, peer_address, limits);
+        this.requestor = true;
         match this.negotiate_request(proposal, token).await {
             Ok(()) => Ok(this),
             Err(e @ (Error::Rejected(_) | Error::PeerAborted(_))) => {
@@ -290,7 +311,7 @@ impl Association {
     pub async fn accept(
         io: Box<dyn Io>,
         peer_address: SocketAddr,
-        policy: &impl Policy,
+        policy: &mut impl Policy,
         busy: bool,
         limits: Limits,
         token: &CancellationToken,
@@ -318,7 +339,7 @@ impl Association {
 
     async fn negotiate_accept(
         &mut self,
-        policy: &impl Policy,
+        policy: &mut impl Policy,
         busy: bool,
         token: &CancellationToken,
     ) -> Result<()> {
@@ -340,12 +361,25 @@ impl Association {
         }
         policy
             .check(&self.peer_ae, uid::trim(&rq.called_ae_title))
+            .await
             .map_err(Error::Rejected)?;
         if busy {
             return Err(Error::Rejected(Rejection::LocalLimitExceeded));
         }
         self.set_peer_max(&rq.user_variables)?;
 
+        let roles: Vec<(&str, &RequestorRoles)> = rq
+            .user_variables
+            .iter()
+            .filter_map(|item| match item {
+                UserVariableItem::ScuScpRoleSelectionSubItem(class, roles) if roles.scp => {
+                    Some((uid::trim(class), roles))
+                }
+                _ => None,
+            })
+            .take(MAX_CONTEXTS)
+            .collect();
+        let mut user_variables = self.own_user_variables();
         let mut results = Vec::with_capacity(rq.presentation_contexts.len());
         for pc in rq.presentation_contexts {
             if pc.id % 2 == 0
@@ -361,7 +395,8 @@ impl Association {
                 .iter()
                 .map(|t| uid::trim(t).to_owned())
                 .collect();
-            let (reason, transfer_syntax) = if !policy.supports(abstract_syntax) {
+            let role = roles.iter().find(|r| r.0 == abstract_syntax);
+            let (reason, transfer_syntax) = if !policy.supports(abstract_syntax, role.is_some()) {
                 (
                     PresentationContextResultReason::AbstractSyntaxNotSupported,
                     uid::IMPLICIT_VR_LE,
@@ -372,6 +407,20 @@ impl Association {
                     abstract_syntax: abstract_syntax.to_owned(),
                     transfer_syntax: ts.to_owned(),
                 });
+                if let Some((class, roles)) = role
+                    && policy.sends(class)
+                    && !self.is_scp_for(class)
+                {
+                    self.scp_roles.push((*class).to_owned());
+                    let granted = RequestorRoles {
+                        scu: roles.scu && policy.supports(class, false),
+                        scp: true,
+                    };
+                    user_variables.push(UserVariableItem::ScuScpRoleSelectionSubItem(
+                        (*class).to_owned(),
+                        granted,
+                    ));
+                }
                 (PresentationContextResultReason::Acceptance, ts)
             } else {
                 (
@@ -391,8 +440,8 @@ impl Association {
             called_ae_title: rq.called_ae_title,
             application_context_name: uid::APPLICATION_CONTEXT.into(),
             presentation_contexts: results,
-            // Role selection is not answered, which leaves the default roles.
-            user_variables: self.own_user_variables(),
+            // A role that is not answered stays the default one.
+            user_variables,
         });
         self.send(&ac, Some(token)).await
     }
@@ -451,13 +500,12 @@ impl Association {
         }
     }
 
-    /// The next presentation data value, or `None` for a release request.
-    async fn next_pdv(&mut self, ctl: &mut Ctl<'_>) -> Result<Option<PDataValue>> {
+    /// The next presentation data value, or `None` for a release request. Cancel safe.
+    async fn next_pdv(&mut self, ctl: &mut Ctl<'_>, limit: Duration) -> Result<Option<PDataValue>> {
         loop {
             if let Some(pdv) = self.pending.pop_front() {
                 return Ok(Some(pdv));
             }
-            let limit = self.limits.read;
             match self.read_pdu(ctl, limit).await? {
                 Pdu::PData { data } if !data.is_empty() => self.pending.extend(data),
                 Pdu::ReleaseRQ => return Ok(None),
@@ -469,13 +517,25 @@ impl Association {
 
     /// The next command and its context id, or `None` for a release request.
     pub async fn recv_command(&mut self, ctl: &mut Ctl<'_>) -> Result<Option<(u8, Command)>> {
-        let Some(mut pdv) = self.next_pdv(ctl).await? else {
-            return Ok(None);
-        };
-        let id = pdv.presentation_context_id;
-        let mut data = Vec::new();
+        self.recv_command_within(ctl, self.limits.read).await
+    }
+
+    /// The same with another limit for each PDU. Cancel safe: what has arrived is kept.
+    async fn recv_command_within(
+        &mut self,
+        ctl: &mut Ctl<'_>,
+        limit: Duration,
+    ) -> Result<Option<(u8, Command)>> {
         loop {
-            if pdv.value_type != PDataValueType::Command || pdv.presentation_context_id != id {
+            let Some(pdv) = self.next_pdv(ctl, limit).await? else {
+                return match self.partial {
+                    None => Ok(None),
+                    Some(_) => Err(ProtocolError::UnexpectedPdu.into()),
+                };
+            };
+            let id = pdv.presentation_context_id;
+            let (begun, data) = self.partial.get_or_insert((id, Vec::new()));
+            if pdv.value_type != PDataValueType::Command || *begun != id {
                 return Err(ProtocolError::UnexpectedPdu.into());
             }
             if data.len() + pdv.data.len() > MAX_COMMAND {
@@ -483,14 +543,23 @@ impl Association {
             }
             data.extend_from_slice(&pdv.data);
             if pdv.is_last {
+                let (_, data) = self.partial.take().unwrap_or_default();
                 self.context(id)?;
                 return Ok(Some((id, Command::decode(&data)?)));
             }
-            pdv = self
-                .next_pdv(ctl)
-                .await?
-                .ok_or(ProtocolError::UnexpectedPdu)?;
         }
+    }
+
+    /// Wait for a C-CANCEL-RQ while a request is being answered, and return the id of the
+    /// message that it is about. The peer may be silent for as long as it likes; anything else
+    /// than this is an error. Cancel safe.
+    pub async fn recv_cancel(&mut self, token: &CancellationToken) -> Result<u16> {
+        const SILENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+        let command = self
+            .recv_command_within(&mut Ctl::abort_on(token), SILENT)
+            .await?;
+        let (_, command) = command.ok_or(ProtocolError::UnexpectedPdu)?;
+        command.cancelled_id()
     }
 
     /// The next command, which must be the response to the given request.
@@ -510,7 +579,8 @@ impl Association {
 
     /// The next fragment of a data set, and whether it is the last one.
     pub async fn recv_data(&mut self, context: u8, ctl: &mut Ctl<'_>) -> Result<(Vec<u8>, bool)> {
-        match self.next_pdv(ctl).await? {
+        let limit = self.limits.read;
+        match self.next_pdv(ctl, limit).await? {
             Some(pdv)
                 if pdv.value_type == PDataValueType::Data
                     && pdv.presentation_context_id == context =>

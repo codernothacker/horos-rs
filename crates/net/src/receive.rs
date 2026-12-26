@@ -537,10 +537,6 @@ pub(crate) async fn answer_other(
     if command & field::RESPONSE != 0 {
         return Err(ProtocolError::UnexpectedCommand.into());
     }
-    if request.has_data_set()? {
-        const MAX_IDENTIFIER: u64 = 1024 * 1024;
-        drain(assoc, context, MAX_IDENTIFIER, ctl).await?;
-    }
     let status = if command != field::C_ECHO_RQ {
         Status::UNRECOGNIZED_OPERATION
     } else if assoc.context(context)?.abstract_syntax != uid::VERIFICATION {
@@ -548,6 +544,22 @@ pub(crate) async fn answer_other(
     } else {
         Status::SUCCESS
     };
+    const MAX_IDENTIFIER: u64 = 1024 * 1024;
+    refuse(assoc, context, request, status, MAX_IDENTIFIER, ctl).await
+}
+
+/// Skip the data set of a request, of at most `max` bytes, and answer with this status.
+pub(crate) async fn refuse(
+    assoc: &mut Association,
+    context: u8,
+    request: &Command,
+    status: Status,
+    max: u64,
+    ctl: &mut Ctl<'_>,
+) -> Result<()> {
+    if request.has_data_set()? {
+        drain(assoc, context, max, ctl).await?;
+    }
     assoc
         .send_command(context, &request.response(status)?)
         .await
