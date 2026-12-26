@@ -232,7 +232,8 @@ fn an_end_that_is_not_certain_says_so() {
     let sight = "line of sight";
     assert!(p.query_all_by_label_contains(sight).count() > 0);
     for depth in p.query_all_by_label_contains(sight) {
-        let text = depth.accesskit_node().label().unwrap_or_default();
+        let node = depth.accesskit_node();
+        let text = node.label().or_else(|| node.value()).unwrap_or_default();
         assert!(text.contains(" cm ") && !text.contains(" mm "), "{text}");
     }
 }

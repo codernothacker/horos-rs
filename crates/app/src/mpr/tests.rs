@@ -229,7 +229,7 @@ fn every_command_of_the_window() {
     let s = scene(&mut p, tab);
     // The images end above the dock, so nothing of them is left out.
     let place = s.places.iter().find(|p| p.0 == View::Axial).unwrap().1;
-    let half = [place[2], place[3]].map(|n| f64::from(n) / 2.0);
+    let half = [place[2], place[3]].map(|n| (f64::from(n) - 1.0) / 2.0);
     assert_eq!(s.planes.get().middle(View::Axial), half);
     let middle = at(s, View::Axial, s.planes.get().middle(View::Axial));
     let (before, planes) = (s.planes.output(View::Axial).plane, normals(s));
