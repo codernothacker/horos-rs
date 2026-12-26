@@ -131,6 +131,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("mpr.curved_toolbar", Look, "Toolbar of curved MPR windows"),
     ("mpr.volume_toolbar", Look, "Toolbar of 3D windows"),
     ("volume3d.presets", Own, ""),
+    ("volume3d.wheel", Listed, ""),
     ("print.rows", Listed, ""),
     ("print.columns", Listed, ""),
     ("print.landscape", Listed, ""),

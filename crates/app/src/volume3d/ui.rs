@@ -1,6 +1,7 @@
 //! The widgets of a 3D window: tools, the panel at the side, and what is shown while there is
 //! no picture.
 
+use super::Wheel;
 use super::appearance;
 use super::bar;
 use super::bodies;
@@ -51,6 +52,7 @@ pub struct Frame<'a> {
     pub env: Env<'a>,
     /// Presets of the user.
     pub own: &'a mut Vec<OwnPreset>,
+    pub wheel: &'a mut Wheel,
     /// Text on images and memory for volumes are the same for all windows with volumes.
     pub settings: &'a mut crate::mpr::Settings,
     pub hide_identity: bool,
@@ -580,7 +582,7 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
     scene.right.left = (max.x - width) as u32;
     scene.fly_on(ui.ctx());
     scene.play_on(ui.ctx());
-    let response = draw::mouse(ui, scene, rect, right, f.env.gfx);
+    let response = draw::mouse(ui, scene, rect, right, f.env.gfx, *f.wheel);
     if let Some(gfx) = f.env.gfx {
         scene.draw(gfx, ui.ctx());
     }

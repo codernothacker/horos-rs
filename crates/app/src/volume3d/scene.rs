@@ -421,6 +421,12 @@ impl Scene {
         }
     }
 
+    /// Around the vertical line of the picture.
+    pub fn turn_level(&mut self, degrees: f64) {
+        self.fly.stop();
+        self.eye.turn_by(degrees.to_radians(), false, &self.body);
+    }
+
     pub fn roll(&mut self, radians: f64) {
         self.fly.stop();
         let size = self.size();

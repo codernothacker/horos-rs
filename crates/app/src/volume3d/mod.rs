@@ -100,6 +100,16 @@ use window::{Env, First, SavedWindow};
 pub struct Settings {
     /// Of the user, for volume rendering.
     pub presets: Vec<OwnPreset>,
+    pub wheel: Wheel,
+}
+
+/// What the wheel does with a volume that is seen from outside. With Ctrl it always zooms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wheel {
+    /// As in Horos.
+    #[default]
+    Turn,
+    Zoom,
 }
 
 type Made = Result<Arc<Gfx>, RenderError>;
@@ -434,6 +444,7 @@ impl Feature for Volume3d {
             },
             hide_identity: cx.settings.viewer.hide_identity,
             own: &mut cx.settings.volume3d.presets,
+            wheel: &mut cx.settings.volume3d.wheel,
             settings: &mut cx.settings.mpr,
             own_window: cx.own_window,
             full_screen: cx.full_screen,

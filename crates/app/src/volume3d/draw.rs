@@ -1,6 +1,7 @@
 //! The picture, what is written and drawn on it, and the mouse. Everything on the picture
 //! follows [`Scene::seen`], the camera of the picture that is on the screen.
 
+use super::Wheel;
 use super::crop::{self, Side};
 use super::gpu::{Gfx, Picture};
 use super::scene::{DRAFT, Grab, Marked, Mode, Outline, Scene, Tool};
@@ -22,6 +23,8 @@ use viewer_render::Glass;
 const POINTS_PER_STEP: f32 = 12.0;
 /// Larger by one step of the wheel.
 const STEP: f64 = 1.1;
+/// Degrees of a turn by one step of the wheel.
+const TURN: f64 = 5.0;
 /// How near the pointer has to be to a handle, in points.
 const NEAR: f32 = 10.0;
 
@@ -136,6 +139,7 @@ pub fn mouse(
     rect: Rect,
     right: Option<Rect>,
     gfx: Option<&Arc<Gfx>>,
+    way: Wheel,
 ) -> Response {
     let place = Place {
         rect,
@@ -249,6 +253,11 @@ pub fn mouse(
         }
         return response;
     }
+    if steps != 0.0 && way == Wheel::Turn {
+        // Away from the user the front goes to the left, as in Horos.
+        scene.turn_level(-steps * TURN);
+    }
+    let steps = if way == Wheel::Zoom { steps } else { 0.0 };
     let factor = STEP.powf(steps) * pinch;
     if factor != 1.0 {
         scene.zoom_at(factor, place.pixel(pointer));

@@ -388,7 +388,7 @@ const TOOLS: [(Tool, &str); 7] = [
     (Tool::Pan, "Move (M, Ctrl, or the middle button)"),
     (
         Tool::Zoom,
-        "Zoom (Z, Shift, the right button, or the wheel)",
+        "Zoom (Z, Shift, the right button, or Ctrl and the wheel)",
     ),
     (Tool::Roll, "Rotate the picture (hold Ctrl and Shift)"),
     (Tool::Turn, "3D Rotate (T, or hold Ctrl and Alt)"),

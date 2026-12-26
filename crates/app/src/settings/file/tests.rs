@@ -189,6 +189,7 @@ fn only_named_settings_are_written() {
         ".viewer.rois.names",
         ".viewer.sync_by",
         ".volume3d.presets",
+        ".volume3d.wheel",
     ];
     known.sort_unstable();
     let texts: Vec<&str> = texts

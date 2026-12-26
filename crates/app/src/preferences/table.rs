@@ -11,6 +11,7 @@ use crate::settings::Settings;
 use crate::settings::file::Group;
 use crate::viewer::pet::{ALONE, ON_TOP, OPACITIES};
 use crate::viewer::{Level, MouseTool, SyncBy};
+use crate::volume3d::Wheel;
 
 pub struct Entry {
     pub section: Section,
@@ -393,6 +394,9 @@ pub static ENTRIES: &[Entry] = &[
     switch!(Volumes, "Show the place of the pointer in the other views", "mouse position", "",
         mpr.mouse_position),
     switch!(Volumes, "All views have the same zoom", "sync", "", mpr.sync_zoom),
+    choice!(Volumes, "Wheel over a volume in 3D", "scroll mouse rotate turn zoom",
+        "With Ctrl it always zooms. Inside of a vessel it flies.",
+        &["Turns it", "Zooms"], [Wheel::Turn, Wheel::Zoom], volume3d.wheel),
     on_this_computer(number!(Volumes, "Main memory for all volumes", "ram limit", "",
         mpr.memory_mb: u64, [256.0, 65_536.0], 32.0, " MB")),
     entry(Section::Print, "Paper for PDF files", "size format a4 letter",

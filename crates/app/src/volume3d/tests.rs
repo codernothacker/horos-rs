@@ -153,7 +153,30 @@ fn every_command_of_the_window() {
     p.step();
     assert_eq!(letters(scene(&mut p, tab)), ["R", "L", "H", "F"]);
 
-    // The wheel enlarges what is under the pointer.
+    // The wheel turns, away from the user the front to the left, as in Horos.
+    p.hover_at(middle);
+    let s = scene(&mut p, tab);
+    let front = [0.0, -50.0, 100.0];
+    let before = pixel_of(s, front);
+    let zoom = s.zoom();
+    wheel(&mut p, 3.0, Modifiers::NONE);
+    let s = scene(&mut p, tab);
+    let direction = s.camera().direction;
+    let quarter = 15f64.to_radians();
+    assert!(
+        (direction[0].abs() - quarter.sin()).abs() < 1e-6,
+        "{direction:?}"
+    );
+    assert!((direction[1] - quarter.cos()).abs() < 1e-6);
+    assert!(pixel_of(s, front)[0] < before[0] - 5.0);
+    assert!((s.zoom() - zoom).abs() < 1e-9);
+    // Or it enlarges what is under the pointer.
+    s.look_from(ViewFrom::Anterior);
+    let set = app(&mut p).with_features(|_, cx| {
+        assert_eq!(cx.settings.volume3d.wheel, Wheel::Turn);
+        cx.settings.volume3d.wheel = Wheel::Zoom;
+    });
+    assert!(set.is_some());
     let point = [30.0, 0.0, 100.0];
     let s = scene(&mut p, tab);
     let before = pixel_of(s, point);
