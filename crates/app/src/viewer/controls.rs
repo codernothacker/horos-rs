@@ -451,7 +451,9 @@ impl StudyView {
         let edge = stage.size.edge();
         let at = stage.all.left_top() + vec2(edge, edge);
         let float = self.float("patient", at, Align2::LEFT_TOP);
-        let (name, about) = self.identity(cx.settings.hide_identity);
+        let who = self.identity(cx.settings.hide_identity);
+        let spoken = format!("{}, {}", who.0, who.1);
+        let (name, about) = self.said_above(who, cx.settings.hide_identity);
         let height = stage.size.control();
         // The buttons at the right keep their place.
         let buttons = 4.0 * (height + look::GAP) + if stage.is_narrow() { 0.0 } else { 80.0 };
@@ -468,7 +470,6 @@ impl StudyView {
             let width = name.size().x.max(about.size().x);
             let size = vec2(height * 0.9 + width + height * 0.4, height);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-            let spoken = format!("{}, {}", name.text(), about.text());
             response.widget_info(|| {
                 let name = "Database: the list of studies";
                 let mut info = WidgetInfo::labeled(Role::Button, true, name);
@@ -492,6 +493,22 @@ impl StudyView {
                 cx.requests.push(ViewRequest::Database);
             }
         });
+    }
+
+    /// What the study is, when its images say whose it is already.
+    fn said_above(&self, who: (String, String), hidden: bool) -> (String, String) {
+        let images = self.tiles.iter().any(|t| t.content().is_some());
+        let row = self.row.as_ref().filter(|r| r.merged_count == 0);
+        let Some(row) = row.filter(|_| images && !hidden) else {
+            return who;
+        };
+        let name = match row.description.trim() {
+            "" => "Study".to_owned(),
+            name => name.to_owned(),
+        };
+        let series = row.series_count;
+        let images = crate::browser::words::count(row.frame_count.into(), "image", "images");
+        (name, format!("{series} series, {images}"))
     }
 
     /// The name, and the ID with the birth date and sex.

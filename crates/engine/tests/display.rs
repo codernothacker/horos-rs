@@ -466,6 +466,25 @@ fn corner_text_with_and_without_identity() {
     assert_eq!(sent.top_left, shown.top_left);
 }
 
+#[test]
+fn one_line_about_the_slice() {
+    let mut header = named_header();
+    let mut v = Viewport::new(120, [150.0, 120.0]);
+    v.set_image(image([100, 80]));
+    let words = |h: &FrameHeader| viewer_engine::slice_words(h, &v).join(", ");
+    assert_eq!(words(&header), "1.25 mm thick, at -12.5 mm, zoom 150%");
+    header.acquisition.repetition_time_ms = Some(4_833.25);
+    header.acquisition.echo_time_ms = Some(102.0);
+    // Only for an MR.
+    assert!(!words(&header).contains("TE"));
+    header.file = Arc::new(FileHeader {
+        modality: Some("MR".into()),
+        ..FileHeader::default()
+    });
+    header.slice_thickness = Some(0.0);
+    assert_eq!(words(&header), "at -12.5 mm, zoom 150%, TR 4833.25, TE 102");
+}
+
 /// Reports quote the number of the file.
 #[test]
 fn the_number_of_the_file_is_shown_where_it_differs() {

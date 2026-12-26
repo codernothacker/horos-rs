@@ -122,6 +122,7 @@ fn classic_files() {
         .text(0x0018_0060, "DS", "120")
         .text(0x0018_0081, "DS", "4.76")
         .text(0x0018_0082, "DS", "150")
+        .text(0x0018_0080, "DS", "612.5")
         .text(0x0018_0086, "IS", "2")
         .text(0x0018_1060, "DS", "312.5")
         .text(0x0018_1210, "SH", "B30f")
@@ -151,6 +152,7 @@ fn classic_files() {
         temporal_position_index: None,
         acquisition_number: Some(7),
         echo_time_ms: Some(4.76),
+        repetition_time_ms: Some(612.5),
         echo_number: Some(2),
         b_value: Some(1000.0),
         gradient_direction: a.gradient_direction,

@@ -52,6 +52,8 @@ pub struct AcquisitionInfo {
     pub acquisition_number: Option<i64>,
     /// Echo Time, or Effective Echo Time.
     pub echo_time_ms: Option<f64>,
+    /// Between two excitations.
+    pub repetition_time_ms: Option<f64>,
     /// First value of Echo Number(s).
     pub echo_number: Option<i64>,
     /// s/mm². 0 where the file says that there is no diffusion weighting.
@@ -229,6 +231,11 @@ impl AcquisitionInfo {
             echo_time_ms: s.find(
                 (MR_ECHO, Tag(0x0018, 0x9082)),
                 Some(Tag(0x0018, 0x0081)),
+                number,
+            ),
+            repetition_time_ms: s.find(
+                (MR_TIMING, Tag(0x0018, 0x0080)),
+                Some(Tag(0x0018, 0x0080)),
                 number,
             ),
             echo_number: whole(root, Tag(0x0018, 0x0086)),
