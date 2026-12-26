@@ -38,6 +38,7 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `roi_read` | stored ROIs: SR, presentation states, segmentations |
 | `structures` | contours of RT Structure Sets, and which images they go onto |
 | `albums` | files with albums: property lists in both forms, and the rules of smart albums |
+| `roi_xml` | ROIs as XML, as Horos exports them |
 | `fetch_http`, `fetch_zip` | the import from a web address: what is typed, the answers of servers, zip files |
 | `settings` | session, settings, filters and the other files of the program |
 | `plugin` | plug-ins: the package, its manifest, the module while it runs, its result |

@@ -80,6 +80,15 @@ impl Table {
     }
 }
 
+/// Which ROIs go into an XML file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exported {
+    Selected,
+    /// Those of the series that are named like the selected one.
+    Named,
+    Series,
+}
+
 impl Rois {
     // Where
 
@@ -222,6 +231,33 @@ impl Rois {
         }
         if ui.button("Save All ROIs of this Series\u{2026}").clicked() {
             self.start_for_horos(ui, true);
+        }
+        ui.separator();
+        let named = "Of the whole series, with names and comments";
+        for (which, enabled, text, hint) in [
+            (
+                Exported::Selected,
+                some,
+                "Export Selected ROI(s) to XML\u{2026}",
+                "Points, values, names and comments",
+            ),
+            (
+                Exported::Named,
+                some,
+                "Export ROIs of this Name to XML\u{2026}",
+                named,
+            ),
+            (
+                Exported::Series,
+                true,
+                "Export All ROIs of this Series to XML\u{2026}",
+                "Points, values, names, comments and the numbers of the images",
+            ),
+        ] {
+            let button = ui.add_enabled(enabled, Button::new(text));
+            if button.on_hover_text(hint).clicked() {
+                self.start_xml(ui, which);
+            }
         }
     }
 
@@ -1001,7 +1037,7 @@ impl Rois {
         let place = canvas.place.clone();
         let files = rfd::AsyncFileDialog::new()
             .set_title("ROI files of Horos, for the image that is shown")
-            .add_filter("ROIs of Horos", &["roi", "rois_series"])
+            .add_filter("ROIs of Horos", &["roi", "rois_series", "xml"])
             .pick_files();
         let view = self.view;
         self.on_thread("roi-dialog", move |bus| {
@@ -1033,7 +1069,8 @@ impl Rois {
             let keyed = places.iter().map(|p| (self.images.key(p), p.clone()));
             Some(keyed.collect())
         });
-        self.ask(Job::Open(key, place, series, paths));
+        let style = self.editor.settings.style.clone();
+        self.ask(Job::Open(key, place, series, paths, style));
     }
 
     pub(super) fn files_opened(&mut self, result: Result<horos_file::Opened, String>) {
@@ -1044,6 +1081,12 @@ impl Rois {
                 return;
             }
         };
+        if !opened.offered.is_empty() {
+            match &mut self.offered {
+                Some(before) => before.add(opened.offered),
+                none => *none = Some(opened.offered),
+            }
+        }
         if opened.rois.is_empty() {
             self.notes.extend(opened.notes);
             return;
@@ -1053,10 +1096,15 @@ impl Rois {
             return;
         }
         self.notes.extend(opened.notes);
+        self.add_opened(opened.rois);
+    }
+
+    /// As one step.
+    pub(super) fn add_opened(&mut self, rois: Vec<(ImageKey, Roi)>) {
         // What is half drawn is given up, and the new ones can be moved at once.
         self.set_tool(Some(viewer_roi_tools::Tool::Select));
         let add = |(image, roi)| viewer_roi_tools::Change::Add { image, roi };
-        match self.document.apply(opened.rois.into_iter().map(add)) {
+        match self.document.apply(rois.into_iter().map(add)) {
             Ok(applied) => {
                 let text = "This step is too large to be undone.";
                 self.notes
@@ -1086,8 +1134,7 @@ impl Rois {
                 return;
             }
         };
-        self.for_horos = Some(order);
-        let (title, kind, ending) = if whole_series {
+        let texts = if whole_series {
             (
                 "Save All ROIs of this Series",
                 "ROIs of a series",
@@ -1096,6 +1143,58 @@ impl Rois {
         } else {
             ("Save Selected ROI(s)", "ROIs of an image", "roi")
         };
+        self.ask_for_path(order, texts);
+    }
+
+    /// "Export to XML" of the ROI window of Horos.
+    pub(super) fn start_xml(&mut self, ui: &Ui, which: Exported) {
+        self.finish_form();
+        match self.for_xml(which) {
+            Ok(order) => {
+                // Seen before the file is written.
+                let title = "Export to XML, with the names and comments of the ROIs";
+                self.ask_for_path(order, (title, "XML with ROIs", "xml"));
+            }
+            Err(why) => self.tell(ui, why),
+        }
+    }
+
+    pub(super) fn for_xml(&mut self, which: Exported) -> Result<horos_file::Order, &'static str> {
+        let ids = self.selected();
+        let name = ids.first().and_then(|id| self.document.get(*id));
+        let name = name.map(|r| r.name.clone());
+        if which != Exported::Series && name.is_none() {
+            return Err("Select an ROI first.");
+        }
+        if let ([_], Exported::Selected) = (&ids[..], which) {
+            return Ok(horos_file::Order {
+                xml: true,
+                ..self.selected_for_horos()?
+            });
+        }
+        let mut order = self.series_for_horos()?;
+        order.xml = true;
+        let mut left = false;
+        for image in &mut order.images {
+            let rois = self.document.rois(image.key);
+            let rois = rois.filter(|(id, roi)| match which {
+                Exported::Selected => ids.contains(id),
+                Exported::Named => Some(&roi.name) == name.as_ref(),
+                Exported::Series => true,
+            });
+            image.rois = rois.map(|r| Arc::clone(r.1)).collect();
+            left |= !image.rois.is_empty();
+        }
+        left.then_some(order)
+            .ok_or("The selected ROIs are not in the series that is shown.")
+    }
+
+    fn ask_for_path(
+        &mut self,
+        order: horos_file::Order,
+        (title, kind, ending): (&'static str, &'static str, &'static str),
+    ) {
+        self.for_horos = Some(order);
         let name = rfd::AsyncFileDialog::new()
             .set_title(title)
             .add_filter(format!("{kind}, for Horos"), &[ending])
@@ -1133,6 +1232,7 @@ impl Rois {
         Ok(horos_file::Order {
             images: vec![image],
             whole_series: false,
+            xml: false,
         })
     }
 
@@ -1156,12 +1256,20 @@ impl Rois {
         Ok(horos_file::Order {
             images,
             whole_series: true,
+            xml: false,
         })
     }
 
     /// All ROIs of the series, without a dialog, for `--flow`.
     pub fn save_for_horos(&mut self, path: PathBuf) -> Result<(), String> {
         self.for_horos = Some(self.series_for_horos()?);
+        self.write_for_horos(Some(path));
+        Ok(())
+    }
+
+    /// As XML, for `--flow`.
+    pub fn save_xml(&mut self, path: PathBuf) -> Result<(), String> {
+        self.for_horos = Some(self.for_xml(Exported::Series)?);
         self.write_for_horos(Some(path));
         Ok(())
     }
@@ -1213,6 +1321,7 @@ impl Rois {
         self.calibrate_window(ui);
         self.pixels_window(ui);
         self.graph_windows(ui);
+        self.offered_window(ui);
         *settings != before
     }
 }

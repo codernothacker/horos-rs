@@ -70,7 +70,9 @@ pub use profile::{Profile, Sample, profile};
 pub use roi::Roi;
 pub use shape::{Flip, Hit, HitParams, Point, Shape, axes, hit_test};
 pub use spline::CURVE_TOLERANCE;
-pub use stats::{Channel, Histogram, HistogramSpec, Stats, StatsError, histogram, statistics};
+pub use stats::{
+    Channel, Histogram, HistogramSpec, Stats, StatsError, histogram, pixel_values, statistics,
+};
 pub use trace::{outlines, with_holes};
 pub use ultrasound::UsSpacingError;
 pub use volume::{

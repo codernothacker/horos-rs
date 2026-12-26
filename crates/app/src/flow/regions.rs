@@ -233,9 +233,53 @@ pub fn steps() -> Steps {
             },
             |stage, app| kinds(stage, app, &["Brush", "Open polygon"]),
         ),
+        act(
+            "exported-to-xml",
+            |stage, app, _| {
+                let path = xml(stage);
+                stage.view_mut(app)?.rois_mut().save_xml(path)
+            },
+            |stage, app| {
+                let there = xml(stage).is_file();
+                told(stage, app, "exported to XML")?;
+                there.then_some(()).ok_or("there is no file".into())
+            },
+        ),
+        act(
+            "xml-loaded-again",
+            |stage, app, _| {
+                let path = xml(stage);
+                let rois = stage.view_mut(app)?.rois_mut();
+                rois.forget_notes();
+                rois.open_files(vec![path]);
+                Ok(())
+            },
+            |stage, app| match stage.view(app).and_then(|v| v.rois().offered_rois()) {
+                Some(4) => Ok(()),
+                n => Err(format!("{n:?} ROIs are offered")),
+            },
+        ),
     ];
     steps.extend(more);
+    widths(&mut steps);
+    let last: Steps = vec![act(
+        "xml-is-added",
+        |stage, app, _| {
+            stage.view_mut(app)?.rois_mut().add_offered();
+            Ok(())
+        },
+        |stage, app| {
+            // Horos makes polygons of all outlines.
+            let polygon = "Closed polygon";
+            kinds(stage, app, &["Brush", "Open polygon", polygon, polygon])
+        },
+    )];
+    steps.extend(last);
     steps
+}
+
+fn xml(stage: &Stage) -> PathBuf {
+    stage.dir.join("made-up.xml")
 }
 
 fn file(stage: &Stage) -> PathBuf {

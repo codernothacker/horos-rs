@@ -70,6 +70,7 @@ mod time;
 mod time_tests;
 mod values;
 mod worker;
+mod xml_file;
 
 #[cfg(test)]
 pub use by_hand::Calibration;
@@ -198,6 +199,8 @@ pub struct Label {
 pub struct Rois {
     view: ViewId,
     bus: Bus,
+    /// ROIs of XML files that the user has not added yet.
+    offered: Option<xml_file::Offered>,
     /// Where the last short note was.
     said_at: Option<Rect>,
     /// The tile that commands without a pointer are for.
@@ -409,6 +412,7 @@ impl Rois {
             graphs: [None, None],
             marked: None,
             said_at: None,
+            offered: None,
             for_horos: None,
             jobs: 0,
             rows: list::Rows::default(),

@@ -225,6 +225,19 @@ pub fn statistics(shape: &Shape, frame: &Frame, channel: Channel) -> Result<Stat
     })
 }
 
+/// The values themselves, row after row, of the same pixels as [`statistics`]. Empty for shapes
+/// without area.
+pub fn pixel_values(
+    shape: &Shape,
+    frame: &Frame,
+    channel: Channel,
+) -> Result<Vec<f32>, StatsError> {
+    let values = Values::new(shape, frame, channel)?;
+    let mut all = Vec::new();
+    values.for_each(|v| all.push((f64::from(v) / values.scale) as f32));
+    Ok(all)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HistogramSpec {
     /// 1 to 65536.

@@ -45,7 +45,7 @@ const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Entries of the menu bar without a key in this program: the menus that they are in, and
 /// their name there. Only words of the program, as names of studies are in menus as well.
-pub const FUNCTIONS: [(&str, &[&str], &str); 28] = [
+pub const FUNCTIONS: [(&str, &[&str], &str); 31] = [
     ("menu.patient.next", &["2D Viewer"], "Next Patient"),
     ("menu.patient.before", &["2D Viewer"], "Previous Patient"),
     ("menu.mpr", &["3D Viewer"], "3D MPR"),
@@ -58,6 +58,21 @@ pub const FUNCTIONS: [(&str, &[&str], &str); 28] = [
     ("menu.roi.info", &["ROI"], "Display Info"),
     ("menu.roi.show", &["ROI"], "Display ROIs"),
     ("menu.roi.import", &["ROI"], "Import ROI(s)\u{2026}"),
+    (
+        "menu.roi.xml_selected",
+        &["ROI", "Save ROIs for Horos"],
+        "Export Selected ROI(s) to XML\u{2026}",
+    ),
+    (
+        "menu.roi.xml_named",
+        &["ROI", "Save ROIs for Horos"],
+        "Export ROIs of this Name to XML\u{2026}",
+    ),
+    (
+        "menu.roi.xml_series",
+        &["ROI", "Save ROIs for Horos"],
+        "Export All ROIs of this Series to XML\u{2026}",
+    ),
     (
         "menu.roi.table",
         &["ROI"],

@@ -163,6 +163,11 @@ path = "targets/albums.rs"
 test = false
 
 [[bin]]
+name = "roi_xml"
+path = "targets/roi_xml.rs"
+test = false
+
+[[bin]]
 name = "fetch_http"
 path = "targets/fetch_http.rs"
 test = false

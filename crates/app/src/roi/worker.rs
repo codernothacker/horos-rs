@@ -18,7 +18,7 @@ use viewer_engine::{CancelToken, FrameSource, LoadedFrame};
 use viewer_library::{ImageId, SeriesId};
 use viewer_roi::{Channel, Roi, SeriesVolume, volume_over_series};
 use viewer_roi_store::{CsvOptions, Version};
-use viewer_roi_tools::{ImageKey, RoiId};
+use viewer_roi_tools::{ImageKey, RoiId, Style};
 use viewer_types::PlaneGeometry;
 
 /// The first number is that of the state of the study that the answer belongs to.
@@ -77,6 +77,7 @@ pub enum Job {
         Place,
         Option<Vec<(ImageKey, Place)>>,
         Vec<PathBuf>,
+        Style,
     ),
     Graph(
         graphs::Kind,
@@ -198,10 +199,11 @@ fn run(job: Job, store: &Store, shared: &Shared, images: &films::Source) -> Opti
             let order = Order::read(&store.library, store.study);
             Some(Answer::Order(order.map(Arc::new)))
         }
-        Job::Open(key, place, series, paths) => {
+        Job::Open(key, place, series, paths, style) => {
             let facts = Facts::read(key, &place, images);
             let series = series.as_deref();
-            let opened = facts.map(|facts| horos_file::open(&paths, key, &facts, series, images));
+            let opened =
+                facts.map(|facts| horos_file::open(&paths, key, &facts, series, images, &style));
             Some(Answer::Opened(opened))
         }
         Job::Graph(kind, roi, place, frame, wish) => {
