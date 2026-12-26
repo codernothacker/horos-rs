@@ -85,7 +85,12 @@ pub struct StudyRow {
     pub study_instance_uid: Option<String>,
     /// Studies of one patient share this id, also when the user has joined several, see
     /// [`crate::Library::join_patients`]. Name, ID, birth date and sex are those of this study.
+    /// For what is listed and opened together.
     pub patient: PatientId,
+    /// The patient as the files of this study name it: another one for each name, ID and birth
+    /// date, also of patients that were joined. For all that puts images of several studies
+    /// into one image or file, as that has the name of only one of them.
+    pub patient_in_files: PatientId,
     /// As in the file (`Family^Given=...`), see [`crate::display_name`].
     pub patient_name: String,
     pub patient_id: String,

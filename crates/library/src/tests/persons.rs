@@ -79,6 +79,9 @@ fn joined_patients_are_one_and_keep_their_own_names() {
     let history = l.studies_of_patient(id(l, 1)).unwrap();
     assert_eq!(uids(&history), ["1.2", "1.1"]);
     assert_eq!(history[0].patient, history[1].patient);
+    assert_ne!(history[0].patient_in_files, history[1].patient_in_files);
+    let own = l.spellings(id(l, 2)).unwrap()[0].patient;
+    assert_eq!(row(l, 2).patient_in_files, own);
     // Nothing else of the rows is different.
     for (n, old) in (1..).zip(&before) {
         let now = row(l, n);

@@ -535,7 +535,7 @@ static ROW: LazyLock<String> = LazyLock::new(|| {
             (SELECT count(*) FROM conflict c JOIN image i ON i.id = c.image WHERE i.study = s.id),
             s.date_added, ifnull(s.performing, ''), ifnull(s.study_id, ''), {ALBUMS},
             {two}, {three}, {four},
-            (SELECT count(*) - 1 FROM patient q WHERE q.person = p.person)
+            (SELECT count(*) - 1 FROM patient q WHERE q.person = p.person), p.id
          FROM study s JOIN patient p ON p.id = s.patient,
             (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
              FROM image WHERE study = ?1) c
@@ -604,5 +604,6 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         merged_patients: false,
         // Without a number nothing is counted.
         other_spellings: r.get::<_, i64>(31)?.max(0) as u32,
+        patient_in_files: r.get(32)?,
     })
 }

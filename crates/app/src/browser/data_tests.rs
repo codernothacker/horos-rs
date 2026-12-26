@@ -101,6 +101,27 @@ fn a_question_about_studies_that_changed_merges_nothing() {
     );
 }
 
+/// The parts of a study go on saying whose files they are, also when the patients were joined.
+#[test]
+fn a_part_of_a_joined_patient_is_still_marked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    let ids: Vec<StudyId> = (0..2).map(|i| study(&mut p, i)).collect();
+    let lib = library(&mut p);
+    let patient = |s: &StudyId| lib.spellings(*s).unwrap()[0].patient;
+    let patients: Vec<_> = ids.iter().map(patient).collect();
+    lib.join_patients(&patients).unwrap();
+    lib.merge_studies(ids[0], &[ids[1]]).unwrap();
+    app(&mut p).request(crate::feature::Request::LibraryChanged);
+    until(&mut p, "one study", |a| a.browser.total() == Some(1));
+    select(&mut p, &[0]);
+    app(&mut p).browser.show_merged();
+    idle(&mut p);
+    p.run_steps(3);
+    let id = lib.separate_study(ids[1]).unwrap().unwrap().patient_id;
+    p.get_by_label_contains(&format!("its files say otherwise: ID {id}"));
+}
+
 /// Regions on a merged study are kept with the study of their images, so they are still
 /// there when it is taken apart.
 #[test]
