@@ -89,6 +89,8 @@ pub struct Title {
     pub other: f32,
     /// Of merged studies: each image says itself which study and whose it is.
     pub by_image: bool,
+    /// The images differ by their series and not by the day, so that is large.
+    pub series_first: bool,
 }
 
 impl Title {
@@ -533,11 +535,24 @@ impl ImageText<'_> {
             top += height;
         }
 
+        let series_first = title.series_first && !self.series.trim().is_empty();
         // When, at the other side, or below where both have no room.
         let mut left = inner.left();
         let mut room = whole;
         if !self.repeated {
-            let day = line(&title.title, large, Weight::Bold, white, whole - 24.0);
+            let day = if series_first {
+                let large = large * 0.8;
+                let wide = |words: &str| {
+                    let galley = line(words, large, Weight::Bold, white, f32::INFINITY);
+                    galley.size().x
+                };
+                // Beside the name, when at least half of the width is left there.
+                let room = (whole - widest - 52.0).max(whole * 0.5).min(whole - 24.0);
+                let series = without_middle(&self.series, room, wide);
+                line(&series, large, Weight::Bold, white, whole - 24.0)
+            } else {
+                line(&title.title, large, Weight::Bold, white, whole - 24.0)
+            };
             let dot = (large * 0.24).max(3.5);
             left += 2.0 * dot + large * 0.4;
             let beside = (widest + day.size().x + 48.0).max(title.other)
@@ -686,11 +701,16 @@ impl ImageText<'_> {
                 "Today" => format!("{}, ", title.day),
                 _ => String::new(),
             };
+            // The one of both that is not large.
+            let small = match series_first {
+                true => title.title.as_str(),
+                false => self.series.as_str(),
+            };
             let wide = |words: &str| {
                 let galley = line(words, body, Weight::Medium, dim, f32::INFINITY);
                 galley.size().x
             };
-            let series = without_middle(&self.series, room - wide(&day), wide);
+            let series = without_middle(small, room - wide(&day), wide);
             more.push(day + &series);
             let time = annotation_field(AnnotationField::ImageTime, &input);
             let day = self.header.file.study_date.as_deref().unwrap_or_default();

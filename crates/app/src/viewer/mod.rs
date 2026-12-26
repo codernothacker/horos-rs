@@ -1121,6 +1121,10 @@ impl StudyView {
             color: look::of_study(cx.place),
             other: 0.0,
             by_image: self.row.as_ref().is_some_and(|r| r.merged_count > 0),
+            series_first: self.tiles.len() > 1
+                && self.enlarged.is_none()
+                && cx.pair.is_none()
+                && self.row.as_ref().is_none_or(|r| r.merged_count == 0),
         }
     }
 

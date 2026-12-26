@@ -55,6 +55,23 @@ pub fn has_area(shape: &Shape) -> bool {
     values::shows_pixels(shape) && !matches!(shape, Shape::Point(_))
 }
 
+/// The first value without its name, when the ROI is called the same.
+fn once<'a>(name: &str, value: &'a str) -> &'a str {
+    match value.strip_prefix(name) {
+        Some(rest) if !name.is_empty() && rest.starts_with(' ') => rest.trim_start(),
+        _ => value,
+    }
+}
+
+#[test]
+fn the_kind_is_told_once() {
+    assert_eq!(once("Length", "Length 2.561 cm"), "2.561 cm");
+    assert_eq!(once("Cobb angle", "Cobb angle 29.8\u{b0}"), "29.8\u{b0}");
+    assert_eq!(once("Lesion", "Length 2.561 cm"), "Length 2.561 cm");
+    assert_eq!(once("Len", "Length 2.561 cm"), "Length 2.561 cm");
+    assert_eq!(once("", "Area 1 cm\u{b2}"), "Area 1 cm\u{b2}");
+}
+
 impl Rois {
     fn rows(&mut self) {
         let of = (self.document.revision(), self.ordered);
@@ -189,6 +206,7 @@ impl Rois {
         };
         // A name can have several lines.
         let name = name.lines().next().unwrap_or_default();
+        let short = once(name, short);
         response.widget_info(|| {
             let text = format!("{name}, {short}, {place}");
             egui::WidgetInfo::selected(egui::Role::Button, true, on, text)

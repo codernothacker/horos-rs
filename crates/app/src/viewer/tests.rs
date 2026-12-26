@@ -541,6 +541,7 @@ fn corner_text_never_meets() {
         color: crate::look::NOW,
         other: 0.0,
         by_image: false,
+        series_first: false,
     };
     let levels = [false, true].map(|hide| [false, true].map(|simple| (hide, simple)));
     for (hide_identity, simple) in levels.into_iter().flatten() {
@@ -1317,6 +1318,36 @@ fn dates_have_the_same_size_in_all_tiles() {
         });
         let heights: Vec<f32> = heights.collect();
         assert_eq!(heights[0], heights[1], "{width} points");
+    }
+}
+
+/// The tiles of one study differ by their series, so its name is larger than the date there.
+#[test]
+fn the_series_is_large_beside_others_of_its_study() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, opposite);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0190");
+    let id = view(app(&mut p)).unwrap().id;
+    p.set_size(vec2(1600.0, 900.0));
+    for (columns, larger) in [(1, false), (2, true)] {
+        app(&mut p).set_layout(id, 1, columns);
+        p.run_steps(4);
+        until(&mut p, "images", |a| view(a).unwrap().settled());
+        p.run_steps(2);
+        let content = content(&mut p);
+        let series = crate::browser::series_title(&content.row);
+        let written = &content.cells()[0].written;
+        let height = |words: &str| {
+            let found = written.iter().find(|w| w.0.contains(words));
+            found
+                .unwrap_or_else(|| panic!("{words}: {written:?}"))
+                .1
+                .height()
+        };
+        let (series, day) = (height(&series), height("April 2026"));
+        assert_eq!(series > day * 1.2, larger, "{series} {day}");
+        assert_eq!(day > series * 1.2, !larger, "{series} {day}");
     }
 }
 
