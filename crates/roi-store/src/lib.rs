@@ -42,6 +42,7 @@ mod color;
 mod copies;
 mod csv;
 mod data;
+mod earlier;
 mod geometry;
 mod horos;
 mod measure;
@@ -57,6 +58,7 @@ mod version;
 pub use codes::Code;
 pub use copies::{Preview, RoiCopies, RoiCopy, StoredObject, Summary};
 pub use csv::{CsvOptions, csv};
+pub use earlier::restore_later_kinds;
 pub use measure::{Measurement, measurements};
 pub use model::{
     Header, ImageRef, ImageRois, RoiEntry, RoiSet, Software, SourceImage, Timestamp, ValueUnit,

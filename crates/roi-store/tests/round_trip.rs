@@ -6,8 +6,8 @@ use dicom_dictionary_std::tags;
 use viewer_dicom_core::DicomFile;
 use viewer_roi::{Channel, Mask, Point, Roi, Shape};
 use viewer_roi_store::{
-    CsvOptions, Fidelity, ImageRois, Origin, Problem, RoiEntry, RoiSet, SaveError, SourceImage,
-    csv, lineages,
+    CsvOptions, Fidelity, ImageRois, Origin, Problem, RoiEntry, RoiSet, SaveError, Saved,
+    SourceImage, Version, csv, lineages,
 };
 
 fn p(x: f64, y: f64) -> Point {
@@ -782,7 +782,7 @@ fn axes_and_perpendiculars_have_their_lengths() {
     let saved = save(&set);
     // Programs that do not know them read the lines.
     let version = DicomFile::from_bytes(saved.report.bytes.clone()).unwrap();
-    assert_eq!(text_of(version.data_set(), Tag(0x0079, 0x1000)), "3");
+    assert_eq!(text_of(version.data_set(), Tag(0x0079, 0x1000)), "1");
     let written = graphics(&saved.report.bytes);
     let written: Vec<Vec<f32>> = written.into_iter().map(|g| g.1).collect();
     let expected: [&[f32]; 5] = [
@@ -825,4 +825,150 @@ fn axes_and_perpendiculars_have_their_lengths() {
         "{}",
         lines[2]
     );
+}
+
+/// A version that follows others.
+fn next(set: &RoiSet, before: &[Version], second: u8) -> Saved {
+    viewer_roi_store::save(set, before, &software(), now(second)).unwrap()
+}
+
+/// What a program reads and writes that does not know bone axes and perpendiculars.
+fn as_earlier(bytes: &[u8]) -> Vec<u8> {
+    edit(bytes, |obj| {
+        obj.remove_element(Tag(0x0079, 0x1002));
+        obj.remove_element(Tag(0x0079, 0x1003));
+    })
+}
+
+#[test]
+fn an_earlier_program_in_between_loses_nothing() {
+    use viewer_roi_store::restore_later_kinds;
+    let file = ct(1, 40, 30);
+    let mut rois: Vec<Roi> = [
+        Shape::Oval {
+            center: p(20.0, 12.0),
+            rx: 6.0,
+            ry: 3.0,
+        },
+        // Its second axis leaves the image.
+        Shape::Axis([p(2.0, 2.0), p(10.0, 2.0), p(10.0, 26.0), p(2.0, 26.0)]),
+        Shape::Perpendicular {
+            line: [p(2.0, 5.0), p(34.0, 5.0)],
+            ends: [p(6.0, 25.0), p(14.0, 1.0)],
+            aspect: 2.0 / 3.0,
+        },
+    ]
+    .map(Roi::new)
+    .to_vec();
+    for (i, roi) in rois.iter_mut().enumerate() {
+        roi.name = format!("ROI {i}");
+        roi.color = [0.25, 0.5, i as f32 / 4.0];
+        roi.thickness = 3.0;
+    }
+    let entries = rois.iter().cloned().map(RoiEntry::from).collect();
+    let first = save(&set(vec![(&file, 0, entries)]));
+
+    // It shows the oval as it was drawn, and lines.
+    let seen = load_with(as_earlier(&first.report.bytes), &first);
+    let there: Vec<_> = seen.images[0].rois.iter().map(|r| r.fidelity).collect();
+    let lines = [Fidelity::PublicOnly; 5];
+    assert_eq!(there, [&[Fidelity::Exact][..], &lines].concat());
+    assert_eq!(seen.images[0].rois[0].roi, rois[0]);
+
+    // It saves all of it, after something was done there.
+    type Done = fn(&mut Vec<RoiEntry>);
+    let in_between = |done: Done| {
+        let entry = |r: &viewer_roi_store::LoadedRoi| RoiEntry {
+            uid: r.uid.clone(),
+            ..RoiEntry::from(r.roi.clone())
+        };
+        let mut entries = seen.images[0].rois.iter().map(entry).collect();
+        done(&mut entries);
+        let saved = next(
+            &set(vec![(&file, 0, entries)]),
+            std::slice::from_ref(&seen.version),
+            2,
+        );
+        let new = load_with(as_earlier(&saved.report.bytes), &saved);
+        let mut reports = vec![load(&first), new];
+        let sets = lineages(
+            &reports
+                .iter()
+                .map(|r| r.version.clone())
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!((sets.len(), sets[0].heads.as_slice()), (1, &[1][..]));
+        let restored = restore_later_kinds(&mut reports, &sets[0]);
+        let rois = &reports[1].images[0].rois;
+        let rois: Vec<Roi> = rois.iter().map(|r| r.roi.clone()).collect();
+        (restored, rois)
+    };
+    assert_eq!(in_between(|_| ()), (2, rois.clone()));
+    // Something else is new, and a name and a colour are others.
+    let (restored, now) = in_between(|all| {
+        all.push(Roi::new(Shape::Point(p(3.0, 3.0))).into());
+        all[1].roi.name = "Femur".into();
+        all[1].roi.color = [1.0, 0.0, 0.0];
+    });
+    assert_eq!((restored, now.len()), (2, 4));
+    let mut axis = rois[1].clone();
+    axis.name = "Femur".into();
+    axis.color = [1.0, 0.0, 0.0];
+    assert_eq!(now[..3], [rois[0].clone(), axis, rois[2].clone()]);
+    // A line that was moved or deleted there stays so.
+    let (restored, now) = in_between(|all| {
+        all[2].roi.shape = all[2].roi.shape.translated(1.0, 0.0);
+        all.remove(5);
+    });
+    assert_eq!((restored, now.len()), (0, 5));
+    let (restored, now) = in_between(|all| {
+        all.drain(1..3);
+    });
+    assert_eq!((restored, now), (1, vec![rois[0].clone(), rois[2].clone()]));
+
+    // This program knows them, so what it has deleted is gone.
+    let mut oval = load(&first).images[0].rois[0].clone();
+    let entry = RoiEntry {
+        uid: oval.uid.take(),
+        ..RoiEntry::from(oval.roi)
+    };
+    let version = load(&first).version;
+    let second = next(&set(vec![(&file, 0, vec![entry])]), &[version], 2);
+    let mut reports = vec![load(&first), load(&second)];
+    let sets = lineages(
+        &reports
+            .iter()
+            .map(|r| r.version.clone())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(restore_later_kinds(&mut reports, &sets[0]), 0);
+    assert_eq!(reports[1].images[0].rois.len(), 1);
+}
+
+/// Kinds of a program that is newer than this one.
+#[test]
+fn later_kinds_that_are_not_known_are_lines() {
+    let file = ct(1, 40, 30);
+    let axis = Shape::Axis([p(2.0, 2.0), p(10.0, 2.0), p(10.0, 26.0), p(2.0, 26.0)]);
+    let rois = [axis, Shape::Point(p(4.0, 5.0))].map(|s| Roi::new(s).into());
+    let saved = save(&set(vec![(&file, 0, rois.to_vec())]));
+    let with = |element, value: &str| {
+        let value = PrimitiveValue::U8(value.as_bytes().to_vec().into());
+        let tag = Tag(0x0079, element);
+        load_with(
+            edit(&saved.report.bytes, |o| put(o, tag, VR::OB, value)),
+            &saved,
+        )
+    };
+    let all = |r: &viewer_roi_store::Report| {
+        let rois = r.images[0].rois.iter();
+        rois.map(|r| r.fidelity).collect::<Vec<_>>()
+    };
+    use Fidelity::{Exact, NewerFormat, PublicOnly};
+    let newer = with(0x1002, "2 ");
+    assert_eq!(all(&newer), [NewerFormat, NewerFormat, Exact]);
+    assert!(newer.problems.is_empty());
+    let damaged = with(0x1003, "{}");
+    assert_eq!(all(&damaged), [PublicOnly, PublicOnly, Exact]);
+    assert_eq!(damaged.problems, [Problem::PrivateDamaged]);
 }

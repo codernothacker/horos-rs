@@ -187,7 +187,7 @@ pub(crate) fn write(context: Context, before: &[Version]) -> Result<Saved, SaveE
             .collect(),
     };
     let mut report = sr::write(&context, &items, &segments, before);
-    private::write(&mut report, &block).map_err(|e| SaveError::Write(e.to_string()))?;
+    private::write(&mut report, block).map_err(|e| SaveError::Write(e.to_string()))?;
     // Curves with more than 8191 points do not fit Explicit VR.
     let long = items.iter().flat_map(|i| &i.graphics);
     let long = long.map(|g| g.points.len() * 8).max().unwrap_or(0) > MAX_SHORT_VALUE;

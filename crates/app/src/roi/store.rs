@@ -25,7 +25,7 @@ use viewer_roi::horos::ConvertError;
 use viewer_roi::{Channel, Roi, Stats};
 use viewer_roi_store::{
     CsvOptions, Fidelity, ImageRois, Origin, Problem, Report, RoiEntry, RoiError, RoiSet, Software,
-    Timestamp, Version, csv, is_roi_file, lineages, read, save,
+    Timestamp, Version, csv, is_roi_file, lineages, read, restore_later_kinds, save,
 };
 use viewer_roi_tools::{ImageKey, RoiId};
 use viewer_types::FrameRef;
@@ -357,7 +357,7 @@ impl Store {
     }
 
     /// Takes the newest version of each set.
-    fn sort_out(&self, reports: Vec<Report>, files: &Files, out: &mut Loaded) {
+    fn sort_out(&self, mut reports: Vec<Report>, files: &Files, out: &mut Loaded) {
         let versions: Vec<Version> = reports.iter().map(|r| r.version.clone()).collect();
         let mut finder = Finder {
             files,
@@ -367,7 +367,9 @@ impl Store {
         };
         let mut told = Told::default();
         let mut choices: Vec<Choice> = Vec::new();
+        let mut restored = 0;
         for set in lineages(&versions) {
+            restored += restore_later_kinds(&mut reports, &set);
             out.before
                 .extend(set.heads.iter().map(|i| versions[*i].clone()));
             let mut heads = Vec::new();
@@ -387,6 +389,13 @@ impl Store {
             }
         }
         out.choices = choices;
+        if restored > 0 {
+            let what = count(restored, "ROI is", "ROIs are");
+            out.notes.push(format!(
+                "{what} here as drawn. An earlier release of this program had saved only the \
+                 lines of it."
+            ));
+        }
         out.left_out = finder.missing + told.lost;
         if finder.missing > 0 {
             let text = "on an image that is not in the library, so nothing is shown of";
