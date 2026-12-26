@@ -1063,6 +1063,11 @@ impl Scene {
                     && self.cuts_are_shown())
     }
 
+    /// A click is on its way through the volume.
+    pub fn is_picking(&self) -> bool {
+        self.picking.is_some()
+    }
+
     /// What was asked for last is on the screen, perhaps as a draft that is marked as one.
     pub fn answered(&self, needs_gpu: bool) -> bool {
         self.settled(needs_gpu)

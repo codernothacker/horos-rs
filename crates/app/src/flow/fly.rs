@@ -124,6 +124,13 @@ pub fn steps() -> Steps {
 /// The width of the main window. A small screen may not have room for the widest one.
 pub struct Size(pub f32);
 
+impl Size {
+    pub fn is_there(&self, app: &App) -> bool {
+        let width = app.width_in_points();
+        (width - self.0).abs() < 40.0 || (self.0 > 1000.0 && width > 1000.0)
+    }
+}
+
 impl Step for Size {
     fn resizes(&self) -> bool {
         true
@@ -156,8 +163,7 @@ impl Step for Size {
     ) -> Result<bool, String> {
         let width = app.width_in_points();
         stage.note = Some(format!("{width:.0} points wide"));
-        let there = (width - self.0).abs() < 40.0 || (self.0 > 1000.0 && width > 1000.0);
-        Ok(there && stage.settled(app))
+        Ok(self.is_there(app) && stage.settled(app))
     }
 }
 

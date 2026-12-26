@@ -23,6 +23,58 @@ const BALL_B: Vec3 = [32.0, 25.0, 96.0];
 /// What happens in each frame.
 type Frames = Vec<Vec<Event>>;
 
+/// Its full picture is waited for everywhere, in a window of 1000 points.
+const FULL_PICTURE: &str = "first-look";
+
+/// The processor needs minutes for each full rendering, and what the hand did can be seen in a
+/// draft, which says that it is one. A graphics card finishes every picture.
+fn is_enough(stage: &Stage, app: &mut App) -> bool {
+    let software = app.features.volume3d.gfx.as_ref();
+    if !software.is_some_and(|g| g.is_software()) {
+        return stage.settled(app);
+    }
+    stage.answered(app) && scene(app, TAB).is_ok_and(|s| !s.is_picking())
+}
+
+/// [`Size`] with the same patience.
+struct Wide(Size);
+
+impl Step for Wide {
+    fn resizes(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> String {
+        self.0.name()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        self.0.limit()
+    }
+
+    fn begin(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        self.0.begin(stage, app, ctx)
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(self.0.done(stage, app, ctx)? || self.0.is_there(app) && is_enough(stage, app))
+    }
+}
+
 struct Hand {
     name: &'static str,
     act: fn(&mut Stage, &mut App, &egui::Context) -> Result<Frames, String>,
@@ -77,7 +129,11 @@ impl Step for Hand {
             return Ok(false);
         }
         let small = scene(app, TAB).is_ok_and(|s| s.small.is_busy());
-        Ok(stage.settled(app) && !small)
+        let shown = match self.name {
+            FULL_PICTURE => stage.settled(app),
+            _ => is_enough(stage, app),
+        };
+        Ok(shown && !small)
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
@@ -239,9 +295,9 @@ impl Step for Open {
 }
 
 pub fn steps() -> Steps {
-    let size = |wide| -> Box<dyn Step> { Box::new(Size(wide)) };
+    let size = |wide| -> Box<dyn Step> { Box::new(Wide(Size(wide))) };
     vec![
-        size(1600.0),
+        size(1000.0),
         Box::new(Pick("EX-4600")),
         Box::new(OpenStudy {
             place: 0,
@@ -264,7 +320,7 @@ pub fn steps() -> Steps {
             Command::OpenVolume(p, false)
         })),
         hand(
-            "first-look",
+            FULL_PICTURE,
             |_, app, _| {
                 let s = scene(app, TAB)?;
                 s.begin_afresh();
@@ -279,6 +335,7 @@ pub fn steps() -> Steps {
                 is(cube.top() > 40.0, "the cube is on the name")
             },
         ),
+        size(1600.0),
         hand(
             "presets-with-pictures",
             |_, _, ctx| {
