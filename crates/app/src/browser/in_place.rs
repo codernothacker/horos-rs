@@ -224,6 +224,11 @@ impl Browser {
         }
     }
 
+    /// For `--flow`: a comment is being written in its cell.
+    pub fn is_writing(&self) -> bool {
+        self.in_place.is_writing()
+    }
+
     pub fn is_saving_text(&self) -> bool {
         self.in_place.last_text && !self.changes.is_empty()
     }
