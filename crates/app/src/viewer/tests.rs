@@ -1310,6 +1310,50 @@ fn dates_have_the_same_size_in_all_tiles() {
     }
 }
 
+/// The bar leaves it out only where the image that is used says it.
+#[test]
+fn the_name_is_on_the_image_or_in_the_bar() {
+    use super::settings::Annotations;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let row = view(app(&mut p)).unwrap().row.clone().unwrap();
+    let name = viewer_engine::person_name(&row.patient_name);
+    assert!(!name.is_empty());
+    let bar = |p: &mut Program| {
+        p.run_steps(4);
+        let screen = p.ctx.content_rect();
+        let id = view(app(p)).unwrap().id;
+        let place = egui::Id::unique(("floats", id, "patient"));
+        let place = p.ctx.memory(|m| m.area_rect(place)).unwrap();
+        let shapes = p.output().shapes.iter();
+        let texts = shapes.filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if place.contains(t.pos) => Some(t.galley.text().to_owned()),
+            _ => None,
+        });
+        let texts: Vec<_> = texts.collect();
+        assert!(!texts.is_empty(), "{place} {screen}");
+        texts.join(" ").contains(&name)
+    };
+    for (level, expected) in [
+        (Annotations::None, (true, false)),
+        (Annotations::Graphic, (true, false)),
+        // Without the name everywhere, by choice.
+        (Annotations::Basic, (false, false)),
+        (Annotations::Simple, (false, true)),
+        (Annotations::Full, (false, true)),
+    ] {
+        app(&mut p).settings_mut().viewer.set_level(level);
+        let bar = bar(&mut p);
+        let written = view(app(&mut p)).unwrap().active().unwrap().cells()[0]
+            .written
+            .iter()
+            .any(|w| w.0.contains(&name));
+        assert_eq!((bar, written), expected, "{level:?}");
+    }
+}
+
 /// On the smallest tiles as well, and with every text shown.
 #[test]
 fn the_whole_name_is_readable_everywhere() {

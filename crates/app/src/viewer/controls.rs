@@ -3,6 +3,7 @@
 //! and what of the images they leave free.
 
 use super::mouse::MouseTool;
+use super::settings::{Annotations, Settings};
 use super::toolbar::{DOCK, InDock};
 use super::true_size::PIXEL_BY_PIXEL;
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
@@ -453,7 +454,7 @@ impl StudyView {
         let float = self.float("patient", at, Align2::LEFT_TOP);
         let who = self.identity(cx.settings.hide_identity);
         let spoken = format!("{}, {}", who.0, who.1);
-        let (name, about) = self.said_above(who, cx.settings.hide_identity);
+        let (name, about) = self.said_above(who, cx.settings);
         let height = stage.size.control();
         // The buttons at the right keep their place.
         let buttons = 4.0 * (height + look::GAP) + if stage.is_narrow() { 0.0 } else { 80.0 };
@@ -495,11 +496,22 @@ impl StudyView {
         });
     }
 
-    /// What the study is, when its images say whose it is already.
-    fn said_above(&self, who: (String, String), hidden: bool) -> (String, String) {
-        let images = self.tiles.iter().any(|t| t.content().is_some());
+    /// What the study is, when the image that is used says whose it is already.
+    fn said_above(&self, who: (String, String), settings: &Settings) -> (String, String) {
+        let level = matches!(settings.level(), Annotations::Full | Annotations::Simple);
+        // Long names have several lines.
+        let plain = |s: &str| s.split_whitespace().collect::<String>();
+        let written = self.active().and_then(|c| c.cells().first());
+        let written = written.map_or(String::new(), |c| {
+            c.written.iter().map(|w| plain(&w.0)).collect()
+        });
+        let name = self
+            .row
+            .as_ref()
+            .map(|r| plain(&person_name(&r.patient_name)));
+        let said = name.is_some_and(|n| !n.is_empty() && written.contains(&n));
         let row = self.row.as_ref().filter(|r| r.merged_count == 0);
-        let Some(row) = row.filter(|_| images && !hidden) else {
+        let Some(row) = row.filter(|_| level && said) else {
             return who;
         };
         let name = match row.description.trim() {
