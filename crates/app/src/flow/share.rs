@@ -56,6 +56,7 @@ fn start(folder: &Path, data: PathBuf) -> Started {
         name: ACCOUNT.into(),
         albums: None,
         files: true,
+        ..Default::default()
     };
     server
         .add_account(&account, PASSWORD)

@@ -1,6 +1,7 @@
 //! The PACS side of the viewer without any user interface: nodes, a listener
 //! that stores into the library, query and retrieve, a persistent send queue,
-//! routing rules and an activity log.
+//! routing rules, answers to the searches and retrieves of nodes, and an
+//! activity log.
 //!
 //! [`PacsService`] owns its threads. Its methods return at once or after short
 //! database work; what takes longer reports through channels. No method needs
@@ -38,17 +39,24 @@
 //! errors, in `Debug` output or in tracing output. `pacs.sqlite` does hold the
 //! UIDs of received and routed objects, like the library database next to it.
 
+mod answer;
 mod auto;
+mod compress;
+mod condition;
+mod content;
 mod db;
 mod error;
 mod listener;
+mod matching;
 mod model;
 mod net;
+mod node_file;
 mod patient;
 mod query;
 mod receive;
 mod retrieve;
 mod route;
+mod saved;
 mod secret;
 mod send;
 mod service;
@@ -59,8 +67,11 @@ mod values;
 mod wado;
 
 pub use auto::{AutoConfig, AutoNode, AutoSearch, AutoState, AutoStudy, Earlier, Found};
+pub use condition::{Born, Condition, OwnKey};
+pub use content::{Content, Contents};
 pub use error::{Error, Reason, Result};
 pub use model::*;
+pub use node_file::{MOST_BYTES as MOST_LIST_BYTES, NodeList, read_nodes, write_nodes};
 pub use patient::{Agreement, Copies, Filed, PatientKey, PatientMatch};
 pub use query::{
     LocalCopy, QueryEnd, QueryEvent, QueryJob, SeriesResult, StudyResult, StudySearch,
@@ -68,6 +79,7 @@ pub use query::{
 pub use retrieve::{
     RetrieveCounts, RetrieveEnd, RetrieveEvent, RetrieveJob, RetrieveReport, RetrieveRequest,
 };
+pub use saved::SavedSearch;
 pub use secret::Secret;
 pub use service::PacsService;
 pub use transcode::uncompressed;

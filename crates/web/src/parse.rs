@@ -18,6 +18,8 @@ pub(crate) struct Refusal(pub u16, pub &'static str);
 pub(crate) type Outcome<T> = Result<T, Refusal>;
 
 const LONGEST_TARGET: usize = 4096;
+/// Takes DICOM files, and everything else JSON.
+pub(crate) const UPLOAD: &str = "/api/upload";
 
 /// Where a request came in.
 pub(crate) struct Door<'a> {
@@ -113,8 +115,12 @@ pub(crate) fn admit(method: &Method, uri: &Uri, headers: &HeaderMap, door: &Door
         // A form of another site cannot send this type.
         let kind = single(headers, &header::CONTENT_TYPE)?.unwrap_or_default();
         let kind = kind.split(';').next().unwrap_or_default().trim();
-        if !kind.eq_ignore_ascii_case("application/json") {
-            return Err(Refusal(415, "only JSON is taken"));
+        let wanted = match uri.path() == UPLOAD {
+            true => "application/dicom",
+            false => "application/json",
+        };
+        if !kind.eq_ignore_ascii_case(wanted) {
+            return Err(Refusal(415, "this type is not taken here"));
         }
     }
     Ok(())

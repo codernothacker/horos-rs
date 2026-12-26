@@ -1,6 +1,7 @@
 //! `pacs.sqlite`: settings, nodes, rules, the send queue, the origin of
 //! objects and the activity log. The library lock keeps other processes out.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,11 +11,15 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use viewer_library::ImageId;
 
+use crate::auto::Earlier;
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
 
 pub(crate) const FILE_NAME: &str = "pacs.sqlite";
 const VERSION: i64 = 2;
+/// Settings by the number of a node or rule. What is not there is as usual.
+const NODE_OPTIONS: &str = "node-options";
+const RULE_EARLIER: &str = "rule-earlier";
 
 /// Times are Unix milliseconds. `job_file.state` is a `FileState`.
 const SCHEMA: &str = "
@@ -116,6 +121,42 @@ fn json<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|_| Error::Format)
 }
 
+type ById<T> = BTreeMap<i64, T>;
+
+/// Something that is stored under a name, or its default.
+fn named<T: DeserializeOwned + Default>(db: &Connection, name: &str) -> Result<T> {
+    let text: Option<String> = db
+        .query_row("SELECT value FROM setting WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    text.map_or_else(|| Ok(T::default()), |t| parse(&t))
+}
+
+fn put_named<T: Serialize>(tx: &Transaction, name: &str, value: &T) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO setting (name, value) VALUES (?1, ?2)",
+        [name, json(value)?.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Store it for this number, or take it out.
+fn put_by_id<T>(tx: &Transaction, name: &str, id: i64, value: Option<&T>) -> Result<()>
+where
+    T: Clone + PartialEq + Serialize + DeserializeOwned,
+{
+    let mut all: ById<T> = named(tx, name)?;
+    let before = match value {
+        Some(value) => all.insert(id, value.clone()),
+        None => all.remove(&id),
+    };
+    if before.as_ref() == value {
+        return Ok(());
+    }
+    put_named(tx, name, &all)
+}
+
 fn parse<T: DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(|_| Error::Format)
 }
@@ -129,6 +170,13 @@ pub(crate) struct Arrival {
     /// `None` when the sender is not a known node.
     pub node: Option<NodeId>,
     pub time: i64,
+}
+
+/// Files of a study for a rule.
+pub(crate) struct Objects {
+    pub study_uid: String,
+    /// SOP Instance UIDs, and their files.
+    pub objects: Vec<(String, ImageId)>,
 }
 
 pub(crate) struct DueFile {
@@ -189,13 +237,6 @@ impl Db {
         Ok(out)
     }
 
-    fn change(&self, what: &'static str, sql: &str, id: i64) -> Result<()> {
-        self.write(|tx| match tx.execute(sql, [id])? {
-            0 => Err(Error::NotFound(what)),
-            _ => Ok(()),
-        })
-    }
-
     // Settings
 
     pub fn settings(&self) -> Result<Settings> {
@@ -220,22 +261,22 @@ impl Db {
 
     /// Something with a name of its own, or its default.
     pub fn stored<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
-        let text: Option<String> = lock(&self.0)
-            .query_row("SELECT value FROM setting WHERE name = ?1", [name], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        text.map_or_else(|| Ok(T::default()), |t| parse(&t))
+        named(&lock(&self.0), name)
     }
 
     pub fn store<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
-        let value = json(value)?;
+        self.write(|tx| put_named(tx, name, value))
+    }
+
+    /// Changes what is stored, or leaves all of it when `change` refuses.
+    pub fn change<T>(&self, name: &str, change: impl FnOnce(&mut T) -> Result<()>) -> Result<()>
+    where
+        T: Serialize + DeserializeOwned + Default,
+    {
         self.write(|tx| {
-            tx.execute(
-                "INSERT OR REPLACE INTO setting (name, value) VALUES (?1, ?2)",
-                [name, value.as_str()],
-            )?;
-            Ok(())
+            let mut value: T = named(tx, name)?;
+            change(&mut value)?;
+            put_named(tx, name, &value)
         })
     }
 
@@ -253,6 +294,7 @@ impl Db {
 
     pub fn nodes(&self) -> Result<Vec<Node>> {
         let db = lock(&self.0);
+        let mut options: ById<NodeOptions> = named(&db, NODE_OPTIONS)?;
         let mut query = db.prepare_cached(
             "SELECT id, name, host, port, ae_title, tls, retrieve, for_query, for_send,
                 web
@@ -263,8 +305,9 @@ impl Db {
         while let Some(r) = rows.next()? {
             let tls: Option<String> = r.get(5)?;
             let web: Option<String> = r.get(9)?;
+            let id: NodeId = r.get(0)?;
             out.push(Node {
-                id: r.get(0)?,
+                id,
                 config: NodeConfig {
                     name: r.get(1)?,
                     host: r.get(2)?,
@@ -275,6 +318,7 @@ impl Db {
                     for_query: r.get(7)?,
                     for_send: r.get(8)?,
                     web: web.as_deref().map(parse).transpose()?,
+                    options: options.remove(&id.0).unwrap_or_default(),
                 },
             });
         }
@@ -291,6 +335,7 @@ impl Db {
         let tls = c.tls.as_ref().map(json).transpose()?;
         let retrieve = json(&c.retrieve)?;
         let web = c.web.as_ref().map(json).transpose()?;
+        let options = Some(&c.options).filter(|o| **o != NodeOptions::default());
         self.write(|tx| {
             let taken: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM node WHERE name = ?1 AND id IS NOT ?2)",
@@ -319,23 +364,37 @@ impl Db {
                         WHERE id = ?1",
                     args,
                 )?;
-                return if n == 0 {
-                    Err(Error::NotFound("node"))
-                } else {
-                    Ok(id)
-                };
+                if n == 0 {
+                    return Err(Error::NotFound("node"));
+                }
+                put_by_id(tx, NODE_OPTIONS, id.0, options)?;
+                return Ok(id);
             }
             tx.execute(
                 "INSERT INTO node (id, name, host, port, ae_title, tls, retrieve, for_query,
                     for_send, web) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 args,
             )?;
-            Ok(NodeId(tx.last_insert_rowid()))
+            let id = tx.last_insert_rowid();
+            put_by_id(tx, NODE_OPTIONS, id, options)?;
+            Ok(NodeId(id))
         })
     }
 
     pub fn delete_node(&self, id: NodeId) -> Result<()> {
-        self.change("node", "DELETE FROM node WHERE id = ?1", id.0)
+        self.write(|tx| {
+            // Its rules go with it.
+            let mut rules = tx.prepare("SELECT id FROM rule WHERE node = ?1")?;
+            let rules = rules.query_map([id], |r| r.get::<_, i64>(0))?;
+            for rule in rules.collect::<rusqlite::Result<Vec<_>>>()? {
+                put_by_id::<Earlier>(tx, RULE_EARLIER, rule, None)?;
+            }
+            put_by_id::<NodeOptions>(tx, NODE_OPTIONS, id.0, None)?;
+            match tx.execute("DELETE FROM node WHERE id = ?1", [id])? {
+                0 => Err(Error::NotFound("node")),
+                _ => Ok(()),
+            }
+        })
     }
 
     // Rules
@@ -349,6 +408,7 @@ impl Db {
     /// read does not hide the others.
     pub fn rules_since(&self) -> Result<Vec<Result<(Rule, i64)>>> {
         let db = lock(&self.0);
+        let earlier: ById<Earlier> = named(&db, RULE_EARLIER)?;
         let mut query = db.prepare_cached(
             "SELECT id, name, enabled, node, filter, trigger, images_only, schedule, since
              FROM rule ORDER BY id",
@@ -356,7 +416,7 @@ impl Db {
         let mut rows = query.query([])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
-            out.push(rule(r));
+            out.push(rule(r, &earlier));
         }
         Ok(out)
     }
@@ -411,23 +471,31 @@ impl Db {
                         trigger = ?6, images_only = ?7, schedule = ?8, since = ?9 WHERE id = ?1",
                     args,
                 )?;
-                return if n == 0 {
-                    Err(Error::NotFound("rule"))
-                } else {
-                    Ok(id)
-                };
+                if n == 0 {
+                    return Err(Error::NotFound("rule"));
+                }
+                put_by_id(tx, RULE_EARLIER, id.0, c.earlier.as_ref())?;
+                return Ok(id);
             }
             tx.execute(
                 "INSERT INTO rule (id, name, enabled, node, filter, trigger, images_only, schedule,
                     since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 args,
             )?;
-            Ok(RuleId(tx.last_insert_rowid()))
+            let id = tx.last_insert_rowid();
+            put_by_id(tx, RULE_EARLIER, id, c.earlier.as_ref())?;
+            Ok(RuleId(id))
         })
     }
 
     pub fn delete_rule(&self, id: RuleId) -> Result<()> {
-        self.change("rule", "DELETE FROM rule WHERE id = ?1", id.0)
+        self.write(|tx| {
+            put_by_id::<Earlier>(tx, RULE_EARLIER, id.0, None)?;
+            match tx.execute("DELETE FROM rule WHERE id = ?1", [id])? {
+                0 => Err(Error::NotFound("rule")),
+                _ => Ok(()),
+            }
+        })
     }
 
     // Arrivals
@@ -530,30 +598,52 @@ impl Db {
 
     // Queue
 
-    /// Queue what this rule has not queued yet.
+    /// Queue what this rule has not queued yet, or everything if `again`. A job for each
+    /// study, or none: with their number of files.
     pub fn route(
         &self,
         rule: &Rule,
-        study_uid: &str,
-        objects: &[(&str, ImageId)],
-    ) -> Result<Option<(JobId, u32)>> {
+        studies: &[Objects],
+        again: bool,
+    ) -> Result<Vec<Option<(JobId, u32)>>> {
         self.write(|tx| {
             let mut insert =
                 tx.prepare_cached("INSERT OR IGNORE INTO routed VALUES (?1, ?2, ?3, ?4)")?;
-            let mut images = Vec::new();
-            for (sop_uid, image) in objects {
-                let args = params![rule.id, rule.config.node, study_uid, sop_uid];
-                if insert.execute(args)? > 0 {
-                    images.push(*image);
+            let mut jobs = Vec::with_capacity(studies.len());
+            for study in studies {
+                let mut images = Vec::new();
+                for (sop_uid, image) in &study.objects {
+                    let args = params![rule.id, rule.config.node, study.study_uid, sop_uid];
+                    if insert.execute(args)? > 0 || again {
+                        images.push(*image);
+                    }
                 }
+                if images.is_empty() {
+                    jobs.push(None);
+                    continue;
+                }
+                let schedule = rule.config.schedule;
+                let job = add_job(tx, rule.config.node, Some(rule.id), schedule, &images)?;
+                jobs.push(Some((job, images.len() as u32)));
             }
-            if images.is_empty() {
-                return Ok(None);
-            }
-            let schedule = rule.config.schedule;
-            let job = add_job(tx, rule.config.node, Some(rule.id), schedule, &images)?;
-            Ok(Some((job, images.len() as u32)))
+            Ok(jobs)
         })
+    }
+
+    /// Whether this rule has queued all of them before.
+    pub fn is_routed(&self, rule: &Rule, study: &Objects) -> Result<bool> {
+        let db = lock(&self.0);
+        let mut known = db.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM routed WHERE rule = ?1 AND node = ?2
+                AND study_uid = ?3 AND sop_uid = ?4)",
+        )?;
+        for (sop_uid, _) in &study.objects {
+            let args = params![rule.id, rule.config.node, study.study_uid, sop_uid];
+            if !known.query_row(args, |r| r.get::<_, bool>(0))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub fn add_job(&self, node: NodeId, schedule: Schedule, images: &[ImageId]) -> Result<JobId> {
@@ -742,7 +832,11 @@ impl Db {
         let reason = reason.map(Reason::code);
         let joined = matches!(
             kind,
-            ActivityKind::Receive | ActivityKind::Conflict | ActivityKind::Send
+            ActivityKind::Receive
+                | ActivityKind::Conflict
+                | ActivityKind::Send
+                | ActivityKind::Answer
+                | ActivityKind::Deliver
         );
         self.write(|tx| {
             let c = counts;
@@ -824,8 +918,9 @@ impl Db {
     }
 }
 
-fn rule(r: &Row) -> Result<(Rule, i64)> {
+fn rule(r: &Row, earlier: &ById<Earlier>) -> Result<(Rule, i64)> {
     let text = |i| r.get::<_, String>(i);
+    let id: RuleId = r.get(0)?;
     let config = RuleConfig {
         name: r.get(1)?,
         enabled: r.get(2)?,
@@ -834,8 +929,8 @@ fn rule(r: &Row) -> Result<(Rule, i64)> {
         trigger: parse(&text(5)?)?,
         images_only: r.get(6)?,
         schedule: parse(&text(7)?)?,
+        earlier: earlier.get(&id.0).copied(),
     };
-    let id = r.get(0)?;
     Ok((Rule { id, config }, r.get(8)?))
 }
 
@@ -994,7 +1089,7 @@ mod tests {
 
     #[test]
     fn reasons_and_kinds_survive_the_database() {
-        for code in 0..=38 {
+        for code in 0..=45 {
             assert_eq!(Reason::from_code(code).code(), code);
         }
         for r in [Reason::Answer(0xA700), Reason::Answer(0)] {
@@ -1002,6 +1097,7 @@ mod tests {
         }
         assert_eq!(Reason::from_code(-5), Reason::Internal);
         assert_eq!(ActivityKind::from_code(6), Some(ActivityKind::Test));
-        assert_eq!(ActivityKind::from_code(7), None);
+        assert_eq!(ActivityKind::from_code(8), Some(ActivityKind::Deliver));
+        assert_eq!(ActivityKind::from_code(9), None);
     }
 }

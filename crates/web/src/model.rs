@@ -80,14 +80,45 @@ pub struct Account {
     pub albums: Option<Vec<AlbumId>>,
     /// May also take the files, and not only look at pictures.
     pub files: bool,
+    /// May also bring files into the library.
+    pub upload: bool,
+    /// From this moment on it is as if the account were not there. It is not removed.
+    pub until: Option<UnixTime>,
+    /// What it may see besides the studies of its albums.
+    pub shared: Vec<Share>,
     pub last_login: Option<UnixTime>,
+}
+
+impl Account {
+    pub fn has_ended(&self, now: UnixTime) -> bool {
+        self.until.is_some_and(|until| now >= until)
+    }
+}
+
+/// A study that one account may see, with the images that it had at that time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Share {
+    pub study: StudyId,
+    /// How many there were, with reports and the like. What came later is not shared.
+    pub images: u32,
+    /// From this moment on it is not shared any more.
+    pub until: Option<UnixTime>,
+}
+
+impl Share {
+    pub fn has_ended(&self, now: UnixTime) -> bool {
+        self.until.is_some_and(|until| now >= until)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccountConfig {
     pub name: String,
+    /// An empty list for an account that sees only what is shared with it.
     pub albums: Option<Vec<AlbumId>>,
     pub files: bool,
+    pub upload: bool,
+    pub until: Option<UnixTime>,
 }
 
 macro_rules! actions {
@@ -125,6 +156,8 @@ actions! {
     WebRetrieve = 9, "DICOMweb retrieve";
     Refused = 10, "Asked for something not allowed";
     View = 11, "Looked at images";
+    Upload = 12, "Brought files";
+    Ended = 13, "Log-in after the end of the account";
 }
 
 /// One line of the access log. It names the account and the study, never the patient.
@@ -149,4 +182,6 @@ pub enum WebEvent {
     State,
     /// Something new in the access log.
     Access,
+    /// An account has brought a file for this study.
+    Stored(StudyId),
 }

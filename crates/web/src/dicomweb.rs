@@ -26,7 +26,7 @@ use crate::parse::{self, Accepted, Outcome, Refusal, accept, dates, frames, matc
 use crate::picture::{load, shown};
 use crate::route::Asked;
 use crate::session::token;
-use crate::site::{FAILED, HIDDEN, NOT_THERE, SeriesOf, Site};
+use crate::site::{FAILED, HIDDEN, NOT_THERE, Seen, SeriesOf, Site};
 use crate::store::lock;
 
 const EXPLICIT: &str = uids::EXPLICIT_VR_LITTLE_ENDIAN;
@@ -307,7 +307,7 @@ async fn studies(asked: &Asked, account: Account) -> Outcome<Response<Answer>> {
                 let mut rows = Vec::new();
                 for uid in uids {
                     match site.studies_by_uid(&own, &uid) {
-                        Ok(more) => rows.extend(more.into_iter().filter(fits)),
+                        Ok(more) => rows.extend(more.into_iter().map(|s| s.row).filter(fits)),
                         Err(NOT_THERE | HIDDEN) => {}
                         Err(e) => return Err(e),
                     }
@@ -331,7 +331,7 @@ async fn series(asked: &Asked, account: Account, study: &str) -> Outcome<Respons
     let rows = asked.site.on_thread(move |site| {
         let mut out = Vec::new();
         for row in site.studies_by_uid(&own, &study)? {
-            for (uid, parts) in site.series_by_uid(row.id)? {
+            for (uid, parts) in site.series_by_uid(&row)? {
                 let first = &parts[0];
                 let number = first.series_number.map(i64::from);
                 let digits = number.map(|n| n.to_string()).unwrap_or_default();
@@ -384,9 +384,9 @@ async fn instances(
     let rows = asked.site.on_thread(move |site| {
         let mut out = Vec::new();
         for row in site.studies_by_uid(&own, &study)? {
-            let all = site.series_by_uid(row.id)?;
+            let all = site.series_by_uid(&row)?;
             let mut numbers = std::collections::HashMap::new();
-            for part in site.series(row.id)? {
+            for part in site.series(&row)? {
                 let entries = site.library.frame_entries(part.id);
                 for entry in entries.map_err(|_| FAILED)? {
                     let known = numbers.entry(entry.image).or_insert((None, 0u32));
@@ -443,7 +443,7 @@ struct Place {
 }
 
 /// What a file says about itself, for the few series that are made of several.
-fn series_in(file: &StoredFile) -> Option<String> {
+pub(crate) fn series_in(file: &StoredFile) -> Option<String> {
     let object = header_of(file)?;
     let text = object.element(tags::SERIES_INSTANCE_UID).ok()?.to_str();
     let text = text.ok()?.trim_end_matches([' ', '\0']).to_owned();
@@ -453,11 +453,11 @@ fn series_in(file: &StoredFile) -> Option<String> {
 /// Files with the UID of their series.
 fn files_of(
     site: &Site,
-    study: &StudyRow,
+    study: &Seen,
     all: &[SeriesOf],
     series: Option<&str>,
 ) -> Outcome<Vec<(StoredFile, String)>> {
-    let files = site.files(study.id)?;
+    let files = site.files(study)?;
     let mut out = Vec::new();
     for file in files {
         let holds = |s: &&SeriesOf| s.1.iter().any(|r| r.id == file.series);
@@ -482,7 +482,7 @@ impl Place {
     fn files(&self, site: &Site, account: &Account) -> Outcome<Vec<StoredFile>> {
         let mut out = Vec::new();
         for study in site.studies_by_uid(account, &self.study)? {
-            let all = site.series_by_uid(study.id)?;
+            let all = site.series_by_uid(&study)?;
             let Some(instance) = &self.instance else {
                 let files = files_of(site, &study, &all, self.series.as_deref())?;
                 out.extend(files.into_iter().map(|f| f.0));
@@ -501,7 +501,8 @@ impl Place {
                         .is_some();
                     holds && (!several || series_in(&file).as_ref() == Some(uid))
                 };
-                if file.study == study.id && self.series.as_ref().is_none_or(in_series) {
+                let here = file.study == study.row.id && study.holds(file.image);
+                if here && self.series.as_ref().is_none_or(in_series) {
                     out.push(file);
                 }
             }
@@ -570,8 +571,9 @@ async fn retrieve(
             let kind =
                 format!("multipart/related; type=\"application/dicom\"; boundary={boundary}");
             let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
+            let id = account.id;
             let body = pieces(
-                move |out| parts((&site, account.id), &files, syntax, &boundary, out),
+                move |out| parts((&site, id), &files, syntax, &boundary, out),
                 permit,
             );
             answer_with(&kind, body)
@@ -585,8 +587,9 @@ async fn retrieve(
             if !json {
                 return Err(NOT_ACCEPTABLE);
             }
-            let permit = asked.site.long(account.id).await?;
-            let body = pieces(move |out| metadata(&files, out), permit);
+            let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
+            let id = account.id;
+            let body = pieces(move |out| metadata((&site, id), &files, out), permit);
             answer_with(JSON, body)
         }
         ["frames", list] if one => {
@@ -630,6 +633,8 @@ fn parts(
     out: &mut impl Write,
 ) -> io::Result<()> {
     for file in files {
+        // Files with one Study Instance UID can be of several studies here.
+        let out = &mut site.watched(account, file.study, true, out);
         let made = match syntax {
             Syntax::Explicit if file.transfer_syntax_uid != EXPLICIT => {
                 explicit(site, account, file)?
@@ -727,7 +732,11 @@ fn header_of(file: &StoredFile) -> Option<InMemDicomObject> {
     Some(DicomFile::open(&file.path).ok()?.data_set().clone())
 }
 
-fn metadata(files: &[StoredFile], out: &mut impl Write) -> io::Result<()> {
+fn metadata(
+    (site, account): (&Site, AccountId),
+    files: &[StoredFile],
+    out: &mut impl Write,
+) -> io::Result<()> {
     out.write_all(b"[")?;
     for (i, file) in files.iter().enumerate() {
         if i > 0 {
@@ -735,6 +744,7 @@ fn metadata(files: &[StoredFile], out: &mut impl Write) -> io::Result<()> {
         }
         let made = catch_unwind(AssertUnwindSafe(|| describe(file)));
         let made = made.ok().flatten().ok_or(wrong("a file cannot be read"))?;
+        let mut out = site.watched(account, file.study, false, out);
         out.write_all(made.as_bytes())?;
     }
     out.write_all(b"]")
@@ -823,6 +833,7 @@ async fn raw_frames(
 ) -> Outcome<Response<Answer>> {
     const UNREADABLE: Refusal = Refusal(406, "these pixels cannot be decoded");
     let file = files.swap_remove(0);
+    let study = file.study;
     let decode = |open: &DicomFile, frame: u32| {
         let frame = open.decode_stored(frame - 1).map_err(|_| UNREADABLE)?;
         Ok(frame.data)
@@ -862,6 +873,7 @@ async fn raw_frames(
     let site = asked.site.clone();
     let body = pieces(
         move |out| {
+            let out = &mut site.watched(id, study, true, out);
             out.write_all(&begin.bytes)?;
             drop(begin);
             for frame in &list[1..] {
@@ -1059,6 +1071,7 @@ pub(crate) async fn wado_uri(asked: &Asked, account: Account) -> Outcome<Respons
             let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
             let body = pieces(
                 move |out| {
+                    let out = &mut site.watched(account.id, files[0].study, true, out);
                     let made = match as_it_is {
                         true => None,
                         false => explicit(&site, account.id, &files[0])?,

@@ -157,6 +157,7 @@ fn searching() {
         node,
         rows: 3,
         unusable: 1,
+        unchecked: Vec::new(),
         end: QueryEnd::Complete,
     };
     assert_eq!(events.last(), Some(&end));

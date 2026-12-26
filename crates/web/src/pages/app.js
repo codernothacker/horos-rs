@@ -134,6 +134,8 @@ function loggedOut(text) {
   // At once: a page in the background does not draw.
   paint();
   [paper.width, painted] = [0, ""];
+  stopAdding();
+  $("adding").hidden = true;
   $("search").reset();
   $("rows").replaceChildren();
   $("list-note").textContent = "";
@@ -170,6 +172,94 @@ $("logout").addEventListener("click", async () => {
   loggedOut();
 });
 
+// Files for the library, one with each request
+
+let adding = null;
+
+function stopAdding() {
+  adding?.abort();
+  adding = null;
+}
+
+async function store(file, signal) {
+  for (let turn = 1; ; turn++) {
+    let answer;
+    try {
+      answer = await fetch("/api/upload", {
+        method: "POST", headers: { "X-Viewer-Proof": proof, "Content-Type": "application/dicom" }, body: file,
+        signal, credentials: "same-origin", cache: "no-store", redirect: "error",
+      });
+    } catch (e) {
+      if (signal.aborted) throw e;
+      throw new Refused(0, "the server does not answer, or the file cannot be read");
+    }
+    active = Date.now();
+    if (answer.ok) { answered = active; return (await answer.json()).stored; }
+    if (answer.status === 401) loggedOut("Please log in again.");
+    if (answer.status === 503 && turn < TRIES) { await pause(1000 * turn, signal); continue; }
+    let text = "error " + answer.status;
+    try { text = (await answer.json()).error || text; } catch { /* no text */ }
+    throw new Refused(answer.status, text);
+  }
+}
+
+const many = (n) => n === 1 ? "1 file" : `${n} files`;
+
+async function add(files) {
+  if (!files.length || !account?.upload || adding) return;
+  const own = adding = new AbortController();
+  const [counts, refused] = [{ new: 0, known: 0 }, new Map()];
+  $("adding").hidden = $("adding-bar").hidden = $("adding-stop").hidden = false;
+  $("add").disabled = true;
+  $("adding-bar").max = files.length;
+  let [done, end] = [0, ""];
+  for (const file of files) {
+    $("adding-bar").value = done;
+    $("adding-text").textContent = `Storing file ${done + 1} of ${files.length}`;
+    try {
+      counts[await store(file, own.signal)]++;
+    } catch (e) {
+      if (own.signal.aborted) { end = "Stopped."; break; }
+      refused.set(e.message, (refused.get(e.message) || 0) + 1);
+      // These are not about this file.
+      if ([0, 401, 507].includes(e.status)) { end = "The rest was not tried."; break; }
+    }
+    done++;
+  }
+  $("add").disabled = false;
+  if (adding !== own && !account) return;
+  adding = null;
+  $("adding-bar").hidden = $("adding-stop").hidden = true;
+  const stored = counts.new + counts.known;
+  const lines = [`${many(stored)} stored.`];
+  if (counts.known) lines.push(`In the library already: ${counts.known} of them.`);
+  for (const [why, n] of refused) lines.push(`${many(n)} not stored: ${why}.`);
+  if (end) lines.push(end);
+  if (stored && !account.all) {
+    lines.push("New studies are shown here after somebody at the library has shared them with you.");
+  }
+  $("adding-text").textContent = lines.join("\n");
+  await search(false);
+}
+
+$("add").addEventListener("click", () => $("files").click());
+$("files").addEventListener("change", async () => {
+  const files = [...$("files").files];
+  $("files").value = "";
+  await add(files);
+});
+$("adding-stop").addEventListener("click", stopAdding);
+for (const event of ["dragover", "dragleave", "drop"]) {
+  document.addEventListener(event, (e) => {
+    // Without this the browser would open the file instead of the page.
+    e.preventDefault();
+    const here = !$("list").hidden && account?.upload && !adding;
+    if (event === "dragover") e.dataTransfer.dropEffect = here ? "copy" : "none";
+    $("list").classList.toggle("drop", event === "dragover" && !!here);
+    if (event === "drop" && here) add([...e.dataTransfer.files]);
+  });
+}
+
 // List of studies
 
 let offset = 0;
@@ -178,6 +268,7 @@ let searching = 0;
 async function openList() {
   $("who").textContent = account.name;
   $("download").hidden = !account.files;
+  $("add").hidden = !account.upload;
   show("list");
   await search(false);
 }

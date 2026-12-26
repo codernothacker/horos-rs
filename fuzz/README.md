@@ -30,12 +30,14 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `attributes` | overlays, tables, text, values of all kinds |
 | `transcode` | images that are converted before they are sent |
 | `net_server` | an association with the SCP, from the first byte |
+| `net_answers` | searches and retrieves of other nodes, and what is searched for |
 | `net_client` | answers of an archive to echo, find, get, move and store |
 | `web` | requests to the web server: names, headers, cookies, conditions, bodies |
 | `library_import` | import into a library, thumbnails, received files |
 | `deid` | de-identification; no name may be left in the result |
 | `roi_archive` | ROIs of Horos and OsiriX (`typedstream`, property lists) |
 | `roi_read` | stored ROIs: SR, presentation states, segmentations |
+| `nodes` | files with a list of nodes |
 | `albums` | files with albums: property lists in both forms, and the rules of smart albums |
 | `fetch_http`, `fetch_zip` | the import from a web address: what is typed, the answers of servers, zip files |
 | `settings` | session, settings, filters and the other files of the program |

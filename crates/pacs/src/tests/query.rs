@@ -34,6 +34,7 @@ fn collect(job: &QueryJob) -> (Vec<(NodeId, StudyResult)>, Vec<Finished>) {
                 rows,
                 unusable,
                 end,
+                ..
             } => ends.push((node, rows, unusable, end)),
             QueryEvent::Series(..) => panic!("no series was asked for"),
         }

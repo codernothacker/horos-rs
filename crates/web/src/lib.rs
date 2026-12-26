@@ -19,8 +19,8 @@
 //! * `server`: limits for connections, sizes and times.
 //! * The access log names accounts and numbers of studies, never patients.
 //!
-//! STOW-RS, storing over the web, is left out: it would let whoever has a password change what
-//! the library holds, and the DICOM listener does this already.
+//! `upload` lets an account bring files with our page, if the user has allowed that to this
+//! account. STOW-RS is left out: other programs store with the DICOM listener.
 
 mod api;
 mod body;
@@ -40,6 +40,7 @@ mod site;
 mod store;
 #[cfg(test)]
 mod tests;
+mod upload;
 
 pub use certificate::{create_certificate, fingerprint, own_address};
 pub use error::{Error, Result};

@@ -1,5 +1,6 @@
 //! The tab "DICOM Auto Query/Retrieve": searches that repeat, and what they have found.
 
+use super::conditions::more;
 use super::form::{SearchForm, is_everything};
 use super::query::warning;
 use super::retrieve::Retrieves;
@@ -55,14 +56,7 @@ impl AutoForm {
             name: c.name.clone(),
             enabled: c.enabled,
             nodes: c.nodes.clone(),
-            search: SearchForm {
-                name: s.patient_name.clone(),
-                id: s.patient_id.clone(),
-                accession: s.accession_number.clone(),
-                description: s.description.clone(),
-                modalities: s.modalities.join(", "),
-                ..SearchForm::default()
-            },
+            search: SearchForm::of(s),
             days: c.days,
             minutes: c.every.as_secs().div_ceil(60),
             retrieve: c.retrieve,
@@ -181,6 +175,7 @@ pub struct Auto {
     pub chosen: Option<AutoId>,
     /// The conditions are being changed.
     pub form: Option<AutoForm>,
+    more: bool,
     wrong: Option<String>,
     saving: bool,
     pub removes: bool,
@@ -462,6 +457,7 @@ impl Auto {
                 field(ui, "Patient ID", &mut s.id, 100.0, "");
                 field(ui, "Accession number", &mut s.accession, 110.0, "");
             });
+            more(ui, &mut f.search, &mut self.more);
         });
         part().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -476,19 +472,7 @@ impl Auto {
             ui.radio_value(&mut f.retrieve, true, "Retrieve what is new");
             ui.add_enabled_ui(f.retrieve, |ui| {
                 field(ui, "Studies in one run, at most", &mut f.most, 60.0, "20");
-                let mut earlier = f.earlier.is_some();
-                let text = "Also earlier studies of the same patient";
-                if ui.checkbox(&mut earlier, text).changed() {
-                    f.earlier = earlier.then(Earlier::default);
-                }
-                if let Some(e) = &mut f.earlier {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("At most");
-                        ui.add(egui::DragValue::new(&mut e.count).range(1..=20));
-                        ui.checkbox(&mut e.same_modality, "with the same modality");
-                        ui.checkbox(&mut e.same_description, "with the same description");
-                    });
-                }
+                earlier_choice(ui, &mut f.earlier);
             });
             hint(
                 ui,
@@ -769,5 +753,22 @@ pub fn node_choice(ui: &mut Ui, nodes: &mut Vec<NodeId>, common: &Common) {
     }
     if !some {
         ui.label("There is no node to search yet. Add one under \"Nodes and Listener\".");
+    }
+}
+
+/// Whether earlier studies go along, and which.
+pub fn earlier_choice(ui: &mut Ui, chosen: &mut Option<Earlier>) {
+    let mut earlier = chosen.is_some();
+    let text = "Also earlier studies of the same patient";
+    if ui.checkbox(&mut earlier, text).changed() {
+        *chosen = earlier.then(Earlier::default);
+    }
+    if let Some(e) = chosen {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("At most");
+            ui.add(egui::DragValue::new(&mut e.count).range(1..=20));
+            ui.checkbox(&mut e.same_modality, "with the same modality");
+            ui.checkbox(&mut e.same_description, "with the same description");
+        });
     }
 }

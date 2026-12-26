@@ -102,6 +102,8 @@ fn kind_text(kind: ActivityKind) -> &'static str {
         ActivityKind::Send => "Send",
         ActivityKind::Route => "Sent on by a rule",
         ActivityKind::Test => "Connection test",
+        ActivityKind::Answer => "Searched here",
+        ActivityKind::Deliver => "Fetched from here",
     }
 }
 
@@ -118,7 +120,8 @@ fn result_text(result: ActivityResult) -> (&'static str, Color32) {
 pub fn details(a: &Activity) -> String {
     let c = &a.counts;
     let ok = match a.kind {
-        ActivityKind::Query => count(c.ok as usize, "result", "results"),
+        ActivityKind::Answer if c.ok == 0 && a.reason.is_some() => String::new(),
+        ActivityKind::Query | ActivityKind::Answer => count(c.ok as usize, "result", "results"),
         ActivityKind::Test => String::new(),
         _ => count(c.ok as usize, "object", "objects"),
     };
@@ -131,7 +134,12 @@ pub fn details(a: &Activity) -> String {
             parts.push(format!("{n} {what}"));
         }
     }
-    if c.failed > 0 && !matches!(a.kind, ActivityKind::Query | ActivityKind::Test) {
+    let whole = [
+        ActivityKind::Query,
+        ActivityKind::Answer,
+        ActivityKind::Test,
+    ];
+    if c.failed > 0 && !whole.contains(&a.kind) {
         parts.push(format!("{} failed", c.failed));
     }
     parts.extend(a.reason.map(|r| r.to_string()));
@@ -528,5 +536,9 @@ mod tests {
         a.kind = ActivityKind::Test;
         a.counts = ActivityCounts::default();
         assert_eq!(details(&a), "the disk is full");
+        a.kind = ActivityKind::Answer;
+        assert_eq!(details(&a), "the disk is full");
+        (a.counts.ok, a.reason) = (2, None);
+        assert_eq!(details(&a), "2 results");
     }
 }

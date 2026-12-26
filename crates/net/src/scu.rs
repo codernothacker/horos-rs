@@ -69,6 +69,20 @@ impl Default for Timeouts {
     }
 }
 
+/// How objects are encoded on the network.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SendAs {
+    /// As the file has it. When the peer does not take that, without compression.
+    #[default]
+    Stored,
+    /// With one of [`uid::UNCOMPRESSED`], whatever else the peer would take. Videos stay as
+    /// they are, because nothing could be made of them.
+    Uncompressed(String),
+    /// What is not compressed yet, with this compressed transfer syntax if the peer takes it and
+    /// the [`Transcoder`](crate::Transcoder) can. All other files as with [`Self::Stored`].
+    Compressed(String),
+}
+
 /// Settings of the local node for outgoing associations.
 #[derive(Clone, Debug)]
 pub struct ClientConfig {
@@ -76,6 +90,10 @@ pub struct ClientConfig {
     pub timeouts: Timeouts,
     /// Largest P-DATA PDU accepted, clamped to 4 KiB ..= 1 MiB.
     pub max_pdu: u32,
+    pub send_as: SendAs,
+    /// Specific Character Set of searches with other letters than ASCII, if it has all of them.
+    /// Matches that do not name theirs are read with it. `None` asks in UTF-8.
+    pub character_set: Option<String>,
 }
 
 impl ClientConfig {
@@ -84,6 +102,8 @@ impl ClientConfig {
             ae_title: ae_title.into(),
             timeouts: Timeouts::default(),
             max_pdu: assoc::DEFAULT_PDU,
+            send_as: SendAs::default(),
+            character_set: None,
         }
     }
 }

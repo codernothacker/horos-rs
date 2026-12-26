@@ -279,6 +279,119 @@ fn nodes_answer_each_for_itself() {
     assert_eq!(good.asked.lock().unwrap().len(), before);
 }
 
+/// Nothing goes over the edge, and what follows comes right below.
+#[test]
+fn the_conditions_fit_into_a_narrow_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    tab(&mut p, QUERY);
+    p.get_by_label("More conditions").click();
+    p.run_steps(8);
+    for wide in [1600.0, 1000.0, 700.0] {
+        p.set_size(egui::vec2(wide, 800.0));
+        p.run_steps(8);
+        let mut bottom = 0.0_f32;
+        for name in [
+            "To",
+            "30 days",
+            "Any date",
+            "Results per node",
+            "Born",
+            "Its value",
+        ] {
+            for found in p.get_all_by_label(name) {
+                let rect = found.rect();
+                assert!(rect.right() <= wide, "{name} at {wide}: {rect:?}");
+                bottom = bottom.max(rect.bottom());
+            }
+        }
+        let search = p.get_by_label("Search").rect().top();
+        assert!(
+            bottom < 330.0 && search < bottom + 130.0,
+            "{bottom} {search}"
+        );
+    }
+}
+
+fn type_in(p: &mut Program, field: &str, text: &str) {
+    p.get_by_label(field).focus();
+    p.step();
+    p.get_by_label(field).type_text(text);
+    p.run_steps(2);
+}
+
+#[test]
+fn a_node_that_ignores_a_condition_is_told_and_searches_are_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let (one, two) = (archive(Manner::Good), archive(Manner::Good));
+    let nodes = [node("one", one.port), node("two", two.port)];
+    let mut p = program(folder.path(), &nodes);
+    tab(&mut p, QUERY);
+    p.get_by_label("More conditions").click();
+    p.run_steps(8);
+    type_in(&mut p, "Institution", "clinic");
+    p.run_steps(2);
+    p.get_by_label("two").click();
+    p.run_steps(2);
+    with_desk(&mut p, |d, _| {
+        d.query.form.id = "EX-2011".into();
+        d.query.form.last_days(7);
+    });
+    p.run_steps(2);
+    p.get_by_label("More conditions (1)");
+    p.get_by_label("Search").click();
+    p.run_steps(2);
+    searched(&mut p);
+    let asked = one.asked.lock().unwrap().last().unwrap().clone();
+    assert_eq!(asked[&(0x08, 0x80)], "*clinic*");
+    p.get_by_label_contains("not all checked for: institution");
+    select(&mut p, "EX-2011");
+    p.get_by_label("The node does not say that it meets: institution");
+
+    p.get_by_label("Saved searches").click();
+    p.run_steps(3);
+    p.get_by_label("Save this search…").click();
+    p.run_steps(3);
+    type_in(&mut p, "Name of the saved search", "Week");
+    p.get_by_label("Always ask the nodes that are chosen now")
+        .click();
+    p.run_steps(3);
+    p.get_by_label("Save").click();
+    p.run_steps(2);
+    until(&mut p, "saved", |a| desk(a).common.saved.len() == 1);
+
+    // Everything is as it was, also the nodes.
+    let before = desk(app(&mut p)).query.form.clone();
+    p.get_by_label("Clear").click();
+    p.run_steps(2);
+    p.get_by_label("two").click();
+    p.run_steps(2);
+    p.get_by_label("Saved searches").click();
+    p.run_steps(3);
+    p.get_by_label("Week").click();
+    p.run_steps(3);
+    assert!(desk(app(&mut p)).query.form == before);
+    let first = id(&mut p, "one");
+    let chosen = with_desk(&mut p, |d, cx| d.query.nodes(&d.common, cx));
+    assert_eq!(chosen, [first]);
+    let count = one.asked.lock().unwrap().len();
+
+    // Taken away only after a question.
+    p.get_by_label("Saved searches").click();
+    p.run_steps(3);
+    p.get_by_label("Remove").click();
+    p.run_steps(3);
+    let buttons = p.get_all_by_label("Week").collect::<Vec<_>>();
+    buttons.last().unwrap().click();
+    p.run_steps(3);
+    p.get_by_label("Remove the saved search “Week”?");
+    assert_eq!(desk(app(&mut p)).common.saved.len(), 1);
+    p.get_by_label("Remove it").click();
+    p.run_steps(2);
+    until(&mut p, "removed", |a| desk(a).common.saved.is_empty());
+    assert_eq!(one.asked.lock().unwrap().len(), count);
+}
+
 #[test]
 fn a_slow_search_can_be_cancelled() {
     let folder = tempfile::tempdir().unwrap();
@@ -642,7 +755,7 @@ fn the_listener_is_off_and_opens_to_others_only_after_a_question() {
     assert_eq!(desk(app(&mut p)).common.listener, ListenerState::Off);
     assert!(!desk(app(&mut p)).common.settings.listener.enabled);
     tab(&mut p, SETTINGS);
-    p.get_by_label("Off. Nobody can send images to this viewer.");
+    p.get_by_label("Off. Nobody can send images to this viewer or search it.");
 
     // A port that another program uses.
     let used = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -688,7 +801,8 @@ fn the_listener_is_off_and_opens_to_others_only_after_a_question() {
     // Another change takes the question away, and so does "Cancel".
     fill(&mut p, &|l| l.callers = "CT1".into());
     p.get_by_label("Save settings of this viewer").click();
-    p.run_steps(2);
+    // The page goes to the question in the frame after it.
+    p.run_steps(3);
     p.get_by_label("Cancel").click();
     p.run_steps(3);
     assert!(desk(app(&mut p)).nodes.asks.is_none() && is_here(&mut p));
@@ -1327,6 +1441,7 @@ fn sharing(folder: &Path) -> (viewer_web::WebServer, u16) {
         name: "friend".into(),
         albums: None,
         files: true,
+        ..Default::default()
     };
     server.add_account(&account, "seven quiet lamps").unwrap();
     let own = folder.join("shared-certificate");
@@ -1408,4 +1523,192 @@ fn the_library_of_another_viewer() {
     let study = study_of(&mut p, "EX-2010");
     assert_eq!(library.study(study).unwrap().unwrap().image_count, 12);
     drop(server);
+}
+
+/// The study in `media::with_rois`, with a key image: its second one, with a report and a mask.
+fn with_regions(folder: &Path, p: &mut Program) -> StudyId {
+    make_test_data::media::with_rois(folder).unwrap();
+    let library = app(p).library().unwrap().clone();
+    let job = library.import(vec![folder.to_owned()], Default::default());
+    job.unwrap().wait().unwrap();
+    app(p).request(Request::LibraryChanged);
+    let study = study_of(p, "EX-7003");
+    let series = library.series(study).unwrap();
+    let images = series.iter().find(|s| s.modality == "CT").unwrap().id;
+    let second = library.frame_entries(images).unwrap()[1].image;
+    library.set_key_image(second, 0, true).unwrap();
+    study
+}
+
+fn dialog(p: &mut Program, command: Command) {
+    app(p).request(Request::To(Kind::Pacs, command));
+    p.run_steps(3);
+    until(p, "dialog", |a| {
+        let send = desk(a).send.as_ref();
+        send.is_some_and(|s| s.found.is_some() && s.contents.is_some())
+    });
+    // The dialog is centred with the size of the frame before.
+    p.run_steps(4);
+}
+
+#[test]
+fn key_images_are_sent_with_and_without_rois() {
+    let (folder, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let other = Other::start(None);
+    let mut p = program(folder.path(), &[other.node("Ward")]);
+    let study = with_regions(data.path(), &mut p);
+    let sent = |a: &App, jobs: usize| {
+        let all = &desk(a).transfers.jobs;
+        all.len() == jobs && all.iter().all(|j| j.counts.is_complete())
+    };
+    let command = Command::SendStudies(vec![study]);
+    dialog(&mut p, command.clone());
+    p.get_by_label("Send 1 study to Ward");
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("With the ROIs").click();
+    p.run_steps(2);
+    p.get_by_label("1 file");
+    p.get_by_label("Send key images of 1 study to Ward").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| sent(a, 1));
+    assert_eq!(other.images(), 1);
+
+    dialog(&mut p, command);
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("3 files");
+    p.get_by_label("Send key images of 1 study to Ward").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| sent(a, 2));
+    assert_eq!(other.images(), 3);
+
+    // The files with ROIs, of Horos and of this program, are gone: they stay here, and that they are missing is told.
+    let library = app(&mut p).library().unwrap().clone();
+    let files = library.files_by_study(study).unwrap();
+    let report = "1.2.840.10008.5.1.4.1.1.88.";
+    let is_report = |f: &&viewer_library::StoredFile| {
+        let class = f.sop_class_uid.as_deref();
+        class.is_some_and(|c| c.starts_with(report))
+    };
+    for file in files.iter().flat_map(|f| &f.1).filter(is_report) {
+        std::fs::remove_file(&file.path).unwrap();
+    }
+    dialog(&mut p, Command::SendStudies(vec![study]));
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("1 file");
+    p.get_by_label_contains("Not readable: 2 files that may have ROIs on the key images.");
+    p.get_by_label("With the ROIs").click();
+    p.run_steps(2);
+    assert!(p.query_by_label_contains("Not readable").is_none());
+    p.get_by_label("Cancel").click();
+    p.run_steps(2);
+
+    // Without key images nothing can be sent.
+    let without = study_of(&mut p, "EX-2000");
+    dialog(&mut p, Command::SendStudies(vec![without]));
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("These studies have no key images.");
+    let send = "Send key images of 1 study to Ward";
+    let send = p.get_by_role_and_label(egui::accesskit::Role::Button, send);
+    assert!(send.accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_rule_is_applied_to_the_selection() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = Other::start(None);
+    let mut p = program(folder.path(), &[other.node("Ward")]);
+    let studies = vec![study_of(&mut p, "EX-2000"), study_of(&mut p, "EX-2001")];
+    dialog(&mut p, Command::ApplyRule(studies.clone()));
+    p.get_by_label("There is no routing rule yet.");
+    p.get_by_label("Cancel").click();
+    p.run_steps(2);
+
+    let node = id(&mut p, "Ward");
+    with_desk(&mut p, |d, _| {
+        let rule = viewer_pacs::RuleConfig {
+            name: "Backup".into(),
+            enabled: false,
+            node,
+            filter: viewer_library::StudyFilter {
+                modalities: vec!["CT".into()],
+                ..Default::default()
+            },
+            trigger: viewer_pacs::Trigger::Received,
+            images_only: false,
+            schedule: viewer_pacs::Schedule::Now,
+            earlier: None,
+        };
+        let store = move |s: &PacsService| s.add_rule(&rule).map(drop);
+        d.common.change("not stored", store);
+        d.common.read_rules();
+    });
+    until(&mut p, "rule", |a| desk(a).common.rules.len() == 1);
+    dialog(&mut p, Command::ApplyRule(studies.clone()));
+    p.get_by_label("Every study with CT is sent to Ward at once.");
+    p.get_by_label("Send 2 studies by “Backup”").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.len() == 1 && jobs[0].counts.is_complete()
+    });
+    assert_eq!(other.images(), 6);
+    // What was left out is told.
+    until(&mut p, "note", |a| a.trouble.is_some());
+    let told = app(&mut p).trouble.clone().unwrap();
+    assert!(
+        told.contains("1 study does not match the conditions"),
+        "{told}"
+    );
+
+    dialog(&mut p, Command::ApplyRule(studies[1..].to_vec()));
+    with_desk(&mut p, |d, _| d.send.as_mut().unwrap().send(&d.common));
+    until(&mut p, "answer", |a| {
+        desk(a).send.as_ref().is_some_and(|s| s.wrong.is_some())
+    });
+    assert_eq!(other.images(), 6);
+}
+
+#[test]
+fn a_list_of_nodes_goes_to_another_computer() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let path = two.path().join("nodes.json");
+    let mut p = program(one.path(), &[node("Ward", 4242), node("Archive", 4243)]);
+    tab(&mut p, SETTINGS);
+    with_desk(&mut p, |d, _| {
+        d.nodes.picked(Purpose::NodeList, &path, &d.common);
+    });
+    p.run_steps(2);
+    until(&mut p, "written", |a| desk(a).nodes.settled());
+    p.run_steps(2);
+    p.get_by_label("2 nodes are in the file, without passwords and certificates.");
+
+    let mut p = program(two.path(), &[node("Archive", 1)]);
+    tab(&mut p, SETTINGS);
+    let read = |p: &mut Program, path: &Path| {
+        with_desk(p, |d, _| d.nodes.picked(Purpose::NewNodes, path, &d.common));
+        p.run_steps(2);
+        until(p, "read", |a| desk(a).nodes.settled());
+        p.run_steps(2);
+    };
+    read(&mut p, &path);
+    let text = "Add 1 new node? 1 entry has a name that is in the list already";
+    p.get_by_label_contains(text);
+    assert_eq!(desk(app(&mut p)).common.nodes.len(), 1);
+    p.get_by_label("Add them").click();
+    p.run_steps(2);
+    until(&mut p, "added", |a| desk(a).common.nodes.len() == 2);
+    let ward = id(&mut p, "Ward");
+    let nodes = &desk(app(&mut p)).common.nodes;
+    let of = |n: &NodeId| nodes.iter().find(|x| x.id == *n).unwrap().config.port;
+    assert_eq!(of(&ward), 4242);
+    assert!(nodes.iter().any(|n| n.config.port == 1));
+    read(&mut p, &path);
+    p.get_by_label("The file has no node that is new here.");
+    std::fs::write(&path, "{").unwrap();
+    read(&mut p, &path);
+    p.get_by_label_contains("this is not a list of nodes");
 }

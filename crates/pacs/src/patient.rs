@@ -444,6 +444,7 @@ mod tests {
             local: None,
             other_patient: false,
             all_images: 0,
+            unchecked: Vec::new(),
         }
     }
 

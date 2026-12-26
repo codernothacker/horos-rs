@@ -1,5 +1,6 @@
 //! The tab for searching studies on nodes and fetching them.
 
+use super::conditions::{self, Saved, more};
 use super::form::{SearchForm, is_everything};
 use super::retrieve::{Here, Retrieves, open_here};
 use super::service::in_lots;
@@ -20,8 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use viewer_library::display_name;
 use viewer_pacs::{
-    LocalCopy, NodeId, PacsService, PatientKey, QueryEnd, QueryEvent, QueryJob, RetrieveRequest,
-    SeriesResult, StudyResult,
+    Condition, LocalCopy, NodeId, PacsService, PatientKey, QueryEnd, QueryEvent, QueryJob,
+    RetrieveRequest, SeriesResult, StudyResult,
 };
 
 const LIMITS: [Option<u32>; 4] = [Some(100), Some(500), Some(5000), None];
@@ -35,10 +36,12 @@ pub enum Step {
 }
 
 /// How a node has answered.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ended {
     pub rows: u32,
     pub unusable: u32,
+    /// Conditions that it has ignored.
+    pub unchecked: Vec<Condition>,
     pub end: QueryEnd,
 }
 
@@ -98,6 +101,7 @@ impl Search {
                         node,
                         rows,
                         unusable,
+                        unchecked,
                         end,
                     } = event
                     else {
@@ -106,6 +110,7 @@ impl Search {
                     let ended = Ended {
                         rows: *rows,
                         unusable: *unusable,
+                        unchecked: unchecked.clone(),
                         end: *end,
                     };
                     self.ends.insert(node.0, ended);
@@ -127,7 +132,10 @@ pub struct Query {
     pub form: SearchForm,
     /// The user has to say yes to a search without conditions.
     pub asks: bool,
-    wrong: Option<String>,
+    pub(super) wrong: Option<String>,
+    pub saved: Saved,
+    /// The part with more conditions is open.
+    pub more: bool,
     search: Search,
     searched: bool,
     pub rows: Vec<Row>,
@@ -260,6 +268,7 @@ fn end_text(end: Option<&Ended>, cancelled: bool) -> (String, Color32) {
     let Some(Ended {
         rows,
         unusable,
+        unchecked,
         end,
     }) = end
     else {
@@ -275,6 +284,13 @@ fn end_text(end: Option<&Ended>, cancelled: bool) -> (String, Color32) {
         QueryEnd::Cancelled => (format!("cancelled, {rows}"), theme::DIM),
         QueryEnd::Failed(why) => (format!("{why}, {rows}"), theme::ERROR),
     };
+    if !unchecked.is_empty() {
+        text += &format!(", not all checked for: {}", conditions::names(unchecked));
+        color = match color {
+            theme::ERROR => theme::ERROR,
+            _ => theme::WARN,
+        };
+    }
     if *unusable > 0 {
         text += &format!(", {unusable} without a valid UID left out");
         color = match color {
@@ -349,7 +365,7 @@ impl Query {
 
     /// How a node has answered the last search.
     pub fn ended(&self, node: NodeId) -> Option<Ended> {
-        self.search.ends.get(&node.0).copied()
+        self.search.ends.get(&node.0).cloned()
     }
 
     /// What is wrong with the search as a whole.
@@ -551,8 +567,8 @@ impl Query {
                 ("Accession number", &mut f.accession, 104.0, ""),
                 ("Study description", &mut f.description, 130.0, ""),
                 ("Modalities", &mut f.modalities, 84.0, "CT, MR"),
-                ("From", &mut f.from, 106.0, "YYYY-MM-DD"),
-                ("To", &mut f.to, 106.0, "YYYY-MM-DD"),
+                ("From", &mut f.from, 120.0, "YYYY-MM-DD"),
+                ("To", &mut f.to, 120.0, "YYYY-MM-DD"),
             ] {
                 let response = field(ui, name, text, width, example);
                 go |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -566,6 +582,7 @@ impl Query {
                     }
                     if button(ui, "Any date", true).clicked() {
                         (f.from, f.to) = (String::new(), String::new());
+                        f.days = None;
                     }
                 });
             });
@@ -587,6 +604,8 @@ impl Query {
             });
         });
         ui.add_space(4.0);
+        go |= more(ui, &mut self.form, &mut self.more);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             self.node_choice(ui, common, cx);
         });
@@ -606,6 +625,7 @@ impl Query {
             if button(ui, "Clear", self.form != SearchForm::default()).clicked() {
                 self.form = SearchForm::default();
             }
+            self.saved_menu(ui, common, cx);
             if let Some(wrong) = self.problem() {
                 ui.colored_label(theme::ERROR, wrong);
             }
@@ -618,6 +638,7 @@ impl Query {
                 ui.colored_label(color, format!("{}: {text}", common.node_name(*node)));
             }
         });
+        self.saved_ui(ui, common, cx);
         if self.asks {
             let nodes = self.nodes(common, cx).len();
             let most = match cx.settings.pacs.limit {
@@ -870,6 +891,11 @@ impl Query {
                     ui.colored_label(local_color(Some(local)), text);
                 }
                 if let Some(text) = warning(&r.study) {
+                    ui.colored_label(theme::WARN, text);
+                }
+                if !r.study.unchecked.is_empty() {
+                    let names = conditions::names(&r.study.unchecked);
+                    let text = format!("The node does not say that it meets: {names}");
                     ui.colored_label(theme::WARN, text);
                 }
                 return;

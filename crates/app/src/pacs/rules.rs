@@ -1,13 +1,14 @@
 //! Routing rules: studies that are sent on by themselves.
 
 use super::Common;
+use super::auto::earlier_choice;
 use super::form::window;
 use super::widgets::{Answered, button, field, hint, main_button, named, question, title, warn};
 use crate::browser::filter::FilterForm;
 use crate::theme;
 use eframe::egui::{Align, ComboBox, Ui, vec2};
 use viewer_library::StudyFilter;
-use viewer_pacs::{NodeId, RuleConfig, RuleId, Schedule, Trigger};
+use viewer_pacs::{Earlier, NodeId, RuleConfig, RuleId, Schedule, Trigger};
 
 /// A new rule as typed.
 #[derive(Clone, PartialEq)]
@@ -18,6 +19,7 @@ pub struct RuleForm {
     /// Which studies.
     pub filter: FilterForm,
     pub images_only: bool,
+    pub earlier: Option<Earlier>,
     pub daily: bool,
     pub from: String,
     pub to: String,
@@ -31,6 +33,7 @@ impl Default for RuleForm {
             trigger: Trigger::Received,
             filter: FilterForm::default(),
             images_only: false,
+            earlier: None,
             daily: false,
             from: "20:00".into(),
             to: "06:00".into(),
@@ -39,7 +42,7 @@ impl Default for RuleForm {
 }
 
 impl RuleForm {
-    fn read(&self) -> Result<RuleConfig, String> {
+    pub fn read(&self) -> Result<RuleConfig, String> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err("A rule needs a name.".into());
@@ -55,6 +58,7 @@ impl RuleForm {
                 true => Schedule::Daily(window(&self.from, &self.to)?),
                 false => Schedule::Now,
             },
+            earlier: self.earlier,
         })
     }
 }
@@ -63,7 +67,7 @@ impl RuleForm {
 pub struct Rules {
     pub form: Option<RuleForm>,
     /// The form was opened, and may lie below what can be seen.
-    scroll: bool,
+    pub scroll: bool,
     wrong: Option<String>,
     /// What the user has to agree to: a new rule, or an old one that is switched on.
     pub asks: Option<(Option<RuleId>, Box<RuleConfig>)>,
@@ -80,15 +84,25 @@ fn trigger_text(trigger: Trigger) -> &'static str {
 
 /// What the rule does, without the values of conditions that can name a patient.
 pub fn rule_text(rule: &RuleConfig, node: &str) -> String {
+    text(rule, node, &format!(" {}", trigger_text(rule.trigger)))
+}
+
+/// What it does with studies that the user has chosen, wherever they came from.
+pub fn by_hand_text(rule: &RuleConfig, node: &str) -> String {
+    text(rule, node, "")
+}
+
+fn text(rule: &RuleConfig, node: &str, trigger: &str) -> String {
     let only_modalities = StudyFilter {
         modalities: rule.filter.modalities.clone(),
         ..StudyFilter::default()
     };
     let which = match (rule.filter == only_modalities, &rule.filter.modalities) {
-        (false, _) => "Studies that match its conditions".to_owned(),
-        (true, m) if m.is_empty() => "Every study".into(),
-        (true, m) => format!("Every study with {}", m.join(" or ")),
+        (false, _) => ("Studies that match its conditions".to_owned(), "are"),
+        (true, m) if m.is_empty() => ("Every study".into(), "is"),
+        (true, m) => (format!("Every study with {}", m.join(" or ")), "is"),
     };
+    let (which, is) = which;
     let what = if rule.images_only {
         ", images only,"
     } else {
@@ -102,8 +116,24 @@ pub fn rule_text(rule: &RuleConfig, node: &str) -> String {
             format!("between {} and {}", t(w.from), t(w.to))
         }
     };
-    let trigger = trigger_text(rule.trigger);
-    format!("{which} {trigger}{what} is sent to {node} {when}.")
+    let earlier = match rule.earlier {
+        None => String::new(),
+        Some(e) => {
+            let like = match (e.same_modality, e.same_description) {
+                (false, false) => "",
+                (true, false) => " with the same modality",
+                (false, true) => " with the same description",
+                (true, true) => " with the same modality or description",
+            };
+            let studies = match e.count {
+                1 => "The last earlier study".to_owned(),
+                n => format!("Up to {n} earlier studies"),
+            };
+            let goes = if e.count == 1 { "goes" } else { "go" };
+            format!(" {studies} of the same patient{like} {goes} along.")
+        }
+    };
+    format!("{which}{trigger}{what} {is} sent to {node} {when}.{earlier}")
 }
 
 impl Rules {
@@ -215,6 +245,13 @@ impl Rules {
             &mut form.images_only,
             "Leave out reports and other objects without images",
         );
+        earlier_choice(ui, &mut form.earlier);
+        if form.earlier.is_some() {
+            hint(
+                ui,
+                "Those that are in the library, whether they meet the conditions or not. Each is sent once.",
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut form.daily, "Only at this time of day");
             if form.daily {
@@ -230,7 +267,9 @@ impl Rules {
             add = main_button(ui, "Add rule", self.asks.is_none()).clicked();
             let discard = button(ui, "Discard", true);
             if std::mem::take(&mut self.scroll) {
-                discard.scroll_to_me(Some(Align::BOTTOM));
+                // At once, so that nothing moves away under the pointer.
+                let now = eframe::egui::style::ScrollAnimation::none();
+                discard.scroll_to_me_animation(Some(Align::BOTTOM), now);
             }
             cancel = discard.clicked();
         });
@@ -268,6 +307,16 @@ mod tests {
         assert_eq!(
             text,
             "Every study received from the network is sent to Archive at once."
+        );
+        rule.earlier = Some(Earlier {
+            count: 1,
+            same_modality: true,
+            same_description: false,
+        });
+        assert_eq!(
+            by_hand_text(&rule, "Archive"),
+            "Every study is sent to Archive at once. The last earlier study of the same patient \
+             with the same modality goes along."
         );
         rule.filter.patient_name = "Doe".into();
         let text = rule_text(&rule, "Archive");

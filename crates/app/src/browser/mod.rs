@@ -41,7 +41,7 @@ mod thumbnails;
 mod tool_icons;
 mod tools;
 mod url;
-mod words;
+pub mod words;
 mod work;
 
 pub use card::series_thumbnail;

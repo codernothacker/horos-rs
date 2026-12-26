@@ -5,11 +5,14 @@
 
 use crate::error::{Error, Result};
 use crate::uid;
+use dicom_dictionary_std::tags;
+use dicom_encoding::text::{SpecificCharacterSet, TextCodec};
 use dicom_encoding::transfer_syntax::TransferSyntaxIndex;
 use dicom_object::InMemDicomObject;
 use dicom_transfer_syntax_registry::{TransferSyntax, TransferSyntaxRegistry};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use viewer_dicom_core::bounded::{
     BoundedError, Encoding, Reader, UNDEFINED, inflate_file, inflated_limit, read_object,
@@ -200,6 +203,19 @@ fn registered(ts: &str) -> Result<&'static TransferSyntax> {
     TransferSyntaxRegistry.get(ts).ok_or(Error::Dataset)
 }
 
+/// The code of `text` in this character set, or `None` when the set is not known or does not
+/// have all of its letters.
+fn coded(text: &str, set: &str) -> Option<Vec<u8>> {
+    let codec = SpecificCharacterSet::from_code(set)?;
+    let bytes = codec.encode(text).ok()?;
+    (codec.decode(&bytes).ok()? == text).then_some(bytes)
+}
+
+/// Whether text can be written with this value of Specific Character Set.
+pub(crate) fn has_letters(set: &str, text: &str) -> bool {
+    coded(text, set).is_some()
+}
+
 pub(crate) fn encode(object: &InMemDicomObject, ts: &str) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     object
@@ -211,6 +227,23 @@ pub(crate) fn encode(object: &InMemDicomObject, ts: &str) -> Result<Vec<u8>> {
 pub(crate) fn decode(data: &[u8], ts: &str) -> Result<InMemDicomObject> {
     let all = 0..data.len() as u64;
     read_object(&mut Cursor::new(data), all, registered(ts)?).map_err(|_| Error::Dataset)
+}
+
+/// As [`decode`]. A data set with other letters than ASCII that does not name its character set
+/// has this one.
+pub(crate) fn decode_with(data: &[u8], ts: &str, set: Option<&str>) -> Result<InMemDicomObject> {
+    let object = decode(data, ts)?;
+    let set = set.and_then(SpecificCharacterSet::from_code);
+    let named = object.get(tags::SPECIFIC_CHARACTER_SET);
+    let is_named = named.is_some_and(|e| e.to_str().is_ok_and(|s| !s.trim().is_empty()));
+    let Some(set) = set.filter(|_| !is_named && !data.is_ascii()) else {
+        return Ok(object);
+    };
+    let syntax = registered(ts)?;
+    // The parser has seen all of it above.
+    let again = AssertUnwindSafe(|| InMemDicomObject::read_dataset_with_ts_cs(data, syntax, set));
+    let again = catch_unwind(again).map_err(|_| Error::Dataset)?;
+    again.map_err(|_| Error::Dataset)
 }
 
 /// Whether [`reencode`] can read this transfer syntax.
@@ -253,7 +286,6 @@ pub fn read_file(path: &Path, limit: u64) -> Result<InMemDicomObject> {
 mod tests {
     use super::*;
     use dicom_core::{DataElement, VR};
-    use dicom_dictionary_std::tags;
     use viewer_dicom_core::bounded::has_long_length;
 
     fn scan(data: &[u8], ts: &str) -> Identity {

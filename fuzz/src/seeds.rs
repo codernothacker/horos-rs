@@ -60,6 +60,7 @@ fn main() {
     films(&mut out);
     web(&mut out);
     albums(&mut out);
+    nodes(&mut out);
     fetched(&mut out);
     plugins(&mut out);
     out.choice(
@@ -447,6 +448,26 @@ fn network(out: &mut Out) {
             (3, 2, &small[9..]),
         ]),
     );
+    // Searches and retrieves of a node, at several levels.
+    let level = |name: &str| DataSet::default().text(0x0008_0052, "CS", name);
+    let study = level("STUDY")
+        .text(0x0008_0020, "DA", "20240101-20241231")
+        .text(0x0010_0010, "PN", "MADE*")
+        .text(0x0010_0020, "LO", "ID1");
+    let image = level("IMAGE")
+        .text(0x0008_0018, "UI", "1.2.3\\1.2.4")
+        .text(0x0010_0020, "LO", "ID1")
+        .text(0x0020_000D, "UI", "1.2")
+        .text(0x0020_000E, "UI", "1.3");
+    for (n, set) in [study, image].into_iter().enumerate() {
+        let file = set.file(IMPLICIT);
+        // Behind the header, which only has the transfer syntax.
+        let set = &file[132 + 8 + IMPLICIT.len().next_multiple_of(2)..];
+        for kind in [0, 2, 3, 5, 18, 0x80, 0x81] {
+            out.choice("net_answers", kind + 8 * n as u8, set);
+        }
+    }
+
     // A whole association request, by hand.
     let item =
         |kind: u8, body: &[u8]| [&[kind, 0], &(body.len() as u16).to_be_bytes()[..], body].concat();
@@ -732,6 +753,24 @@ fn albums(out: &mut Out) {
     out.put(
         "albums",
         include_bytes!("../../crates/migrate/tests/fixtures/plistlib.bin"),
+    );
+}
+
+/// Lists of nodes as `viewer_pacs` writes them.
+fn nodes(out: &mut Out) {
+    use viewer_pacs::{NodeConfig, NodeTls, NodeWeb, RetrieveMethod, SendFormat};
+    let mut one = NodeConfig::new("Archive", "192.0.2.1", 11112, "ARCHIVE");
+    one.tls = Some(NodeTls::default());
+    one.options.send_as = SendFormat::Jpeg2000;
+    one.options.character_set = Some("ISO_IR 100".into());
+    let mut two = NodeConfig::new("Web", "192.0.2.2", 104, "WEB");
+    two.retrieve = RetrieveMethod::WadoRs;
+    two.web = Some(NodeWeb::new("https://192.0.2.2/dicom-web"));
+    let text = viewer_pacs::write_nodes([&one, &two]);
+    out.put("nodes", text.as_bytes());
+    out.put(
+        "nodes",
+        br#"{"format":"dicom-nodes","version":1,"nodes":[{"name":"A","host":"192.0.2.1","ae_title":"A"},{}]}"#,
     );
 }
 

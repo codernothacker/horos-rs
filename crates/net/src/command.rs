@@ -43,6 +43,8 @@ pub(crate) mod elem {
     pub const COMPLETED: u16 = 0x1021;
     pub const FAILED: u16 = 0x1022;
     pub const WARNING: u16 = 0x1023;
+    pub const MOVE_ORIGINATOR: u16 = 0x1030;
+    pub const MOVE_ORIGINATOR_ID: u16 = 0x1031;
 }
 
 const NO_DATA_SET: u16 = 0x0101;
@@ -144,6 +146,14 @@ impl Command {
 
     pub fn message_id(&self) -> Result<u16> {
         self.require_u16(elem::MESSAGE_ID)
+    }
+
+    /// Of a C-CANCEL-RQ, the id of the message that it is about.
+    pub fn cancelled_id(&self) -> Result<u16> {
+        if self.command_field()? != field::C_CANCEL_RQ {
+            return Err(ProtocolError::UnexpectedCommand.into());
+        }
+        self.require_u16(elem::RESPONDED_ID)
     }
 
     pub fn status(&self) -> Result<Status> {

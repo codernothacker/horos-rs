@@ -77,7 +77,7 @@ fn step(
 }
 
 /// The study with this Patient ID in the library.
-fn study(cx: &FeatureContext, patient: &str) -> Result<StudyId, String> {
+pub(super) fn study(cx: &FeatureContext, patient: &str) -> Result<StudyId, String> {
     let rows = cx.services.library.studies(&StudyQuery::default());
     let rows = rows.map_err(|e| e.to_string())?.rows;
     let row = rows.iter().find(|r| r.patient_id == patient);
@@ -111,7 +111,12 @@ fn data_set(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// Every image of the study in the library is byte for byte one of `there`.
-fn same(cx: &FeatureContext, study: StudyId, there: &Path, count: usize) -> Result<(), String> {
+pub(super) fn same(
+    cx: &FeatureContext,
+    study: StudyId,
+    there: &Path,
+    count: usize,
+) -> Result<(), String> {
     let there = data_sets(there)?;
     let files = cx.services.library.study_files(study);
     let files = files.map_err(|e| e.to_string())?;

@@ -524,3 +524,30 @@ fn killed_while_merging() {
     println!("killed with {apart} apart, {merged} merged");
     assert!(apart > 5 && merged > 1);
 }
+
+/// What is told to other systems is what the files say, whatever is shown as one here.
+#[test]
+fn objects_are_those_of_the_study_alone() {
+    let t = three();
+    let [first, second, third] = ids(&t.library);
+    let before = t.library.objects(first).unwrap();
+    t.library.merge_studies(first, &[second, third]).unwrap();
+    let uids = |study| -> Vec<String> {
+        let all = t.library.objects(study).unwrap().into_iter();
+        all.map(|o| o.sop_instance_uid).collect()
+    };
+    assert_eq!(t.library.objects(first).unwrap(), before);
+    assert_eq!(
+        [uids(first).len(), uids(second).len(), uids(third).len()],
+        [2, 1, 1]
+    );
+    assert_eq!(t.library.objects(second).unwrap()[0].modality, "PT");
+    assert_eq!(before[0].instance_number, Some(1));
+    assert!(
+        before
+            .iter()
+            .all(|o| o.series_instance_uid == before[0].series_instance_uid)
+    );
+    assert!((before[0].rows > 0) && (before[0].frames == 1));
+    assert!(t.library.objects(StudyId(999)).unwrap().is_empty());
+}

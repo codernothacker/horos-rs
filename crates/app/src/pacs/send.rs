@@ -2,16 +2,15 @@
 //! the number of studies.
 
 use super::form::window;
-use super::widgets::{button, count, field, hint, main_button, title};
+use super::rules::by_hand_text;
+use super::widgets::{button, count, field, hint, main_button, title, warn};
 use super::{Answer, Common, SETTINGS, show};
 use crate::feature::FeatureContext;
 use crate::theme;
-use eframe::egui::{
-    self, Color32, ComboBox, Frame, Id, Key, Modal, Modifiers, RichText, Stroke, Ui,
-};
+use eframe::egui::{self, Color32, ComboBox, Frame, Id, Key, Modal, Modifiers, Stroke, Ui};
 use std::time::Duration;
 use viewer_library::StudyId;
-use viewer_pacs::{NodeId, Schedule};
+use viewer_pacs::{Applied, Content, Contents, NodeId, RuleId, Schedule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
@@ -35,7 +34,13 @@ pub struct Send {
     pub found: Option<(usize, u64)>,
     /// One of them was merged from studies of different patients.
     pub mixed: bool,
+    /// What can be chosen of them. `Some(None)` when it could not be found out.
+    pub contents: Option<Option<Contents>>,
+    pub what: Content,
     pub node: Option<NodeId>,
+    /// As a rule says, and not to the node.
+    pub by_rule: bool,
+    pub rule: Option<RuleId>,
     pub when: When,
     minutes: String,
     from: String,
@@ -49,8 +54,9 @@ pub struct Send {
 pub enum Step {
     /// How many studies and files, and whether one has several patients in it.
     Found(usize, u64, bool),
-    /// The job is stored, or why not.
-    Queued(Result<(), String>),
+    Contents(Option<Contents>),
+    /// The job is stored, with what the user has to know of it, or why not.
+    Queued(Result<Option<String>, String>),
 }
 
 /// Chooses one of the nodes to send to.
@@ -90,6 +96,9 @@ impl Send {
                 files += u64::from(row.image_count);
             }
             post.send(Answer::Send(number, Step::Found(n, files, mixed)));
+            // Every report is read for this.
+            let contents = Contents::of(&library, &asked).ok();
+            post.send(Answer::Send(number, Step::Contents(contents)));
         });
         // With several nodes the user says which one: a wrong one could be another hospital.
         let mut nodes = common.nodes.iter().filter(|n| n.config.for_send);
@@ -101,7 +110,11 @@ impl Send {
             studies,
             found: None,
             mixed: false,
+            contents: None,
+            what: Content::default(),
             node: only,
+            by_rule: false,
+            rule: None,
             when: When::Now,
             minutes: "60".into(),
             from: "20:00".into(),
@@ -110,6 +123,48 @@ impl Send {
             wrong: None,
             number,
         }
+    }
+
+    /// Offers the rules instead of the nodes.
+    pub fn choose_rules(&mut self, common: &Common) {
+        self.by_rule = true;
+        if let [only] = common.rules.as_slice() {
+            self.rule = Some(only.id);
+        }
+    }
+
+    /// How many files are sent to a node.
+    fn files(&self) -> u64 {
+        match (&self.contents, self.found) {
+            (Some(Some(contents)), _) => contents.images(self.what).len() as u64,
+            (_, Some((_, files))) if self.what == Content::default() => files,
+            _ => 0,
+        }
+    }
+
+    /// What is not certain about the ROIs, because files cannot be read.
+    pub fn unread(&self) -> Option<String> {
+        let Some(contents) = &self.contents else {
+            return None;
+        };
+        let Some(contents) = contents else {
+            let all = self.what == Content::default();
+            let text = "The studies could not be looked through for key images and ROIs.";
+            return (!all).then(|| text.into());
+        };
+        let files = match contents.unread(self.what) {
+            0 => return None,
+            n => count(n, "file", "files"),
+        };
+        Some(match self.what.key_images {
+            true => format!(
+                "Not readable: {files} that may have ROIs on the key images. Such ROIs are not \
+                 sent, or only older ones."
+            ),
+            false => format!(
+                "Not readable: {files} that may have ROIs. What cannot be read is sent as well."
+            ),
+        })
     }
 
     pub fn number(&self) -> u32 {
@@ -129,7 +184,13 @@ impl Send {
 
     /// Stores the job. The service sends it.
     pub fn send(&mut self, common: &Common) {
-        let (Some(node), false) = (self.node, self.busy) else {
+        if self.busy {
+            return;
+        }
+        if self.by_rule {
+            return self.apply(common);
+        }
+        let Some(node) = self.node else {
             return;
         };
         let when = match self.schedule() {
@@ -140,19 +201,29 @@ impl Send {
             }
         };
         (self.wrong, self.busy) = (None, true);
-        let (studies, number) = (self.studies.clone(), self.number);
-        let library = common.library.clone();
+        let (studies, what, number) = (self.studies.clone(), self.what, self.number);
         common.link.ask(move |service, post| {
-            let queue = || -> Result<(), String> {
-                let mut images = Vec::new();
-                for study in &studies {
-                    let files = library.study_files(*study).map_err(|e| e.to_string())?;
-                    images.extend(files.iter().map(|f| f.image));
-                }
-                let job = service.send_images(&images, node, when);
-                job.map(drop).map_err(|e| e.to_string())
-            };
-            post.send(Answer::Send(number, Step::Queued(queue())));
+            let job = service.send_studies(&studies, what, node, when);
+            let job = job.map(|_| None).map_err(|e| e.to_string());
+            post.send(Answer::Send(number, Step::Queued(job)));
+        });
+    }
+
+    fn apply(&mut self, common: &Common) {
+        let Some(rule) = self.rule else {
+            return;
+        };
+        (self.wrong, self.busy) = (None, true);
+        let (studies, number) = (self.studies.clone(), self.number);
+        common.link.ask(move |service, post| {
+            let applied = service.apply_rule(rule, &studies);
+            let applied = applied.map_err(|e| e.to_string());
+            let step = Step::Queued(applied.and_then(|a| match (a.files, applied_text(&a)) {
+                (0, Some(why)) => Err(why),
+                (0, None) => Err("there is no file that the rule sends".into()),
+                (_, note) => Ok(note.map(|n| format!("The rest is sent, but {n}."))),
+            }));
+            post.send(Answer::Send(number, step));
         });
     }
 
@@ -186,15 +257,72 @@ impl Send {
         let n = self.found.map_or(self.studies.len(), |f| f.0);
         let studies = count(n, "study", "studies");
         title(ui, &format!("Send {studies}"));
-        if let Some((_, files)) = self.found {
-            ui.colored_label(theme::DIM, count(files as usize, "file", "files"));
+        if self.found.is_some() && !self.by_rule {
+            let files = count(self.files() as usize, "file", "files");
+            ui.colored_label(theme::DIM, files);
         }
         if self.mixed {
             let text = "Different patients are merged here, and the original studies are sent, each \
                         with its own patient and date.";
-            ui.label(RichText::new(text).color(theme::WARN));
+            warn(ui, text);
         }
         let (mut close, mut export) = (false, false);
+        if self.by_rule || !common.rules.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.by_rule, false, "To a node");
+                ui.radio_value(&mut self.by_rule, true, "By a routing rule");
+            });
+        }
+        if self.by_rule {
+            close |= self.rules(ui, common, cx);
+        } else {
+            close |= self.nodes(ui, common, cx);
+        }
+        if let Some(wrong) = &self.wrong {
+            ui.colored_label(theme::ERROR, wrong);
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            close |= button(ui, "Cancel", !self.busy).clicked();
+            let to = match (self.by_rule, self.node, self.rule) {
+                (false, Some(node), _) => format!(" to {}", common.node_name(node)),
+                (true, _, Some(rule)) => match common.rules.iter().find(|r| r.id == rule) {
+                    Some(rule) => format!(" by “{}”", rule.config.name),
+                    None => String::new(),
+                },
+                _ => String::new(),
+            };
+            let what = match self.what.key_images && !self.by_rule {
+                true => "key images of ",
+                false => "",
+            };
+            let text = format!("Send {what}{studies}{to}");
+            let some = match self.by_rule {
+                true => self.found.is_some_and(|f| f.1 > 0),
+                false => self.files() > 0,
+            };
+            let ready = !to.is_empty() && !self.busy && some;
+            if main_button(ui, &text, ready).clicked() {
+                self.send(common);
+            }
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            hint(ui, "To give images away without the patient:");
+            if button(ui, "De-identified copies…", !self.busy).clicked() {
+                export = true;
+            }
+        });
+        match (export, close) {
+            (true, _) => Next::Export,
+            (_, true) => Next::Close,
+            _ => Next::Stay,
+        }
+    }
+
+    /// Which node, and what of the studies. True when the dialog is to be left.
+    fn nodes(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) -> bool {
+        let mut close = false;
         if common.nodes.iter().any(|n| n.config.for_send) {
             ui.horizontal(|ui| {
                 ui.label("To");
@@ -215,11 +343,30 @@ impl Send {
                     &format!("{} at {}, port {}", c.ae_title, c.host, c.port),
                 );
             }
-            if common.is_plain(node) {
-                let text =
-                    "This connection is not encrypted. Names and images can be read on the way.";
-                ui.label(RichText::new(text).color(theme::WARN));
-            }
+            warn_plain(ui, common, node);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut self.what.key_images, false, "All images");
+            ui.radio_value(&mut self.what.key_images, true, "Only key images");
+        });
+        ui.checkbox(&mut self.what.rois, "With the ROIs");
+        let what = self.what;
+        let nothing = matches!(&self.contents, Some(Some(c)) if c.images(what).is_empty());
+        match (what.key_images, what.rois) {
+            (true, _) if nothing => warn(ui, "These studies have no key images."),
+            (true, true) => hint(
+                ui,
+                "The ROIs on the key images go along, with the names and comments that you typed.",
+            ),
+            (true, false) => {}
+            (false, true) => hint(ui, crate::roi::NOTE_ON_SENDING),
+            (false, false) => hint(
+                ui,
+                "ROIs that were drawn here or in Horos stay here. Reports and segmentations of other programs go along.",
+            ),
+        }
+        if let Some(text) = self.unread().filter(|_| !nothing) {
+            warn(ui, &text);
         }
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut self.when, When::Now, "Now");
@@ -234,33 +381,82 @@ impl Send {
                 field(ui, "End", &mut self.to, 60.0, "06:00");
             }
         });
-        hint(ui, crate::roi::NOTE_ON_SENDING);
-        if let Some(wrong) = &self.wrong {
-            ui.colored_label(theme::ERROR, wrong);
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            close |= button(ui, "Cancel", !self.busy).clicked();
-            let text = match self.node {
-                Some(node) => format!("Send {studies} to {}", common.node_name(node)),
-                None => format!("Send {studies}"),
-            };
-            let ready = self.node.is_some() && !self.busy && self.found.is_some_and(|f| f.1 > 0);
-            if main_button(ui, &text, ready).clicked() {
-                self.send(common);
+        close
+    }
+
+    /// Which rule. True when the dialog is to be left.
+    fn rules(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) -> bool {
+        if common.rules.is_empty() {
+            ui.label("There is no routing rule yet.");
+            if button(ui, "Add a rule", true).clicked() {
+                show(cx, SETTINGS);
+                return true;
             }
-        });
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            hint(ui, "To give images away without the patient:");
-            if button(ui, "De-identified copies…", !self.busy).clicked() {
-                export = true;
-            }
-        });
-        match (export, close) {
-            (true, _) => Next::Export,
-            (_, true) => Next::Close,
-            _ => Next::Stay,
+            return false;
         }
+        let find = |id: RuleId| common.rules.iter().find(|r| r.id == id);
+        let chosen = self.rule.and_then(find);
+        let name = chosen.map_or("Choose a rule", |r| r.config.name.as_str());
+        ui.horizontal(|ui| {
+            ui.label("Rule");
+            let list = ComboBox::from_id_salt("send-rule")
+                .selected_text(name)
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for r in &common.rules {
+                        ui.selectable_value(&mut self.rule, Some(r.id), r.config.name.as_str());
+                    }
+                });
+            list.response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Rule"));
+        });
+        if let Some(rule) = self.rule.and_then(find) {
+            let node = rule.config.node;
+            ui.label(by_hand_text(&rule.config, &common.node_name(node)));
+            warn_plain(ui, common, node);
+            hint(
+                ui,
+                "What the rule has sent before is sent again. What came from its node is not sent back.",
+            );
+        }
+        false
+    }
+}
+
+fn warn_plain(ui: &mut Ui, common: &Common, node: NodeId) {
+    if common.is_plain(node) {
+        let text = "This connection is not encrypted. Names and images can be read on the way.";
+        warn(ui, text);
+    }
+}
+
+/// What a rule has not sent, and why.
+fn applied_text(applied: &Applied) -> Option<String> {
+    let mut all = Vec::new();
+    if applied.others > 0 {
+        let studies = count(applied.others as usize, "study does", "studies do");
+        all.push(format!("{studies} not match the conditions of the rule"));
+    }
+    if applied.from_there > 0 {
+        let files = count(applied.from_there as usize, "file", "files");
+        all.push(format!("{files} came from this node"));
+    }
+    (!all.is_empty()).then(|| all.join(", and "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_says_what_it_has_not_sent() {
+        let mut applied = Applied::default();
+        assert_eq!(applied_text(&applied), None);
+        applied.others = 1;
+        let text = "1 study does not match the conditions of the rule";
+        assert_eq!(applied_text(&applied).unwrap(), text);
+        applied.from_there = 2;
+        let text = format!("{text}, and 2 files came from this node");
+        assert_eq!(applied_text(&applied), Some(text));
     }
 }

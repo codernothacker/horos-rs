@@ -22,6 +22,7 @@ viewer-fetch = { path = "../crates/fetch", features = ["fuzzing"] }
 viewer-library = { path = "../crates/library" }
 viewer-migrate = { path = "../crates/migrate", features = ["fuzzing"] }
 viewer-net = { path = "../crates/net" }
+viewer-pacs = { path = "../crates/pacs" }
 viewer-roi = { path = "../crates/roi" }
 viewer-roi-store = { path = "../crates/roi-store" }
 viewer-types = { path = "../crates/types" }
@@ -41,7 +42,8 @@ turbojpeg-sys = { version = "1.2", default-features = false, features = ["cmake"
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 wat = "1"
 
-# What `viewer-net` uses: `net_server` includes its modules, as they are private.
+# What `viewer-net` uses: `net_server` and `net_answers` include its modules, as they are
+# private.
 bytes = "1.11"
 dicom-encoding = "0.10.1"
 dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
@@ -54,6 +56,7 @@ tokio = { version = "1.38", features = ["fs", "io-util", "macros", "net", "rt", 
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = "0.7"
 tracing = "0.1"
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
@@ -90,6 +93,11 @@ test = false
 [[bin]]
 name = "net_server"
 path = "targets/net_server.rs"
+test = false
+
+[[bin]]
+name = "net_answers"
+path = "targets/net_answers.rs"
 test = false
 
 [[bin]]
@@ -155,6 +163,11 @@ test = false
 [[bin]]
 name = "albums"
 path = "targets/albums.rs"
+test = false
+
+[[bin]]
+name = "nodes"
+path = "targets/nodes.rs"
 test = false
 
 [[bin]]

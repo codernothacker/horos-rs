@@ -9,6 +9,7 @@ fn rule(node: NodeId, trigger: Trigger) -> RuleConfig {
         trigger,
         images_only: false,
         schedule: Schedule::Now,
+        earlier: None,
     }
 }
 
@@ -147,4 +148,151 @@ fn pending_objects_are_routed_on_the_next_start() {
     // On a busy computer the sending has begun before the restart. The one
     // that was under way may go twice then.
     assert!(sink.count() <= 4, "{}", sink.count());
+}
+
+/// A study of patient 1 on another day.
+fn dated(dir: &Path, study: u32, day: &str, modality: &str, name: &str) -> PathBuf {
+    let mut o = slice(study, 1, 1);
+    set(&mut o, tags::PATIENT_NAME, VR::PN, name);
+    set(&mut o, tags::PATIENT_ID, VR::LO, "ID1");
+    set(&mut o, tags::PATIENT_BIRTH_DATE, VR::DA, "19600101");
+    set(&mut o, tags::STUDY_DATE, VR::DA, day);
+    set(&mut o, tags::MODALITY, VR::CS, modality);
+    write(dir, &format!("dated-{study}"), &o, EXPLICIT)
+}
+
+#[test]
+fn earlier_studies_go_along_once() {
+    let (side, sink) = (Side::new(), Sink::new());
+    let dir = tempfile::tempdir().unwrap();
+    let node = side.node("sink", sink.port, "SINK");
+    let mine = "Test^Patient1";
+    for (study, day, modality, name) in [
+        (2, "20200101", "CT", mine),
+        (3, "20210101", "CT", mine),
+        (4, "20220101", "MR", mine),
+        // The same number, and somebody else.
+        (5, "20230101", "CT", "Other^Name"),
+        // Later than the one that arrives.
+        (6, "20250101", "CT", mine),
+    ] {
+        side.import(&[dated(dir.path(), study, day, modality, name)]);
+    }
+    let mut config = rule(node, Trigger::Both);
+    config.earlier = Some(Earlier {
+        count: 1,
+        same_modality: true,
+        same_description: false,
+    });
+    // It is not asked of the earlier ones.
+    config.filter.study_date = Some(viewer_library::DateRange::Between {
+        from: Some("20240101".into()),
+        to: None,
+    });
+    let id = side.service.add_rule(&config).unwrap();
+    let side = side.restart();
+    assert_eq!(side.service.rules().unwrap()[0].config, config);
+    let new = side.import(&[dated(dir.path(), 7, "20240601", "CT", mine)]);
+    wait_for("both", || sink.count() == 2);
+    side.service.note_imported(&[new]).unwrap();
+    settle(&side);
+    let sent = || {
+        let mut uids = sink.uids.lock().unwrap().clone();
+        uids.sort();
+        uids
+    };
+    assert_eq!(sent(), [sop_uid(3, 1, 1), sop_uid(7, 1, 1)]);
+
+    // Two of any kind: the one that has gone already is not sent again.
+    config.earlier = Some(Earlier {
+        count: 2,
+        same_modality: false,
+        same_description: false,
+    });
+    side.service.update_rule(id, &config).unwrap();
+    side.import(&[dated(dir.path(), 8, "20240701", "CT", mine)]);
+    wait_for("the others", || sink.count() == 4);
+    settle(&side);
+    let expected = [3, 4, 7, 8].map(|n| sop_uid(n, 1, 1));
+    // Of the two before that day one is number 7, which was sent when it came.
+    assert_eq!(sent(), expected);
+
+    // Nothing is left of a rule, or of the rules of a node.
+    side.service.remove_rule(id).unwrap();
+    assert_eq!(side.service.rules().unwrap(), []);
+    side.service.add_rule(&config).unwrap();
+    side.service.remove_node(node).unwrap();
+    let left: std::collections::BTreeMap<i64, Earlier> =
+        side.service.shared().db.stored("rule-earlier").unwrap();
+    assert!(left.is_empty());
+}
+
+#[test]
+fn a_rule_is_applied_by_hand() {
+    let (side, sink) = (Side::new(), Sink::new());
+    let dir = tempfile::tempdir().unwrap();
+    let port = side.listen("OURS");
+    let node = side.node("sink", sink.port, "SINK");
+    let mut one = write_study(dir.path(), 1, 2);
+    one.push(write(dir.path(), "sr", &report(1, 2, 1), EXPLICIT));
+    let one = side.import(&one);
+    let mr = side.import(&[dated(dir.path(), 2, "20200101", "MR", "Test^Patient1")]);
+    let mut config = rule(node, Trigger::Received);
+    config.enabled = false;
+    config.images_only = true;
+    config.filter.modalities = vec!["CT".into()];
+    let id = side.service.add_rule(&config).unwrap();
+    let apply = |studies: &[StudyId]| side.service.apply_rule(id, studies).unwrap();
+
+    let applied = apply(&[one, mr, one, StudyId(9999)]);
+    assert_eq!(
+        (applied.jobs.len(), applied.files, applied.others),
+        (1, 2, 1)
+    );
+    assert!(side.finished(applied.jobs[0]).counts.is_complete());
+    assert_eq!(side.job(applied.jobs[0]).rule, Some(id));
+    assert_eq!(sink.count(), 2);
+    // Again, as somebody asks for it.
+    let applied = apply(&[one]);
+    side.finished(applied.jobs[0]);
+    assert_eq!((sink.count(), sink.distinct()), (4, 2));
+
+    // When it is switched on, it does not send them once more by itself.
+    config.enabled = true;
+    side.service.update_rule(id, &config).unwrap();
+    side.service.note_imported(&[one]).unwrap();
+    settle(&side);
+    assert_eq!(sink.count(), 4);
+
+    // What came from that node does not go back.
+    store(port, "SINK", &write_study(dir.path(), 3, 2));
+    wait_for("the study", || side.image_count() == 6);
+    settle(&side);
+    let here = |s: &StudyRow| s.study_instance_uid == Some(study_uid(3));
+    let theirs = side.studies().into_iter().find(here).unwrap().id;
+    let applied = apply(&[theirs]);
+    assert_eq!((applied.jobs.len(), applied.from_there), (0, 2));
+
+    // With earlier studies, each once although one of them is chosen too.
+    config.images_only = false;
+    config.filter = Default::default();
+    config.earlier = Some(Earlier {
+        count: 5,
+        same_modality: false,
+        same_description: false,
+    });
+    side.service.update_rule(id, &config).unwrap();
+    let new = side.import(&[dated(dir.path(), 4, "20240601", "MR", "Test^Patient1")]);
+    settle(&side);
+    let applied = apply(&[new, mr]);
+    assert_eq!((applied.files, applied.earlier), (2, 0));
+    let applied = apply(&[new]);
+    assert_eq!((applied.files, applied.earlier), (2, 1));
+
+    let missing = side.service.apply_rule(RuleId(99), &[one]);
+    assert!(matches!(missing, Err(Error::NotFound(_))));
+    let mut config = side.service.nodes().unwrap()[0].config.clone();
+    config.for_send = false;
+    side.service.update_node(node, &config).unwrap();
+    assert!(side.service.apply_rule(id, &[one]).is_err());
 }

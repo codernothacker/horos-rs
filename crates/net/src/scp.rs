@@ -1,20 +1,24 @@
-//! Verification and Storage SCP.
+//! Verification and Storage SCP, and the way to the answers of [`crate::serve`].
 
 use crate::assoc::{self, Association, Ctl, Limits, Policy};
 use crate::command::field;
 use crate::error::{Error, Rejection, Result};
 use crate::receive::{
     AssociationEnd, AssociationEvent, AssociationEventKind, Receiver, StorageConfig, StoreHandler,
-    answer_other,
+    answer_other, refuse,
 };
+use crate::serve::{self, Answering, Archive, Caller, ServeLimits};
+use crate::status::Status;
 use crate::tls::TlsServer;
 use crate::uid;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 /// Settings of an [`ScpServer`]. Start from [`ScpConfig::new`].
@@ -26,7 +30,11 @@ pub struct ScpConfig {
     /// [`ScpConfig::allowed_calling_aes`] and TLS.
     pub bind: SocketAddr,
     pub storage: StorageConfig,
-    /// Accept only these calling AE titles. `None` accepts all. This is **not
+    /// Take objects. Without it only the peers that the [`Archive`] knows get in.
+    pub receives: bool,
+    /// For answering, see [`ScpServer::bind_with`].
+    pub serve: ServeLimits,
+    /// Take objects only from these calling AE titles. `None` accepts all. This is **not
     /// authentication**, as any peer can claim any title; use mutual TLS where
     /// that matters.
     pub allowed_calling_aes: Option<Vec<String>>,
@@ -56,6 +64,8 @@ impl ScpConfig {
             ae_title: ae_title.into(),
             bind: (Ipv4Addr::LOCALHOST, 11112).into(),
             storage,
+            receives: true,
+            serve: ServeLimits::default(),
             allowed_calling_aes: None,
             require_called_ae: false,
             max_associations: 16,
@@ -84,35 +94,78 @@ impl ScpConfig {
     }
 }
 
-impl Policy for ScpConfig {
-    fn check(&self, calling_ae: &str, called_ae: &str) -> Result<(), Rejection> {
-        if let Some(allowed) = &self.allowed_calling_aes
-            && !allowed.iter().any(|a| a.trim() == calling_ae)
-        {
+/// What one peer may do.
+struct Admission<'a> {
+    config: &'a ScpConfig,
+    answering: Option<&'a Answering>,
+    peer: SocketAddr,
+    /// Send us objects.
+    stores: bool,
+    /// Search and retrieve.
+    serves: bool,
+    /// It wanted to search or retrieve, and may not.
+    turned_away: AtomicBool,
+}
+
+impl Policy for Admission<'_> {
+    async fn check(&mut self, calling_ae: &str, called_ae: &str) -> Result<(), Rejection> {
+        let config = self.config;
+        let allowed = config.allowed_calling_aes.as_ref();
+        self.stores =
+            config.receives && allowed.is_none_or(|all| all.iter().any(|a| a.trim() == calling_ae));
+        if let Some(answering) = self.answering {
+            let (archive, caller) = (
+                answering.archive.clone(),
+                Caller {
+                    ae_title: calling_ae.to_owned(),
+                    address: self.peer,
+                },
+            );
+            // It may look up the name of a host.
+            let known = spawn_blocking(move || archive.knows(&caller));
+            let known = timeout(config.association_timeout, known).await;
+            self.serves = matches!(known, Ok(Ok(true)));
+        }
+        if !self.stores && !self.serves {
             return Err(Rejection::CallingAeNotRecognized);
         }
-        if self.require_called_ae && called_ae != self.ae_title.trim() {
+        if config.require_called_ae && called_ae != config.ae_title.trim() {
             return Err(Rejection::CalledAeNotRecognized);
         }
         Ok(())
     }
 
-    fn supports(&self, abstract_syntax: &str) -> bool {
+    fn supports(&self, abstract_syntax: &str, sends: bool) -> bool {
+        if !self.serves && serve::is_model(abstract_syntax) {
+            self.turned_away.store(true, Ordering::Relaxed);
+        }
+        let object = || {
+            uid::is_standard_storage_class(abstract_syntax)
+                || self
+                    .config
+                    .extra_sop_classes
+                    .iter()
+                    .any(|c| c == abstract_syntax)
+        };
         abstract_syntax == uid::VERIFICATION
-            || uid::is_standard_storage_class(abstract_syntax)
-            || self.extra_sop_classes.iter().any(|c| c == abstract_syntax)
+            || self.serves && serve::is_model(abstract_syntax)
+            || (self.stores || self.serves && sends) && object()
+    }
+
+    fn sends(&self, _abstract_syntax: &str) -> bool {
+        self.serves
     }
 
     fn choose<'p>(&self, abstract_syntax: &str, proposed: &'p [String]) -> Option<&'p str> {
         let find = |ts: &str| proposed.iter().map(String::as_str).find(|p| *p == ts);
-        if abstract_syntax == uid::VERIFICATION {
+        if abstract_syntax == uid::VERIFICATION || serve::is_model(abstract_syntax) {
             return uid::UNCOMPRESSED.iter().find_map(|ts| find(ts));
         }
-        self.transfer_syntaxes.iter().find_map(|ts| find(ts))
+        self.config.transfer_syntaxes.iter().find_map(|ts| find(ts))
     }
 }
 
-/// A running Verification and Storage SCP.
+/// A running SCP: Verification, Storage, and with an [`Archive`] Query/Retrieve.
 ///
 /// Dropping it stops the server without waiting; use
 /// [`ScpServer::shutdown`] to wait until everything is closed.
@@ -129,13 +182,24 @@ pub struct ScpServer {
 impl ScpServer {
     /// Prepare the storage directory, bind and start serving.
     pub async fn bind<H: StoreHandler>(config: ScpConfig, handler: H) -> Result<Self> {
+        Self::bind_with(config, handler, None).await
+    }
+
+    /// The same, and answer the searches and retrieves of the peers that `archive` knows.
+    pub async fn bind_with<H: StoreHandler>(
+        config: ScpConfig,
+        handler: H,
+        archive: Option<Arc<dyn Archive>>,
+    ) -> Result<Self> {
         uid::check_ae(&config.ae_title)?;
         if config.max_associations == 0 || config.max_associations > 1024 {
             return Err(Error::InvalidArgument(
                 "max_associations must be between 1 and 1024",
             ));
         }
-        config.storage.prepare().await?;
+        if config.receives {
+            config.storage.prepare().await?;
+        }
         let listener = TcpListener::bind(config.bind)
             .await
             .map_err(Error::Network)?;
@@ -143,12 +207,7 @@ impl ScpServer {
         tracing::info!(%local_addr, tls = config.tls.is_some(), "DICOM SCP is listening");
         let stop = CancellationToken::new();
         let kill = CancellationToken::new();
-        let service = Service {
-            receiver: Receiver::new(config.storage.clone(), Arc::new(handler)),
-            config,
-            stop: stop.clone(),
-            kill: kill.clone(),
-        };
+        let service = Service::new(config, handler, archive, (stop.clone(), kill.clone()));
         Ok(Self {
             local_addr,
             stop,
@@ -182,9 +241,10 @@ impl Drop for ScpServer {
     }
 }
 
-struct Service<H> {
+pub(crate) struct Service<H> {
     config: ScpConfig,
     receiver: Receiver<H>,
+    answering: Option<Answering>,
     stop: CancellationToken,
     kill: CancellationToken,
 }
@@ -278,6 +338,22 @@ impl<H: StoreHandler> Drop for Open<'_, H> {
 }
 
 impl<H: StoreHandler> Service<H> {
+    /// With the tokens that stop it and end everything.
+    pub fn new(
+        config: ScpConfig,
+        handler: H,
+        archive: Option<Arc<dyn Archive>>,
+        (stop, kill): (CancellationToken, CancellationToken),
+    ) -> Self {
+        Self {
+            receiver: Receiver::new(config.storage.clone(), Arc::new(handler)),
+            answering: archive.map(|a| Answering::new(a, config.serve.clone())),
+            config,
+            stop,
+            kill,
+        }
+    }
+
     /// Serve one connection and return the number of objects received.
     async fn serve(
         &self,
@@ -294,6 +370,17 @@ impl<H: StoreHandler> Service<H> {
                 tls = tls.accept(stream, self.config.association_timeout) => Box::new(tls?),
             },
         };
+        self.talk(io, peer_address, association, busy).await
+    }
+
+    /// The same over a connection that is ready.
+    pub async fn talk(
+        &self,
+        io: Box<dyn assoc::Io>,
+        peer_address: SocketAddr,
+        association: u64,
+        busy: bool,
+    ) -> Result<usize> {
         let limits = self.config.limits();
         let handler = self.receiver.handler();
         let event = |calling_ae, kind| AssociationEvent {
@@ -302,8 +389,16 @@ impl<H: StoreHandler> Service<H> {
             calling_ae,
             kind,
         };
+        let mut admission = Admission {
+            config: &self.config,
+            answering: self.answering.as_ref(),
+            peer: peer_address,
+            stores: false,
+            serves: false,
+            turned_away: AtomicBool::new(false),
+        };
         let accepted =
-            Association::accept(io, peer_address, &self.config, busy, limits, &self.stop).await;
+            Association::accept(io, peer_address, &mut admission, busy, limits, &self.stop).await;
         let mut assoc = match accepted {
             Ok(assoc) => assoc,
             Err((e, calling_ae)) => {
@@ -316,7 +411,21 @@ impl<H: StoreHandler> Service<H> {
         };
         let opened = event(assoc.peer_ae().to_owned(), AssociationEventKind::Opened);
         let mut open = Open::new(handler, opened);
-        match self.messages(&mut assoc, &mut open.objects).await {
+        let ended = self
+            .messages(&mut assoc, &admission, &mut open.objects)
+            .await;
+        // Some that only send propose everything they know.
+        if let Some(answering) = &self.answering
+            && admission.turned_away.into_inner()
+            && open.objects == 0
+        {
+            let caller = Caller {
+                ae_title: assoc.peer_ae().to_owned(),
+                address: peer_address,
+            };
+            answering.turned_away(caller);
+        }
+        match ended {
             Ok(()) => {
                 open.end = AssociationEnd::Released;
                 assoc.confirm_release().await?;
@@ -337,14 +446,26 @@ impl<H: StoreHandler> Service<H> {
         Ok(open.objects)
     }
 
-    async fn messages(&self, assoc: &mut Association, count: &mut usize) -> Result<()> {
+    async fn messages(
+        &self,
+        assoc: &mut Association,
+        admission: &Admission<'_>,
+        count: &mut usize,
+    ) -> Result<()> {
         loop {
             let mut idle = Ctl::abort_on(&self.stop);
             let Some((context, request)) = assoc.recv_command(&mut idle).await? else {
                 return Ok(());
             };
             let mut busy = Ctl::abort_on(&self.kill);
-            if request.command_field()? == field::C_STORE_RQ {
+            let command = request.command_field()?;
+            if command == field::C_STORE_RQ {
+                if !admission.stores {
+                    let status = Status::NOT_AUTHORIZED;
+                    let max = self.config.storage.max_dataset_bytes;
+                    refuse(assoc, context, &request, status, max, &mut busy).await?;
+                    continue;
+                }
                 let status = self
                     .receiver
                     .receive(assoc, context, &request, &mut busy)
@@ -354,9 +475,22 @@ impl<H: StoreHandler> Service<H> {
                 } else {
                     tracing::warn!("object refused: {status}");
                 }
-            } else {
-                answer_other(assoc, context, &request, &mut busy).await?;
+                continue;
             }
+            // The contexts are only there when the peer may ask.
+            if let Some(answering) = self.answering.as_ref().filter(|_| admission.serves)
+                && serve::asks(assoc.context(context)?, command)
+            {
+                let caller = Caller {
+                    ae_title: assoc.peer_ae().to_owned(),
+                    address: admission.peer,
+                };
+                answering
+                    .answer(assoc, context, &request, &caller, &self.stop)
+                    .await?;
+                continue;
+            }
+            answer_other(assoc, context, &request, &mut busy).await?;
         }
     }
 }

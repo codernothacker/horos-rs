@@ -154,7 +154,11 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             |app| switch(app, false, false),
             |app| running(app, false),
         )),
-        Box::new(Browser::new("web-pages")),
+        Box::new(Browser::new(
+            "web-pages",
+            "VIEWER_FLOW_WEB",
+            [NAME, PASSWORD],
+        )),
         Box::new(Do("web-certificate", certificate, |app| {
             let form = web(app)?.form.as_ref();
             Ok(form.is_some_and(|f| !f.certificate.is_empty()))
@@ -176,7 +180,11 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             |app| switch(app, false, false),
             encrypted,
         )),
-        Box::new(Browser::new("web-pages-encrypted")),
+        Box::new(Browser::new(
+            "web-pages-encrypted",
+            "VIEWER_FLOW_WEB",
+            [NAME, PASSWORD],
+        )),
         Box::new(Do(
             "web-log",
             |_| Ok(()),
@@ -414,12 +422,12 @@ fn all_here(app: &mut App) -> Result<bool, String> {
 
 // The web server
 
-fn web(app: &App) -> Result<&crate::web::Page, String> {
+pub(super) fn web(app: &App) -> Result<&crate::web::Page, String> {
     let desk = app.features.web.desk.as_ref();
     Ok(&desk.ok_or("the web server is missing")?.page)
 }
 
-fn with_web(
+pub(super) fn with_web(
     app: &mut App,
     work: impl FnOnce(&mut crate::web::Page, &crate::web::Link) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -495,14 +503,22 @@ fn encrypted(app: &mut App) -> Result<bool, String> {
 }
 
 /// Has the pages looked at by a real browser, while this program goes on.
-struct Browser {
+pub(super) struct Browser {
     name: &'static str,
+    /// The variable that names the script.
+    script: &'static str,
+    login: [&'static str; 2],
     child: Option<Child>,
 }
 
 impl Browser {
-    fn new(name: &'static str) -> Self {
-        Self { name, child: None }
+    pub fn new(name: &'static str, script: &'static str, login: [&'static str; 2]) -> Self {
+        Self {
+            name,
+            script,
+            login,
+            child: None,
+        }
     }
 }
 
@@ -512,7 +528,7 @@ impl Step for Browser {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        let Ok(program) = std::env::var("VIEWER_FLOW_WEB") else {
+        let Ok(program) = std::env::var(self.script) else {
             stage.note = Some("no browser is given".into());
             return Ok(());
         };
@@ -521,7 +537,7 @@ impl Step for Browser {
         let child = Command::new("python")
             .arg(program)
             .arg(address.ok_or("no address")?)
-            .args([NAME, PASSWORD])
+            .args(self.login)
             .arg(stage.dir.join(self.name))
             .spawn();
         self.child = Some(child.map_err(|e| format!("the browser: {}", e.kind()))?);

@@ -3,8 +3,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use viewer_pacs::{
-    ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeTls, NodeWeb, RetrieveMethod, Secret,
-    StudySearch, TimeWindow, TlsIdentity,
+    Born, ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeOptions, NodeTls, NodeWeb, OwnKey,
+    RetrieveMethod, Secret, SendFormat, StudySearch, TimeWindow, TlsIdentity,
 };
 
 /// Conditions of a search, as typed.
@@ -16,8 +16,20 @@ pub struct SearchForm {
     pub description: String,
     pub from: String,
     pub to: String,
+    /// `from` was chosen as so many days before today, and what it was then.
+    pub days: Option<(u32, String)>,
     /// Any of these, with commas or spaces between them.
     pub modalities: String,
+    pub born: String,
+    pub born_when: Born,
+    pub physician: String,
+    pub institution: String,
+    pub comments: String,
+    /// Its number, as Horos asks for it.
+    pub status: Option<u8>,
+    /// Number or keyword of any other attribute, and its value.
+    pub own_key: String,
+    pub own_value: String,
 }
 
 /// `YYYYMMDD` from this or from `YYYY-MM-DD`.
@@ -53,6 +65,21 @@ impl SearchForm {
         {
             return Err("The first date is after the last one.".into());
         }
+        let value = self.own_value.trim();
+        let own = match (self.own_key.trim(), value) {
+            (_, "") => None,
+            ("", _) => {
+                return Err("Write which attribute has this value, such as 0010,1010.".into());
+            }
+            (key, value) => {
+                let key = OwnKey::read(key);
+                let key = key.ok_or(
+                    "The other attribute is not known, or cannot be searched for. Write it as \
+                     0010,1010 or as PatientAge.",
+                )?;
+                Some((key, value.into()))
+            }
+        };
         Ok(StudySearch {
             patient_name: self.name.clone(),
             patient_id: self.id.clone(),
@@ -61,30 +88,36 @@ impl SearchForm {
             date_from,
             date_to,
             modalities: words(&self.modalities.to_uppercase()),
-            birth_date: None,
+            birth_date: day(&self.born)?,
+            born: self.born_when,
+            referring_physician: self.physician.clone(),
+            institution: self.institution.clone(),
+            comments: self.comments.clone(),
+            status: self.status,
+            own,
             limit,
         })
     }
 
     /// Dates from so many days ago until today.
-    pub fn last_days(&mut self, days: u64) {
+    pub fn last_days(&mut self, days: u32) {
         let today = chrono::Local::now().date_naive();
-        let first = today.checked_sub_days(chrono::Days::new(days));
+        let first = today.checked_sub_days(chrono::Days::new(days.into()));
         self.from = first.unwrap_or(today).format("%Y-%m-%d").to_string();
         self.to = String::new();
+        self.days = Some((days, self.from.clone()));
+    }
+
+    /// How many days before today it begins, when it was chosen so and not changed since.
+    pub fn relative(&self) -> Option<u32> {
+        let (days, from) = self.days.as_ref()?;
+        (*from == self.from && self.to.is_empty()).then_some(*days)
     }
 }
 
 /// Nothing in it makes the answer shorter: it asks for the whole archive.
 pub fn is_everything(search: &StudySearch) -> bool {
-    let any = |text: &str| text.chars().all(|c| c.is_whitespace() || "*?^".contains(c));
-    any(&search.patient_name)
-        && any(&search.patient_id)
-        && any(&search.accession_number)
-        && any(&search.description)
-        && search.date_from.is_none()
-        && search.date_to.is_none()
-        && search.modalities.is_empty()
+    search.is_everything()
 }
 
 fn path(text: &str) -> Option<PathBuf> {
@@ -225,10 +258,16 @@ pub struct NodeForm {
     pub for_query: bool,
     pub for_send: bool,
     pub web: WebForm,
+    pub send_as: SendFormat,
+    /// Seconds.
+    pub connect: String,
+    pub answer: String,
+    pub character_set: Option<String>,
 }
 
 impl NodeForm {
     pub fn empty() -> Self {
+        let options = NodeOptions::default();
         Self {
             id: None,
             name: String::new(),
@@ -244,7 +283,35 @@ impl NodeForm {
             for_query: true,
             for_send: true,
             web: WebForm::default(),
+            send_as: options.send_as,
+            connect: options.connect_limit.to_string(),
+            answer: options.answer_limit.to_string(),
+            character_set: None,
         }
+    }
+
+    /// Whether something is set that most nodes do not need.
+    pub fn has_options(&self) -> bool {
+        let usual = Self::empty();
+        (
+            self.send_as,
+            &self.connect,
+            &self.answer,
+            &self.character_set,
+        ) != (usual.send_as, &usual.connect, &usual.answer, &None)
+    }
+
+    fn options(&self) -> Result<NodeOptions, String> {
+        let limit = |text: &str| match text.trim().parse() {
+            Ok(n @ 1..=3600) => Ok(n),
+            _ => Err("A time limit is a number of seconds, up to 3600 for an hour."),
+        };
+        Ok(NodeOptions {
+            send_as: self.send_as,
+            connect_limit: limit(&self.connect)?,
+            answer_limit: limit(&self.answer)?,
+            character_set: self.character_set.clone(),
+        })
     }
 
     pub fn of(id: NodeId, c: &NodeConfig) -> Self {
@@ -264,6 +331,10 @@ impl NodeForm {
             for_query: c.for_query,
             for_send: c.for_send,
             web: c.web.as_ref().map(WebForm::of).unwrap_or_default(),
+            send_as: c.options.send_as,
+            connect: c.options.connect_limit.to_string(),
+            answer: c.options.answer_limit.to_string(),
+            character_set: c.options.character_set.clone(),
         }
     }
 
@@ -299,6 +370,7 @@ impl NodeForm {
             self.ae_title.trim(),
         );
         config.tls = tls;
+        config.options = self.options()?;
         config.retrieve = self.retrieve;
         config.for_query = self.for_query;
         config.for_send = self.for_send;
@@ -329,6 +401,7 @@ pub enum Reach {
 pub struct ListenerForm {
     pub ae_title: String,
     pub enabled: bool,
+    pub answers: bool,
     pub reach: Reach,
     pub address: String,
     pub port: String,
@@ -352,6 +425,7 @@ impl ListenerForm {
         Self {
             ae_title: ae_title.into(),
             enabled: l.enabled,
+            answers: l.answers,
             reach,
             address: match reach {
                 Reach::One => l.address.to_string(),
@@ -390,6 +464,7 @@ impl ListenerForm {
         };
         Ok(ListenerSettings {
             enabled: self.enabled,
+            answers: self.answers,
             address,
             port: port(&self.port)?,
             allowed_callers: (!callers.is_empty()).then_some(callers),
@@ -409,7 +484,7 @@ fn is_here(address: IpAddr) -> bool {
 /// Whether the user has to be asked first: others can reach the listener then, and this is
 /// not what the user has agreed to before.
 pub fn must_ask(before: &ListenerSettings, after: &ListenerSettings) -> bool {
-    after.enabled && !is_here(after.address) && before != after
+    after.runs() && !is_here(after.address) && before != after
 }
 
 fn place(l: &ListenerSettings) -> String {
@@ -421,12 +496,38 @@ fn place(l: &ListenerSettings) -> String {
 
 /// What the listener does with these settings, in full sentences.
 pub fn listener_text(l: &ListenerSettings) -> String {
-    if !l.enabled {
-        return "Off. Nobody can send images to this viewer.".into();
+    if !l.runs() {
+        return "Off. Nobody can send images to this viewer or search it.".into();
     }
     let mut text = format!("The viewer listens {}. ", place(l));
     if is_here(l.address) {
-        text += "Only programs on this computer can send images to it.";
+        text += match (l.enabled, l.answers) {
+            (true, false) => "Only programs on this computer can send images to it.",
+            (false, _) => "Only nodes on this computer can search it and fetch images.",
+            (true, true) => {
+                "Only programs on this computer can send images to it, and only nodes on this \
+                 computer can search it and fetch images."
+            }
+        };
+        return text;
+    }
+    if l.answers {
+        text += "The nodes in the list can search the whole library and fetch images, each from \
+                 its own address. ";
+        text += match &l.tls {
+            Some(t) if t.client_roots.is_some() => "",
+            Some(_) => "Somebody in the network could pretend to be one of them. ",
+            None => {
+                "Somebody in the network could pretend to be one of them, and read names and \
+                 images on their way. "
+            }
+        };
+    }
+    if !l.enabled {
+        text += match &l.tls {
+            Some(_) => "Connections are encrypted. Nobody can send images to it.",
+            None => "Connections are not encrypted. Nobody can send images to it.",
+        };
         return text;
     }
     text += "Others on the network can send images to it, and these are stored in the library. ";
@@ -481,7 +582,51 @@ mod tests {
         assert!(!is_everything(&read(|f| f.last_days(7))));
         assert!(!is_everything(&read(|f| f.accession = "1".into())));
         assert!(!is_everything(&read(|f| f.description = "knee".into())));
+        assert!(!is_everything(&read(|f| f.born = "1970-01-31".into())));
+        assert!(!is_everything(&read(|f| f.status = Some(0))));
         assert_eq!(read(|_| {}).limit, Some(5));
+    }
+
+    #[test]
+    fn a_form_is_the_same_after_it_was_stored() {
+        let form = SearchForm {
+            name: "doe".into(),
+            id: "7".into(),
+            accession: "A".into(),
+            description: "knee".into(),
+            from: "2026-01-31".into(),
+            to: "2026-02-01".into(),
+            days: None,
+            modalities: "CT, MR".into(),
+            born: "1970-01-31".into(),
+            born_when: Born::After,
+            physician: "weber".into(),
+            institution: "clinic".into(),
+            comments: "seen".into(),
+            status: Some(3),
+            own_key: "PatientAge".into(),
+            own_value: "055Y".into(),
+        };
+        let search = form.read(None).unwrap();
+        assert!(SearchForm::of(&search) == form);
+        assert_eq!(search.birth_date.as_deref(), Some("19700131"));
+        let wrong = |change: fn(&mut SearchForm)| {
+            let mut form = SearchForm::default();
+            change(&mut form);
+            form.read(None).unwrap_err()
+        };
+        assert!(wrong(|f| f.born = "1970".into()).contains("not complete"));
+        assert!(wrong(|f| f.own_value = "x".into()).contains("Write which"));
+        let unknown = |f: &mut SearchForm| {
+            (f.own_key, f.own_value) = ("Nothing".into(), "x".into());
+        };
+        assert!(wrong(unknown).contains("not known"));
+        // Days before today are only kept while the dates are as they were chosen.
+        let mut form = SearchForm::default();
+        form.last_days(7);
+        assert_eq!(form.relative(), Some(7));
+        form.to = "2026-01-01".into();
+        assert_eq!(form.relative(), None);
     }
 
     #[test]
@@ -517,8 +662,18 @@ mod tests {
             }),
             server_name: Some("archive.example".into()),
         });
+        assert!(!NodeForm::of(NodeId(3), &config).has_options());
+        config.options.send_as = SendFormat::Jpeg2000;
+        config.options.answer_limit = 600;
+        config.options.character_set = Some("ISO_IR 144".into());
         let mut form = NodeForm::of(NodeId(3), &config);
+        assert!(form.has_options());
         assert_eq!(form.read(), Ok(config));
+        for wrong in ["", "0", "3601", "1.5"] {
+            form.answer = wrong.into();
+            assert!(form.read().is_err());
+        }
+        form.answer = "120".into();
         form.key.clear();
         assert!(form.read().is_err());
         form.encrypted = false;
@@ -553,7 +708,16 @@ mod tests {
             let open = form.read().unwrap();
             assert!(must_ask(&off, &open) && must_ask(&here, &open));
             assert!(!must_ask(&open, &open));
+            // Who is let in to search has to be agreed to as well, for itself.
+            let mut asked = open.clone();
+            asked.answers = true;
+            assert!(must_ask(&open, &asked) && listener_text(&asked).contains("whole library"));
+            asked.enabled = false;
+            assert!(must_ask(&off, &asked) && must_ask(&open, &asked));
+            let text = listener_text(&asked);
+            assert!(text.contains("whole library") && text.contains("Nobody can send"));
             let text = listener_text(&open);
+            assert!(!text.contains("whole library"));
             assert!(text.contains("Others on the network can send images"));
             assert!(text.contains("port 11112") && text.contains("not encrypted"));
             // Another port, or less protection, is another question.
@@ -574,6 +738,7 @@ mod tests {
     fn the_listener_comes_back_as_it_was_typed() {
         let l = ListenerSettings {
             enabled: true,
+            answers: true,
             address: "192.0.2.10".parse().unwrap(),
             port: 2000,
             allowed_callers: Some(vec!["CT ROOM 1".into(), "MR".into()]),

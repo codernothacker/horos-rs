@@ -150,3 +150,71 @@ fn an_account_a_page_and_a_second_question() {
     });
     assert!(page::addresses(news(&mut p))[0].starts_with("https://127.0.0.1:"));
 }
+
+/// From the list of studies to an account that sees only this.
+#[test]
+fn a_study_is_shared_and_taken_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    let study = app(&mut p).browser.row(0).unwrap().id;
+    let command = Command::ShareStudies(vec![study]);
+    app(&mut p).request(Request::To(Kind::Web, command));
+    until(&mut p, "web server", settled);
+    p.run_steps(3);
+    p.get_by_label_contains("There is no account that is kept to some studies");
+    p.get_by_label("New account for it").click();
+    p.run_steps(3);
+    p.get_by_label("Without an album it sees only what you share with it.");
+    with_page(&mut p, |page, link| {
+        let form = page.account.as_mut().unwrap();
+        assert!(form.some && !form.files && !form.upload && form.last_day.is_empty());
+        form.name = "guest".into();
+        (form.password, form.again) = (PASSWORD.into(), PASSWORD.into());
+        form.last_day = "tomorrow".into();
+        page.save_account(link);
+        assert!(page.account_wrong.as_ref().unwrap().contains("2026-12-31"));
+        page.account.as_mut().unwrap().last_day = "2099-12-31".into();
+        page.save_account(link);
+    });
+    until(&mut p, "account", |a| {
+        settled(a) && page(a).unwrap().account.is_none()
+    });
+    p.run_steps(3);
+    let account = news(&mut p).accounts[0].clone();
+    assert!(!account.upload && account.albums == Some(vec![]) && account.until.is_some());
+    p.get_by_label("until 2099-12-31");
+    p.get_by_role_and_label(eframe::egui::accesskit::Role::CheckBox, "guest")
+        .click();
+    p.run_steps(2);
+    with_page(&mut p, |page, link| {
+        page.share.as_mut().unwrap().last_day = "soon".into();
+        page.save_share(link);
+        assert!(page.account_wrong.as_ref().unwrap().contains("2026-12-31"));
+        page.share.as_mut().unwrap().last_day = "2098-02-28".into();
+    });
+    p.run_steps(2);
+    p.get_by_label("Share 1 study").click();
+    until(&mut p, "shared", |a| {
+        settled(a) && page(a).unwrap().share.is_none()
+    });
+    let [share] = news(&mut p).accounts[0].shared[..] else {
+        panic!("one share");
+    };
+    assert!(share.study == study && share.until.is_some() && share.images > 0);
+    p.run_steps(3);
+    p.get_by_label_contains("1 shared study");
+    p.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "guest")
+        .click();
+    p.run_steps(3);
+    p.get_by(|n| {
+        let name = n.label().unwrap_or_default();
+        name.starts_with("Take back: ") && name.ends_with(", until 2098-02-28")
+    })
+    .click();
+    until(&mut p, "taken back", |a| {
+        let news = page(a).unwrap().news.as_ref().unwrap();
+        settled(a) && news.accounts[0].shared.is_empty()
+    });
+    // The form is still there.
+    assert!(page(app(&mut p)).unwrap().account.is_some());
+}

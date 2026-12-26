@@ -4,6 +4,7 @@
 //! other threads; everything comes back as an [`Answer`].
 
 pub mod auto;
+pub mod conditions;
 // Also for exports to discs, see `crate::media`.
 pub mod distant;
 pub mod doubt;
@@ -34,7 +35,7 @@ pub use form::Reach;
 pub use nodes::Test;
 pub use retrieve::State as RetrieveState;
 use send::Next;
-pub use send::Send;
+pub use send::{Send, When};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use service::{Changes, Link};
@@ -44,8 +45,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use viewer_library::{Library, StudyId};
 use viewer_pacs::{
-    Activity, JobId, ListenerState, Node, NodeId, PacsService, RetrieveRequest, Rule, SendFile,
-    SendJob,
+    Activity, JobId, ListenerState, Node, NodeId, PacsService, RetrieveRequest, Rule, SavedSearch,
+    SendFile, SendJob,
 };
 
 /// The tabs. There is one of each.
@@ -92,6 +93,7 @@ pub enum Answer {
     Nodes(Vec<Node>),
     Settings(Box<viewer_pacs::Settings>),
     Rules(Vec<Rule>),
+    Saved(Vec<SavedSearch>),
     /// For the conditions of a rule.
     Modalities(Vec<String>),
     Jobs(Vec<SendJob>),
@@ -131,6 +133,7 @@ pub struct Common {
     pub settings: viewer_pacs::Settings,
     pub listener: ListenerState,
     pub rules: Vec<Rule>,
+    pub saved: Vec<SavedSearch>,
     modalities: Vec<String>,
     dialog: files::Dialog,
     picking: bool,
@@ -176,7 +179,7 @@ impl Common {
         });
     }
 
-    fn read_rules(&self) {
+    pub fn read_rules(&self) {
         self.link.ask(|service, post| match service.rules() {
             Ok(rules) => post.send(Answer::Rules(rules)),
             Err(e) => post.send(Answer::Trouble(format!("The rules cannot be read: {e}."))),
@@ -209,6 +212,7 @@ impl Common {
             }
         });
         self.read_rules();
+        self.read_saved();
     }
 
     /// Stores another node, as it is.
@@ -285,6 +289,7 @@ impl Desk {
                 settings: viewer_pacs::Settings::default(),
                 listener: ListenerState::Off,
                 rules: Vec::new(),
+                saved: Vec::new(),
                 modalities: Vec::new(),
                 dialog: files::dialog,
                 picking: false,
@@ -340,6 +345,7 @@ impl Desk {
                 common.settings = *settings;
             }
             Answer::Rules(rules) => common.rules = rules,
+            Answer::Saved(saved) => common.saved = saved,
             Answer::Modalities(all) => common.modalities = all,
             Answer::Jobs(jobs) => self.transfers.jobs_arrived(jobs, common),
             Answer::Files(job, files) => self.transfers.files_arrived(job, files),
@@ -374,7 +380,7 @@ impl Desk {
             Answer::Picked(purpose, path) => {
                 common.picking = false;
                 if let Some(path) = path {
-                    self.nodes.picked(purpose, &path);
+                    self.nodes.picked(purpose, &path, common);
                     self.export.picked(purpose, &path);
                 }
             }
@@ -390,7 +396,11 @@ impl Desk {
             send::Step::Found(studies, files, mixed) => {
                 (dialog.found, dialog.mixed) = (Some((studies, files)), mixed);
             }
-            send::Step::Queued(Ok(())) => {
+            send::Step::Contents(contents) => dialog.contents = Some(contents),
+            send::Step::Queued(Ok(note)) => {
+                if let Some(note) = note {
+                    cx.services.ask(Request::Trouble(note));
+                }
                 self.send = None;
                 self.transfers.read_jobs(&self.common);
                 show(cx, TRANSFERS);
@@ -429,6 +439,14 @@ impl Desk {
         }
     }
 
+    /// The same dialog, with a routing rule instead of a node.
+    pub fn open_rule(&mut self, studies: Vec<StudyId>, cx: &FeatureContext) {
+        self.open_send(studies, None, cx);
+        if let Some(send) = self.send.as_mut().filter(|s| !s.busy) {
+            send.choose_rules(&self.common);
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.common.state == State::Open
     }
@@ -442,7 +460,7 @@ impl Desk {
             SHARED => self.shared.settled(),
             _ => self.export.settled(),
         };
-        let dialog = |s: &Send| s.found.is_some() && !s.busy;
+        let dialog = |s: &Send| s.found.is_some() && s.contents.is_some() && !s.busy;
         self.common.state != State::Opening
             && self.arrived.is_empty()
             && self.send.as_ref().is_none_or(dialog)
@@ -551,6 +569,7 @@ impl Feature for Pacs {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let by_rule = matches!(command, Command::ApplyRule(_));
         let (studies, node) = match command {
             Command::Anonymize(studies) => {
                 if let Some(desk) = &mut self.desk {
@@ -558,7 +577,7 @@ impl Feature for Pacs {
                 }
                 return show(cx, EXPORT);
             }
-            Command::SendStudies(studies) => (studies, None),
+            Command::SendStudies(studies) | Command::ApplyRule(studies) => (studies, None),
             Command::FetchDistant(uid) => {
                 if let Some(desk) = &mut self.desk {
                     let retrieves = &mut desk.retrieves;
@@ -583,6 +602,7 @@ impl Feature for Pacs {
             _ => return,
         };
         match &mut self.desk {
+            Some(desk) if desk.is_open() && by_rule => desk.open_rule(studies, cx),
             Some(desk) if desk.is_open() => desk.open_send(studies, node, cx),
             _ => {
                 let text = "Nothing can be sent, because the PACS service is not running.";

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
-use viewer_library::UnixTime;
+use viewer_library::{StudyRow, UnixTime};
 use viewer_net::CancellationToken;
 
 use crate::db::{Db, lock, now};
@@ -739,6 +739,23 @@ struct Run {
 
 type Answers = (Vec<(NodeId, StudyResult)>, Vec<(NodeId, u32, QueryEnd)>);
 
+/// Nobody looks at what is fetched by itself, so a node that ignores a condition must not lead
+/// to studies that were not asked for.
+fn only_checked((mut rows, mut ends): Answers) -> Answers {
+    for (node, count, end) in &mut ends {
+        let unsure = |r: &&(NodeId, StudyResult)| r.0 == *node && !r.1.unchecked.is_empty();
+        let unsure = rows.iter().filter(unsure).count() as u32;
+        if unsure > 0 {
+            *count = count.saturating_sub(unsure);
+            if matches!(end, QueryEnd::Complete | QueryEnd::LimitReached) {
+                *end = QueryEnd::Failed(Reason::NotChecked);
+            }
+        }
+    }
+    rows.retain(|r| r.1.unchecked.is_empty());
+    (rows, ends)
+}
+
 /// Waits for the end of a query.
 async fn collect(job: QueryJob, cancel: &CancellationToken) -> Answers {
     let token = job.token();
@@ -834,13 +851,16 @@ impl Run {
         }
         let job = query::studies(shared, &nodes, &search, |_| true);
         let job = job.map_err(|_| "the conditions cannot be used")?;
-        let (rows, ends) = collect(job, &self.cancel).await;
+        let (rows, ends) = only_checked(collect(job, &self.cancel).await);
         shared.auto.update(self, |entry| {
             for (node, rows, end) in ends {
                 entry.answers.insert(node, (rows, end));
                 let patience = entry.kept.nodes.entry(node.0).or_default();
                 match end {
-                    QueryEnd::Complete | QueryEnd::LimitReached => *patience = Patience::default(),
+                    // It has answered, and asking less often does not make it better.
+                    QueryEnd::Complete
+                    | QueryEnd::LimitReached
+                    | QueryEnd::Failed(Reason::NotChecked) => *patience = Patience::default(),
                     QueryEnd::Cancelled => {}
                     QueryEnd::Failed(_) => {
                         patience.failures += 1;
@@ -1178,14 +1198,52 @@ async fn copies_here(shared: &Arc<Shared>, study: &StudyResult) -> Copies {
     look.await.ok().flatten().unwrap_or_default()
 }
 
-fn is_earlier(s: &StudyResult, than: &StudyResult) -> bool {
-    s.study_instance_uid != than.study_instance_uid
-        && !s.study_date.is_empty()
-        && (&s.study_date, &s.study_time) <= (&than.study_date, &than.study_time)
+/// What a study is compared by, on a node or in the library.
+#[derive(Clone, Copy)]
+pub(crate) struct Kind<'a> {
+    uid: &'a str,
+    date: &'a str,
+    time: &'a str,
+    modalities: &'a [String],
+    description: &'a str,
+}
+
+impl<'a> From<&'a StudyResult> for Kind<'a> {
+    fn from(s: &'a StudyResult) -> Self {
+        Self {
+            uid: &s.study_instance_uid,
+            date: &s.study_date,
+            time: &s.study_time,
+            modalities: &s.modalities,
+            description: &s.description,
+        }
+    }
+}
+
+impl<'a> From<&'a StudyRow> for Kind<'a> {
+    fn from(s: &'a StudyRow) -> Self {
+        Self {
+            uid: s.study_instance_uid.as_deref().unwrap_or_default(),
+            date: &s.study_date,
+            time: &s.study_time,
+            modalities: &s.modalities,
+            description: &s.description,
+        }
+    }
+}
+
+pub(crate) fn is_earlier<'a>(s: impl Into<Kind<'a>>, than: impl Into<Kind<'a>>) -> bool {
+    let (s, than) = (s.into(), than.into());
+    s.uid != than.uid && !s.date.is_empty() && (s.date, s.time) <= (than.date, than.time)
 }
 
 /// As in Horos: objects that come with images of any kind say nothing.
-fn is_like(s: &StudyResult, to: &StudyResult, wanted: Earlier) -> bool {
+pub(crate) fn is_like<'a>(
+    s: impl Into<Kind<'a>>,
+    to: impl Into<Kind<'a>>,
+    wanted: Earlier,
+) -> bool {
+    let (s, to) = (s.into(), to.into());
     let companion = |m: &String| ["SR", "SC", "PR", "KO"].contains(&m.as_str());
     let mut kinds = to.modalities.iter().filter(|m| !companion(m));
     let modality = kinds.any(|m| s.modalities.contains(m));
@@ -1241,6 +1299,7 @@ mod tests {
             }),
             other_patient: false,
             all_images: 0,
+            unchecked: Vec::new(),
         }
     }
 

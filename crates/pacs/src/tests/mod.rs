@@ -1,12 +1,16 @@
 //! Two services in one process, plus scripted and bad peers. Loopback only.
 
+mod answer;
 mod auto;
+mod conditions;
+mod content;
 mod crash;
 #[cfg(unix)]
 mod dcmtk;
 mod disk;
 mod hostile;
 mod large;
+mod options;
 mod peer;
 mod privacy;
 mod query;
@@ -207,6 +211,22 @@ impl Side {
         settings.listener.port = free_port();
         self.service.set_settings(&settings).unwrap();
         self.wait_listening()
+    }
+
+    /// Answer nodes on another free loopback port.
+    pub fn answer(&self, ae: &str) -> u16 {
+        let mut settings = self.service.settings();
+        settings.ae_title = ae.into();
+        settings.listener.answers = true;
+        let port = free_port();
+        settings.listener.port = port;
+        self.service.set_settings(&settings).unwrap();
+        // It may have listened at another one before.
+        wait_for("the new port", || match self.service.listener_state() {
+            ListenerState::Running { address, .. } => address.port() == port,
+            _ => false,
+        });
+        port
     }
 
     pub fn wait_listening(&self) -> u16 {
