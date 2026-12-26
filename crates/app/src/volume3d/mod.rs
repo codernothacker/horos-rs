@@ -7,6 +7,7 @@
 //! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
 //! - `fusion.rs`: another series on top,
 //! - `bodies.rs`: ROIs over several images, with their volumes,
+//! - `appearance.rs`: the light, the background, a slab and surfaces,
 //! - `phases.rs`: a series in time,
 //! - `measure.rs`: lengths and named points, which MPR has too,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
@@ -17,6 +18,9 @@
 //!
 //! Loading, windows and colours, the coarser volume and some icons are those of `mpr`.
 
+mod appearance;
+#[cfg(test)]
+mod appearance_tests;
 mod bar;
 mod bodies;
 #[cfg(test)]
@@ -59,6 +63,7 @@ mod window;
 
 pub use bar::show_fusion;
 pub use crop::Side;
+pub use curve::Light;
 pub use cuts::{Action, Cut};
 #[cfg(test)]
 pub use fusion::Adding;

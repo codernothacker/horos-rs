@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use viewer_library::Library;
-use viewer_render::{MOST_BODIES, MOST_SURFACES, Paint, Shading};
+use viewer_render::{MOST_BODIES, Paint};
 
 /// How a body is seen.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,14 +195,6 @@ impl Bodies {
     }
 }
 
-/// The light on all surfaces.
-pub const LIGHT: Shading = Shading {
-    ambient: 0.3,
-    diffuse: 0.7,
-    specular: 0.15,
-    power: 16.0,
-};
-
 impl Scene {
     /// Opens the panel, with the bodies of the first names, or of this one.
     pub fn show_bodies(&mut self, name: Option<String>) {
@@ -354,23 +346,30 @@ impl Scene {
 
     /// What a picture has of them.
     pub(super) fn within(&self) -> Option<Within> {
-        if self.no_bodies().is_some() || self.mode != Mode::Volume || self.over.is_some() {
+        if self.mode != Mode::Volume || self.over.is_some() {
             return None;
         }
-        let (sent, paints) = self.bodies.painted()?;
+        let surfaces = self.surfaces();
+        let (sent, paints) = self.bodies.painted().unzip();
+        if sent.is_none() && surfaces.iter().all(Option::is_none) {
+            return None;
+        }
         Some(Within {
-            sent: Some(sent),
-            paints,
-            surfaces: [None; MOST_SURFACES],
-            light: LIGHT,
+            sent,
+            paints: paints.unwrap_or_default(),
+            surfaces,
+            light: self.curve.light.shading(),
             alone: self.bodies.alone,
         })
     }
 
     /// There are some, but the picture on the screen has none yet.
     pub(super) fn solids_are_missing(&self) -> bool {
-        let shown = self.picture.shown();
-        self.within().is_some() && shown.is_some_and(|s| s.wanted.within.is_none())
+        let Some((within, shown)) = self.within().zip(self.picture.shown()) else {
+            return false;
+        };
+        let there = shown.wanted.within.as_ref();
+        there.is_none_or(|t| within.sent.is_some() && t.sent.is_none())
     }
 
     /// Those of the picture on the screen: colour, name and volume.
@@ -398,7 +397,8 @@ impl Scene {
     /// Below the other texts at the left, a line each. They stay together.
     pub fn paint_legend(&self, painter: &Painter, rect: Rect, names: bool, taken: &mut Vec<Rect>) {
         const SIZE: f32 = 12.0;
-        let lines = self.legend(names);
+        let mut lines = self.legend(names);
+        lines.extend(self.surface_lines());
         let size = |text: &String| {
             let galley = painter.layout_no_wrap(text.clone(), theme::font(SIZE), theme::ANNOTATION);
             galley.size() + vec2(18.0, 2.0)
@@ -582,7 +582,7 @@ fn about(ui: &mut Ui, scene: &mut Scene, solid: &Solid) {
     if let Some(seen) = scene.bodies.seen.iter_mut().find(|s| s.name == solid.name) {
         ui.horizontal(|ui| {
             ui.label("Color");
-            ui.color_edit_button_rgb(&mut seen.color)
+            super::appearance::color_button(ui, &mut seen.color)
                 .on_hover_text("Of the body only. The ROIs keep theirs");
         });
         ui.horizontal(|ui| {

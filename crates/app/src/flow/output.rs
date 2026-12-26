@@ -55,6 +55,10 @@ impl Step for Do {
 struct Wide(Size);
 
 impl Step for Wide {
+    fn resizes(&self) -> bool {
+        self.0.resizes()
+    }
+
     fn name(&self) -> String {
         self.0.name()
     }

@@ -228,6 +228,9 @@ impl Scene {
             self.chosen = None;
         }
         self.crop = state.crop;
+        if state.crop.on {
+            self.set_crop(true);
+        }
     }
 
     /// After the chosen key, or as the last one.

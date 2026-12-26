@@ -86,6 +86,8 @@ pub enum FlowPart {
     Bodies3d,
     /// A series in time there.
     Beat3d,
+    /// Slab, surfaces, light and background there.
+    Appearance3d,
     Cpr,
     Print,
     Media,
@@ -289,6 +291,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "space3d" => FlowPart::Space3d,
                         "bodies3d" => FlowPart::Bodies3d,
                         "beat3d" => FlowPart::Beat3d,
+                        "appearance3d" => FlowPart::Appearance3d,
                         "cpr" => FlowPart::Cpr,
                         "print" => FlowPart::Print,
                         "media" => FlowPart::Media,

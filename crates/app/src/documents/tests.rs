@@ -373,15 +373,10 @@ fn a_pdf_is_shown_saved_and_only_opened_elsewhere_after_a_question() {
         },
     };
     turn_to(&mut p, LETTER);
-    // Windows has a reader for them, and it works in a program of its own.
-    let refused = page(app(&mut p)).no_picture().map(str::to_owned);
-    assert_eq!(refused.is_none(), cfg!(windows), "{refused:?}");
-    if cfg!(windows) {
-        assert_eq!(page(app(&mut p)).pages(), 2);
-        p.get_by_label("Next page").click();
-        settle(&mut p);
-        p.get_by_label("Page 2 of the document");
-    }
+    // The program draws the pages by starting itself once more, and here that is the tests, which
+    // draw nothing. So the page says why, and the ways out are still there. The part "documents"
+    // of the flow looks at the pages.
+    assert!(page(app(&mut p)).no_picture().is_some());
 
     let to = other.path().join("copy.pdf");
     *PICKED.lock().unwrap() = Some(to.clone());

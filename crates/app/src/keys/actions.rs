@@ -506,6 +506,11 @@ const VOLUME: &[Line] = &[
     ("3d.length", "Length", &[(NONE, Key::L)]),
     ("3d.point", "Point", &[(NONE, Key::X)]),
     ("3d.bodies", "ROI Volumes", &[(NONE, Key::V)]),
+    (
+        "3d.appearance",
+        "Appearance: slab, surfaces, shading, background",
+        &[(NONE, Key::A)],
+    ),
     ("3d.side.1", "Look from the front", &[(NONE, Key::Num1)]),
     ("3d.side.2", "Look from the back", &[(NONE, Key::Num2)]),
     ("3d.side.3", "Look from the left", &[(NONE, Key::Num3)]),

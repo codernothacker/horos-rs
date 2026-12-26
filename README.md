@@ -123,7 +123,6 @@ windows.
 
 ## What Horos has and this does not
 
-- 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of GIF, JPEG 2000, PICT and Analyze files; automatic cleaning
 - Changing the metadata of files; other languages than English
 - Sharing with Horos over Bonjour: libraries are shared between copies of this program only
