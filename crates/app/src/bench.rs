@@ -311,6 +311,8 @@ impl Bench {
                 }
             }
         }
+        // They have them now. In a debug build egui ends the program when some are left.
+        output.textures_delta.set.clear();
         let renderer = if dithering {
             &mut self.dithered
         } else {
