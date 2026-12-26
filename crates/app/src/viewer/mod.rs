@@ -261,6 +261,8 @@ pub struct StudyView {
     begins_alone: bool,
     /// The mouse is used on an image.
     dragging: bool,
+    /// What is chosen with a text of an image, and where that is.
+    choosing: Option<(usize, text::Choice, egui::Rect)>,
     /// Filters, subtraction and the panels for them.
     tools: tools::Tools,
     /// See `preview.rs`.
@@ -386,6 +388,7 @@ impl StudyView {
             own: egui::Rect::ZERO,
             title_needs: 0.0,
             dragging: false,
+            choosing: None,
             tools: tools::Tools::default(),
             saving: roi::derived::Saving::default(),
             dropped: None,
@@ -1361,6 +1364,7 @@ impl StudyView {
                 self.rois.prepare(&mut canvases);
                 self.rois.paint(ui, i, canvases, &cx.settings.rois);
             }
+            self.choice_on_image(ui, i, &response);
             turned += self.magnifier(ui, i, rect, &response, &input);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.draw_above(ui.painter());

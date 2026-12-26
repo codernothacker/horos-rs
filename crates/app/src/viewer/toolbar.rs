@@ -309,7 +309,7 @@ fn long_name(kind: SlabKind) -> &'static str {
 
 /// The windows at the top of their menu, as they are called there and in the bar.
 const AS_IN_FILE: &str = "Default WL & WW";
-const FULL_RANGE: &str = "Full dynamic";
+pub(super) const FULL_RANGE: &str = "Full dynamic";
 
 impl StudyView {
     /// Why a tile does not follow, or how, for when the images have no text.

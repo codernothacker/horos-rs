@@ -218,6 +218,9 @@ pub struct ImageText<'a> {
     pub covered: bool,
     /// The value under the pointer.
     pub probe: Option<String>,
+    /// The name of its window and of its table of colours, when they are not the plain ones.
+    pub preset: Option<String>,
+    pub clut: Option<String>,
     /// Lines above the others at the bottom left.
     pub more: Vec<AnnotationLine>,
     /// Places that something else needs, in points.
@@ -231,7 +234,24 @@ pub struct ImageText<'a> {
 /// Space between texts beside each other.
 const GAP: f64 = 6.0;
 
+/// What a click on a text lets the user choose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Window,
+    Clut,
+    Slab,
+}
+
 impl ImageText<'_> {
+    /// The window with its name, and what stands above it.
+    pub fn about_window(&self, window: String) -> [Option<String>; 2] {
+        let window = match &self.preset {
+            Some(name) => format!("{name}, {window}"),
+            None => window,
+        };
+        [Some(window), self.clut.clone()]
+    }
+
     /// Returns every text that was drawn and its place.
     pub fn draw(&self, painter: &Painter, rect: Rect) -> Vec<(String, Rect)> {
         let Some(view) = self.viewport.view() else {
@@ -331,6 +351,28 @@ impl ImageText<'_> {
             ] {
                 corner.clear();
             }
+        }
+        let window = annotation_field(AnnotationField::Window, &input);
+        for corner in [
+            &mut top_left,
+            &mut top_right,
+            &mut bottom_left,
+            &mut bottom_right,
+        ] {
+            let is_window = |l: &AnnotationLine| Some(&l.text) == window.as_ref();
+            let Some(at) = corner.iter().position(is_window) else {
+                continue;
+            };
+            let line = corner.remove(at);
+            let all = self.about_window(line.text).into_iter().flatten();
+            // From below as in the other corner.
+            // The window itself is left out last of them.
+            let all = all.enumerate().map(|(i, text)| AnnotationLine {
+                text,
+                rank: if i == 0 { line.rank } else { 5 },
+            });
+            let all: Vec<_> = all.collect();
+            corner.splice(at..at, all.into_iter().rev());
         }
         // What it says must be readable as a whole, for example why there is no SUV.
         let more = self.more.iter().flat_map(|l| {
@@ -510,7 +552,12 @@ impl ImageText<'_> {
         let each = [AnnotationField::Lossy, AnnotationField::Instance];
         let fields = fields.iter().filter(|f| !self.repeated || each.contains(f));
         for field in fields {
-            lines.extend(annotation_field(*field, &input).map(|w| (w, Weight::Medium, dim)));
+            let text = annotation_field(*field, &input);
+            let all = match text {
+                Some(window) if *field == AnnotationField::Window => self.about_window(window),
+                text => [text, None],
+            };
+            lines.extend(all.into_iter().flatten().map(|w| (w, Weight::Medium, dim)));
             if *field == AnnotationField::Window {
                 // One line, of what has room beside the scale.
                 let mut words = slice_words(self.header, self.viewport);

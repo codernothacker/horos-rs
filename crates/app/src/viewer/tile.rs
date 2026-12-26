@@ -21,7 +21,7 @@ use super::remade::Joined;
 use super::settings::Annotations;
 use super::slab::Slab;
 use super::text;
-use super::text::{ImageText, Title, image_text};
+use super::text::{Choice, ImageText, Title, image_text};
 use crate::browser::series_title;
 use crate::films;
 use crate::roi::{Canvas, Place};
@@ -33,9 +33,10 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationLine, Command, CursorHit, Edits, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    Interpolation, JoinedHow, LoadedFrame, OpeningWindow, Rect as Area, Series, Tiling, ViewState,
-    Viewport, color_table, probe,
+    AnnotationField, AnnotationInput, AnnotationLine, Command, CursorHit, Edits, Focus,
+    FrameHeader, FrameLoader, Grid, Identity, ImageInfo, Interpolation, JoinedHow, LoadedFrame,
+    OpeningWindow, Rect as Area, Series, Tiling, ViewState, Viewport, annotation_field,
+    color_table, probe,
 };
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -1017,6 +1018,7 @@ impl Content {
                 fault.map(|r| [r.top() - rect.top() - 1.0, r.bottom() - rect.top() + 1.0]);
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
             cell.written.clear();
+            cell.choices.clear();
             let viewport = cell.viewport(&self.viewport, [place.width, place.height]);
             if let Some(viewport) = &viewport {
                 cell.update_overlay(input.settings.overlays, viewport, input.gfx);
@@ -1076,6 +1078,11 @@ impl Content {
             self.above.push(place);
         }
         for (i, (cell, mark, place)) in more.into_iter().enumerate() {
+            let slab = self.cells[cell].on_screen();
+            let slab = slab.and_then(|o| o.frame.header.slab.as_ref());
+            if slab.is_some_and(|s| s.text() == mark.text) {
+                self.cells[cell].choices.push((Choice::Slab, place.0));
+            }
             self.cells[cell].written.push((mark.text.clone(), place.0));
             let place = refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
             self.above.push(place);
@@ -1378,6 +1385,7 @@ impl Content {
         } else {
             0.0
         };
+        let preset = self.preset_name();
         let cell = &mut self.cells[at];
         if settings.overlays {
             more.extend(cell.overlay_problem().map(|text| line(text.into(), 1)));
@@ -1449,12 +1457,27 @@ impl Content {
             phase,
             covered: cell.covered_by() == Some(false),
             probe,
+            preset,
+            clut: table_name(viewport).map(|name| format!("CLUT: {name}")),
             more,
             taken,
             right,
             scale,
         };
         let written = text.draw(&ui.painter().with_clip_rect(rect), rect);
+        let window = annotation_field(
+            AnnotationField::Window,
+            &AnnotationInput {
+                header: text.header,
+                viewport,
+                identity: Identity::Hide,
+            },
+        );
+        let lines = window.map_or([None, None], |w| text.about_window(w));
+        for (line, choice) in lines.into_iter().zip([Choice::Window, Choice::Clut]) {
+            let place = written.iter().find(|w| Some(&w.0) == line.as_ref());
+            cell.choices.extend(place.map(|w| (choice, w.1)));
+        }
         cell.written.extend(written);
     }
 

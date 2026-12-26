@@ -407,7 +407,7 @@ fn windows_of_pet_are_in_suv() {
         .unwrap();
     assert!((window.window.width * SUV_FACTOR - 5.0).abs() < 1e-6);
     let texts = written(&mut p);
-    let shown = |t: &String| t == "WL: 2.50 WW: 5.00 SUVbw";
+    let shown = |t: &String| t == "SUV 0-5, WL: 2.50 WW: 5.00 SUVbw";
     assert!(texts.iter().any(shown), "{texts:?}");
 }
 
