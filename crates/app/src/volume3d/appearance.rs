@@ -177,6 +177,11 @@ impl Scene {
         self.seen_mode() == Mode::Volume && 0.3 * r + 0.6 * g + 0.1 * b > 0.3
     }
 
+    /// The picture is bright where the texts are.
+    pub(super) fn needs_plates(&self) -> bool {
+        self.is_bright() || self.endo.is_some()
+    }
+
     /// Those of the picture on the screen: colour and value.
     pub(super) fn surface_lines(&self) -> Vec<(Color32, String)> {
         let within = match self.picture.shown() {
@@ -207,10 +212,10 @@ fn color(c: [f32; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// The texts are bright, so on a bright background each gets a dark plate, which is below all
-/// of them: `at` is its place among what is drawn.
+/// The texts are bright, so on a bright background and on the wall of an organ each gets a dark
+/// plate, which is below all of them: `at` is its place among what is drawn.
 pub(super) fn plates(painter: &Painter, scene: &Scene, at: egui::layers::ShapeIdx, texts: &[Rect]) {
-    if scene.is_bright() {
+    if scene.needs_plates() {
         let dark = Color32::from_black_alpha(150);
         let plate = |r: &Rect| egui::Shape::rect_filled(r.expand(2.0), theme::RADIUS, dark);
         painter.set(at, egui::Shape::Vec(texts.iter().map(plate).collect()));

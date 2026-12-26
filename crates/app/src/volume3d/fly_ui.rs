@@ -145,35 +145,35 @@ fn keys(ui: &mut Ui, scene: &mut Scene) {
             scene.go_to_key(i);
         }
     }
+    let tool = |ui: &mut Ui, text: &str, hint: &str, enabled| {
+        let button = ui.add_enabled(enabled, Button::new(text));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, hint));
+        button.on_hover_text(hint).clicked()
+    };
+    let chosen = scene.fly.chosen;
+    let some = chosen.is_some();
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let mut tool = |glyph, hint: &str, enabled| {
-            let button = |ui: &mut Ui| widgets::plain(ui, SIDE, glyph, false, hint, "").clicked();
-            ui.add_enabled_ui(enabled, button).inner
-        };
-        let chosen = scene.fly.chosen;
-        let some = chosen.is_some();
-        if tool(Glyph::Plus, "Add this view as a key position", true) {
+        if tool(ui, "Add", "Add this view as a key position", true) {
             scene.add_key();
         }
-        if tool(Glyph::Check, "Replace the key position by this view", some) {
+        let hint = "Replace the key position by this view";
+        if tool(ui, "Replace", hint, some) {
             scene.replace_key();
         }
-        if tool(
-            Glyph::Back,
-            "Move the key position forward",
-            chosen > Some(0),
-        ) {
+        if tool(ui, "Remove", "Remove the key position", some) {
+            scene.fly.remove();
+        }
+    });
+    ui.horizontal(|ui| {
+        let hint = "Move the key position forward";
+        if tool(ui, "Earlier", hint, chosen > Some(0)) {
             scene.fly.shift(Shift::Up);
         }
         let last = chosen.is_none_or(|i| i + 1 >= count);
-        if tool(Glyph::Next, "Move the key position back", !last) {
+        if tool(ui, "Later", "Move the key position back", !last) {
             scene.fly.shift(Shift::Down);
         }
-        if tool(Glyph::Close, "Remove the key position", some) {
-            scene.fly.remove();
-        }
-        if tool(Glyph::Bin, "Remove all key positions", count > 0) {
+        if tool(ui, "Remove all", "Remove all key positions", count > 0) {
             scene.fly.reset();
         }
     });

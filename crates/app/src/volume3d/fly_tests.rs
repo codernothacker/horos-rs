@@ -295,6 +295,9 @@ fn key_positions_bring_back_exactly_what_was_seen() {
     // The third one goes to the front of the second, and the first goes away.
     scene(&mut p, tab).go_to_key(2);
     p.step();
+    // Words, which nobody mixes up.
+    let wide = |label: &str| p.get_by_label(label).rect().width();
+    assert!(wide("Remove all key positions") > 1.2 * wide("Remove the key position"));
     p.get_by_label("Move the key position forward").click();
     p.run_steps(2);
     scene(&mut p, tab).go_to_key(1);
@@ -533,6 +536,8 @@ fn a_flight_becomes_a_film_and_a_series() {
     };
     let tab = open(&mut p, Command::OpenEndoscopy);
     let s = scene(&mut p, tab);
+    // White texts would be lost on the wall.
+    assert!(s.needs_plates() && !s.is_bright());
     s.move_camera(data::middle(0.1, data::AIR_Y));
     s.add_key();
     s.move_camera(data::middle(0.2, data::AIR_Y));
