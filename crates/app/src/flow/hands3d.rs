@@ -273,6 +273,8 @@ pub fn steps() -> Steps {
             },
             |_, app| {
                 let s = scene(app, TAB)?;
+                // That of the images reaches far below the soft tissues.
+                is(s.curve.window().center != 300.0, "not the first look")?;
                 let cube = s.cube_at.get().ok_or("no cube")?;
                 is(cube.top() > 40.0, "the cube is on the name")
             },

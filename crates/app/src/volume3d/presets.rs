@@ -188,7 +188,10 @@ impl Ready {
             let mut all = Light::PRESETS.iter();
             all.find(|l| l.0 == name).map(|l| l.1).unwrap_or_default()
         });
-        Curve::from_points(Window { center, width }, (opacity, colors), light)
+        let window = Window { center, width };
+        let mut curve = Curve::from_points(window, (opacity, colors), light);
+        curve.name = self.name.into();
+        curve
     }
 }
 
@@ -224,10 +227,10 @@ pub fn offered(hounsfield: bool, images: Window) -> Vec<Offered> {
 
 const TILE: egui::Vec2 = egui::vec2(88.0, 108.0);
 
-/// A button with the picture and the name.
-pub fn tile(ui: &mut Ui, preset: &Offered, picture: Option<&TextureHandle>) -> Response {
+/// A button with the picture and the name, and a frame when it is `on`.
+pub fn tile(ui: &mut Ui, preset: &Offered, picture: Option<&TextureHandle>, on: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, preset.name));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, preset.name));
     if response.hovered() || response.has_focus() {
         ui.painter()
             .rect_filled(rect, theme::RADIUS, theme::PRESSED);
@@ -246,6 +249,11 @@ pub fn tile(ui: &mut Ui, preset: &Offered, picture: Option<&TextureHandle>) -> R
         None => {
             ui.painter().rect_filled(place, 0.0, theme::IMAGE);
         }
+    }
+    if on {
+        let stroke = egui::Stroke::new(2.0, theme::ACCENT);
+        let outside = egui::StrokeKind::Outside;
+        ui.painter().rect_stroke(place, 2.0, stroke, outside);
     }
     let font = FontId::proportional(11.0);
     let galley = ui

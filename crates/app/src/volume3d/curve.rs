@@ -96,6 +96,9 @@ pub struct Curve {
     pub shading: bool,
     #[serde(default)]
     pub light: Light,
+    /// Of the preset it comes from, as long as only its window was changed.
+    #[serde(default)]
+    pub name: String,
 }
 
 /// Something with a place on the range.
@@ -219,6 +222,7 @@ impl Curve {
                 Preset::CtMuscles => Light::PRESETS[1].1,
                 _ => Light::default(),
             },
+            name: preset_name(preset).into(),
         })
     }
 
@@ -235,6 +239,7 @@ impl Curve {
             colors,
             shading: light.is_some(),
             light: light.unwrap_or_default(),
+            name: String::new(),
         }
     }
 
@@ -256,6 +261,7 @@ impl Curve {
             colors: stops.map(|(at, color)| Stop { at, color }).collect(),
             shading: true,
             light: Light::default(),
+            name: String::new(),
         };
         if !dark_inside {
             for knot in &mut made.opacity {
@@ -358,14 +364,17 @@ impl Curve {
     }
 
     pub fn add_opacity(&mut self, at: f64) -> Option<usize> {
+        self.name.clear();
         add(&mut self.opacity, at)
     }
 
     pub fn add_color(&mut self, at: f64) -> Option<usize> {
+        self.name.clear();
         add(&mut self.colors, at)
     }
 
     pub fn move_opacity(&mut self, i: usize, at: f64, opacity: f32) {
+        self.name.clear();
         shift(&mut self.opacity, i, at);
         if let Some(knot) = self.opacity.get_mut(i)
             && opacity.is_finite()
@@ -375,10 +384,12 @@ impl Curve {
     }
 
     pub fn move_color(&mut self, i: usize, at: f64) {
+        self.name.clear();
         shift(&mut self.colors, i, at);
     }
 
     pub fn set_color(&mut self, i: usize, color: [f32; 3]) {
+        self.name.clear();
         if let Some(stop) = self.colors.get_mut(i) {
             stop.color = color.map(|c| {
                 if c.is_finite() {
@@ -394,18 +405,21 @@ impl Curve {
     pub fn remove_opacity(&mut self, i: usize) {
         if self.opacity.len() > 2 && i < self.opacity.len() {
             self.opacity.remove(i);
+            self.name.clear();
         }
     }
 
     pub fn remove_color(&mut self, i: usize) {
         if self.colors.len() > 1 && i < self.colors.len() {
             self.colors.remove(i);
+            self.name.clear();
         }
     }
 
     /// The colours of a table for images, over the whole range. The opacity stays.
     pub fn use_table(&mut self, clut: usize) {
         const STOPS: usize = 13;
+        self.name.clear();
         self.colors = (0..STOPS)
             .map(|i| {
                 let color = CLUTS[clut].colour(i * 255 / (STOPS - 1));
@@ -491,6 +505,7 @@ impl OwnPreset {
     /// `None` when it was damaged in the file.
     pub fn curve(&self, images: Window) -> Option<Curve> {
         let mut curve = self.curve.clone();
+        curve.name.clone_from(&self.name);
         if !self.hounsfield {
             curve.center = images.center + curve.center * images.width;
             curve.width *= images.width;

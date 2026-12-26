@@ -418,7 +418,12 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
         let mut right = who.unwrap_or_default();
         right.extend(names(scene, input.gfx.is_some()));
         let marked = scene.marked_text().into_iter().collect();
-        let left = vec![title.clone(), zoom];
+        let preset = &scene.curve.name;
+        let named = scene.seen_mode() == Mode::Volume && !preset.is_empty();
+        let left = match named {
+            true => vec![format!("{title}. {preset}"), zoom],
+            false => vec![title.clone(), zoom],
+        };
         corners(&painter, scene, rect, left, right, marked, &mut taken);
     }
     letters(&painter, scene, rect, &mut taken);

@@ -287,7 +287,7 @@ fn other_planes_open_in_mpr_at_the_same_place_with_the_same_window() {
 }
 
 /// 3D MPR, MIP and rendering show the window and the colours of the images, and begin with the
-/// whole volume. A rendering keeps its own look until the user has set a window.
+/// whole volume. A rendering of CT keeps its own window until the user has set one without soft tissues.
 #[test]
 fn volumes_open_with_the_window_and_colours_of_the_images() {
     let folder = tempfile::tempdir().unwrap();
@@ -322,8 +322,9 @@ fn volumes_open_with_the_window_and_colours_of_the_images() {
     let (look, _) = volume(&mut p, "3D MIP");
     same(&look);
     let (_, set) = volume(&mut p, "3D Volume Rendering");
-    assert_ne!(first.window(), window.window);
-    assert_eq!(set.window(), window.window);
+    // This one begins below the soft tissues, which would hide vessels and bone.
+    assert!(window.window.center - window.window.width / 2.0 < 100.0);
+    assert_eq!(set.window(), first.window());
     // Of "Hot": from black over red to white.
     assert_eq!((set.color_at(0.0), set.color_at(1.0)), ([0.0; 3], [1.0; 3]));
 
@@ -339,6 +340,17 @@ fn volumes_open_with_the_window_and_colours_of_the_images() {
     assert_eq!(scene.enlarged, None);
     let planes = scene.planes.get();
     assert_eq!(planes.crosshair(), planes.grid().center());
+
+    let vessels = viewer_types::Window {
+        center: 350.0,
+        width: 500.0,
+    };
+    app(&mut p).open(id, None);
+    p.run_steps(3);
+    study(&mut p).apply(Command::SetWindowValues(vessels));
+    p.run_steps(2);
+    let (_, set) = volume(&mut p, "3D Volume Rendering");
+    assert_eq!(set.window(), vessels);
 }
 
 /// What is on may push other tools into the menu, and they say there whether they are on.

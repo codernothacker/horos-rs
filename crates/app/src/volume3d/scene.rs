@@ -223,6 +223,10 @@ pub struct Scene {
     /// Of projections.
     pub look: Look,
     pub curve: Curve,
+    /// The window of the images it was opened from.
+    pub of_images: Option<viewer_types::Window>,
+    /// Since when each good message is there, see the bar.
+    pub said_since: [Option<(String, f64)>; 3],
     pub crop: Crop,
     pub appearance: Appearance,
     pub picture: Picture,
@@ -286,6 +290,9 @@ pub struct Scene {
     pub phases: Option<Phases>,
 }
 
+/// HU. Blood without contrast medium and muscles are below it.
+const ABOVE_TISSUES: f64 = 100.0;
+
 impl Scene {
     pub fn new(
         name: String,
@@ -301,6 +308,8 @@ impl Scene {
             over: None,
             appearance: Appearance::of(&volume, &look),
             curve: first_curve(&volume, &look)?,
+            of_images: None,
+            said_since: Default::default(),
             look: look.clone(),
             on_gpu: None,
             offered,
@@ -370,8 +379,9 @@ impl Scene {
         })
     }
 
-    /// The window and the colours of the images it is opened from. A rendering takes only what
-    /// the user has set: by itself it begins with colours that tell the tissues apart.
+    /// The window and the colours of the images it is opened from. A rendering takes only a
+    /// window that the user has set, and for CT only one that begins above the soft tissues:
+    /// they would hide vessels and bone.
     pub fn begin_with(&mut self, images: &crate::feature::Planes) {
         if self.endo.is_some() {
             return;
@@ -379,8 +389,10 @@ impl Scene {
         let window = images.window.filter(|w| w.function != VoiFunction::Lut);
         if let Some(w) = window {
             (self.look.window, self.look.voi) = (w.window, w.function);
-            if images.set {
-                // With the numbers that the images say.
+            // With the numbers that the images say.
+            self.of_images = Some(w.window);
+            let low = w.window.center - w.window.width / 2.0;
+            if images.set && (!self.is_hounsfield() || low >= ABOVE_TISSUES) {
                 self.curve.set_window(w.window);
             }
         }

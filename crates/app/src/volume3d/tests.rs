@@ -14,8 +14,9 @@ use crate::app::App;
 use crate::mpr::look::Look;
 use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
 use dicom_dictionary_std::tags;
+use eframe::egui::accesskit::Toggled;
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use make_test_data::volume3d as data;
 use std::path::Path;
 use std::sync::MutexGuard;
@@ -1175,9 +1176,11 @@ fn presets_of_the_user_are_kept() {
     assert_eq!(again.len(), 1);
 
     choose(&mut p, "3D Presets", "Skin");
-    assert_ne!(scene(&mut p, tab).curve, mine);
+    assert_eq!(scene(&mut p, tab).curve.name, "Skin");
     choose(&mut p, "3D Presets", "Thin bone");
-    assert_eq!(scene(&mut p, tab).curve, mine);
+    let mut theirs = mine;
+    theirs.name = "Thin bone".into();
+    assert_eq!(scene(&mut p, tab).curve, theirs);
     // The same name replaces it.
     scene(&mut p, tab).naming = Some("Thin bone".into());
     choose(&mut p, "3D Presets", "Replace");
@@ -1189,6 +1192,135 @@ fn presets_of_the_user_are_kept() {
     // It is of no use for other values than HU.
     let other = &crate::settings::Settings::load(&library).volume3d.presets[0];
     assert!(!other.is_for(false));
+}
+
+/// The images were seen with a window of soft tissues, with which vessels and bone would be
+/// hidden in a rendering of CT.
+#[test]
+fn a_rendering_of_ct_takes_no_window_of_soft_tissues() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    tool(&mut p, "Mode");
+    click(&mut p, "VR");
+    let s = scene(&mut p, tab);
+    let first = s.curve.clone();
+    let of_images = |center, width, set| {
+        let mut images = crate::feature::Planes::of(viewer_library::SeriesId(0));
+        let window = viewer_types::Window { center, width };
+        images.window = Some(viewer_engine::Windowing {
+            window,
+            function: viewer_types::VoiFunction::Linear,
+        });
+        images.set = set;
+        (images, window)
+    };
+    let (soft, tissue) = of_images(40.0, 400.0, true);
+    s.begin_with(&soft);
+    assert_eq!((s.look.window, &s.curve), (tissue, &first));
+    // The curve begins at 100 HU: vessels with contrast medium and bone are left.
+    let (vessels, narrow) = of_images(350.0, 500.0, true);
+    s.begin_with(&vessels);
+    assert_eq!(s.curve.window(), narrow);
+    // Not of the user, but of the files.
+    s.curve = first.clone();
+    s.begin_with(&of_images(350.0, 500.0, false).0);
+    assert_eq!(s.curve, first);
+
+    s.begin_with(&soft);
+    // The tool opens what is set for it.
+    click(&mut p, "Window Level (W, or hold Alt)");
+    click(&mut p, "Use the window of the images");
+    assert_eq!(scene(&mut p, tab).curve.window(), tissue);
+    // Only the window has changed.
+    assert_eq!(scene(&mut p, tab).curve.name, first.name);
+}
+
+/// The name of the preset is known until its form changes.
+#[test]
+fn the_preset_in_use_is_marked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    tool(&mut p, "Mode");
+    click(&mut p, "VR");
+    let marked = |p: &mut Program| {
+        testing::open_menu(p, "3D Presets");
+        p.run_steps(3);
+        let names = ["Muscles, vessels, bone", "Bone", "Skin"];
+        let on = names.map(|n| {
+            let node = p.get_by_label(n).accesskit_node();
+            node.toggled() == Some(Toggled::True)
+        });
+        for _ in 0..3 {
+            if eframe::egui::Popup::is_any_open(&p.ctx) {
+                p.key_press(Key::Escape);
+                p.run_steps(3);
+            }
+        }
+        on
+    };
+    assert_eq!(marked(&mut p), [true, false, false]);
+    choose(&mut p, "3D Presets", "Skin");
+    scene(&mut p, tab).drag_window(20.0, 5.0);
+    assert_eq!(marked(&mut p), [false, false, true]);
+    // It is there for the next time too.
+    let saved = serde_json::to_string(&scene(&mut p, tab).save()).unwrap();
+    let again = serde_json::from_str(&saved).unwrap();
+    let s = scene(&mut p, tab);
+    s.curve = super::curve::Curve::of(viewer_render::Preset::CtBone, s.look.window).unwrap();
+    s.restore(&again);
+    assert_eq!(s.curve.name, "Skin");
+    s.curve.add_opacity(0.37);
+    assert_eq!(marked(&mut p), [false; 3]);
+}
+
+/// What went well is said for some seconds, or until it is closed. What failed stays. The box
+/// is as high as its text.
+#[test]
+fn messages_go_away_and_errors_stay() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    let there = |p: &Program, text: &str| p.query_by_label(text).is_some();
+    let done = "The movie is saved.";
+    let say = |p: &mut Program| {
+        scene(p, tab).turning.said = Some(Ok(done.into()));
+        p.run_steps(2);
+        assert!(there(p, done));
+    };
+    say(&mut p);
+    let told = crate::toolbar::floating::id(super::bar::NAME, tab).with("told");
+    let box_of = |p: &Program| p.ctx.memory(|m| m.area_rect(told)).unwrap();
+    p.run_steps(3);
+    let text = p.get_by_label(done).rect();
+    assert!(
+        box_of(&p).height() < text.height() + 40.0,
+        "{:?}",
+        box_of(&p)
+    );
+
+    let wait = |p: &mut Program| {
+        let from = p.ctx.input(|i| i.time);
+        while p.ctx.input(|i| i.time) < from + 9.0 {
+            p.step();
+        }
+    };
+    wait(&mut p);
+    assert!(!there(&p, done));
+    // The same once more.
+    scene(&mut p, tab).turning.said = None;
+    p.step();
+    say(&mut p);
+    p.get_by_label("Close message").click();
+    p.run_steps(3);
+    assert!(!there(&p, done));
+
+    let failed = "The disk is full.";
+    scene(&mut p, tab).saving.said = Some(Err(failed.into()));
+    p.run_steps(2);
+    wait(&mut p);
+    assert!(there(&p, failed));
 }
 
 /// Draws with the scissor. The tests' own `drag` has only two points.

@@ -67,6 +67,29 @@ fn said(p: &mut Program, tab: u32) -> String {
     }
 }
 
+/// Only HU say what is soft tissue.
+#[test]
+fn a_rendering_of_pet_takes_every_window_of_the_user() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3001, "PET");
+    let s = scene(&mut p, tab);
+    let window = Levels {
+        center: 40.0,
+        width: 400.0,
+    };
+    let mut images = crate::feature::Planes::of(viewer_library::SeriesId(0));
+    images.window = Some(viewer_engine::Windowing {
+        window,
+        function: viewer_types::VoiFunction::Linear,
+    });
+    s.begin_with(&images);
+    assert_ne!(s.curve.window(), window);
+    images.set = true;
+    s.begin_with(&images);
+    assert_eq!(s.curve.window(), window);
+}
+
 #[test]
 fn a_series_is_laid_over_and_taken_away() {
     let folder = tempfile::tempdir().unwrap();

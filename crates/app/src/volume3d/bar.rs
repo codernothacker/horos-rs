@@ -200,18 +200,21 @@ pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
         return;
     };
     let notices = scene.notices();
-    let says = has_to_say(scene, stage.hidden);
+    let news = news(ui.ctx(), scene);
+    let says = has_to_say(scene, stage.hidden) || !news.is_empty();
     if says || asks || !notices.is_empty() {
         let mut answer = None;
         stage.told(ui, |ui| {
             if let Some(scene) = w.scene_mut().filter(|_| says) {
-                ui.horizontal_wrapped(|ui| self::says(ui, scene));
+                ui.horizontal_wrapped(|ui| self::says(ui, scene, &news));
             }
             for text in &notices {
                 let text = RichText::new(text).color(theme::WARN).size(12.0);
                 ui.add(egui::Label::new(text).wrap());
             }
-            answer = adding(ui, w, f);
+            if asks {
+                answer = adding(ui, w, f);
+            }
         });
         match answer {
             Some(Answer::Anyway) => w.fuse_anyway(),
@@ -688,6 +691,17 @@ fn rendering(ui: &mut Ui, scene: &mut Scene) {
                 });
             });
             row(ui, "Opacity:", NAMES, |ui| ends(ui, scene, &unit));
+            if let Some(images) = scene.of_images {
+                row(ui, "Images:", NAMES, |ui| {
+                    let other = scene.curve.window() != images;
+                    let button = Button::new("Use the window of the images");
+                    let button = ui.add_enabled(other, button);
+                    let button = button.on_disabled_hover_text("It is used");
+                    if button.on_hover_text(unit.window(images)).clicked() {
+                        scene.curve.set_window(images);
+                    }
+                });
+            }
         });
     });
 }
@@ -735,7 +749,8 @@ fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
                     continue;
                 }
                 ui.horizontal(|ui| {
-                    if ui.button(&preset.name).clicked() {
+                    let on = scene.curve.name == preset.name;
+                    if ui.add(Button::new(&preset.name).selected(on)).clicked() {
                         if let Some(curve) = preset.curve(images) {
                             scene.curve = curve;
                             scene.chosen = None;
@@ -770,6 +785,7 @@ fn ready_presets(ui: &mut Ui, scene: &mut Scene, across: usize) {
         .get(ui.ctx(), &scene.volume, images, &wake)
         .to_vec();
     let all = presets::offered(hounsfield, images);
+    let now = scene.curve.name.clone();
     let mut taken = None;
     let height = (ui.ctx().content_rect().height() * 0.6).clamp(160.0, 560.0);
     egui::ScrollArea::vertical()
@@ -786,7 +802,7 @@ fn ready_presets(ui: &mut Ui, scene: &mut Scene, across: usize) {
                         for (i, preset) in line.iter().enumerate() {
                             let picture = small.get(from + row * across + i);
                             let picture = picture.and_then(Option::as_ref);
-                            if presets::tile(ui, preset, picture).clicked() {
+                            if presets::tile(ui, preset, picture, now == preset.name).clicked() {
                                 taken = Some(from + row * across + i);
                             }
                         }
@@ -1122,7 +1138,6 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
 /// hidden only what goes on by itself or needs an answer.
 fn has_to_say(scene: &Scene, hidden: bool) -> bool {
     let cuts = &scene.cuts;
-    let said = [&cuts.said, &scene.saving.said, &scene.turning.said];
     let more = scene.endo.is_none() && matches!(scene.tool, Tool::Scissor | Tool::Connected)
         || scene.marked_text().is_some()
         || scene.as_left
@@ -1132,10 +1147,43 @@ fn has_to_say(scene: &Scene, hidden: bool) -> bool {
         || scene.turning.progress().is_some()
         || cuts.progress().is_some()
         || cuts.asks()
-        || said.iter().any(|s| matches!(s, Some(Ok(_))))
 }
 
-fn says(ui: &mut Ui, scene: &mut Scene) {
+/// What has gone well is said for a while. Errors stay.
+const LASTS: f64 = 8.0;
+
+fn said(scene: &mut Scene) -> [&mut Option<Result<String, String>>; 3] {
+    [
+        &mut scene.cuts.said,
+        &mut scene.saving.said,
+        &mut scene.turning.said,
+    ]
+}
+
+/// What was done lately, with its place in [`said`].
+fn news(ctx: &egui::Context, scene: &mut Scene) -> Vec<(usize, String)> {
+    let now = ctx.input(|i| i.time);
+    let texts = said(scene).map(|s| s.as_ref()?.as_ref().ok().cloned());
+    let mut news = Vec::new();
+    for (i, (text, since)) in texts.into_iter().zip(&mut scene.said_since).enumerate() {
+        let Some(text) = text else {
+            *since = None;
+            continue;
+        };
+        let since = match since {
+            Some((known, since)) if *known == text => *since,
+            _ => since.insert((text.clone(), now)).1,
+        };
+        let left = LASTS - (now - since);
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            news.push((i, text));
+        }
+    }
+    news
+}
+
+fn says(ui: &mut Ui, scene: &mut Scene, news: &[(usize, String)]) {
     {
         if let Some([done, all]) = scene.turning.progress() {
             ui.label(format!("Movie, {done} of {all} images"));
@@ -1197,9 +1245,10 @@ fn says(ui: &mut Ui, scene: &mut Scene) {
         if state.voxels > 0 {
             ui.label(format!("Hidden: {}", amount(state.ml)));
         }
-        for said in [&scene.cuts.said, &scene.saving.said, &scene.turning.said] {
-            if let Some(Ok(text)) = said {
-                ui.colored_label(theme::DIM, text);
+        for (i, text) in news {
+            ui.colored_label(theme::DIM, text);
+            if theme::tool(ui, theme::Close, false, "Close message").clicked() {
+                *said(scene)[*i] = None;
             }
         }
     }
