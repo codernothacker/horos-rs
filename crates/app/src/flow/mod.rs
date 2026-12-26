@@ -979,17 +979,22 @@ impl Flow {
         // a window is judged as part of the time until that window has its picture.
         if !step.hidden() && !step.slow_by_nature() {
             let mut gaps = gaps.clone();
+            let software = lock(&self.shared.report).software;
             for _ in &record.windows_made_ms {
-                let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));
-                longest.map(|i| gaps.swap_remove(i));
+                without_longest(&mut gaps, f64::INFINITY);
             }
-            let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));
-            let most = match lock(&self.shared.report).software {
-                true => RESIZED_IN_SOFTWARE_MS,
-                false => RESIZED_MS,
-            };
-            if let Some(i) = longest.filter(|i| step.resizes() && gaps[*i] <= most) {
-                gaps.swap_remove(i);
+            if software {
+                // The first picture of a volume in a new window makes its shaders as well.
+                for _ in &record.windows_made_ms {
+                    without_longest(&mut gaps, RESIZED_IN_SOFTWARE_MS);
+                }
+            }
+            if step.resizes() {
+                let most = match software {
+                    true => RESIZED_IN_SOFTWARE_MS,
+                    false => RESIZED_MS,
+                };
+                without_longest(&mut gaps, most);
             }
             self.gaps.extend(gaps);
         }
@@ -1011,6 +1016,14 @@ impl Flow {
         limits.check(&self.times, &self.gaps)?;
         self.phase = Phase::Begin;
         Ok(())
+    }
+}
+
+/// Takes out the longest one, unless it is longer than `most`.
+fn without_longest(gaps: &mut Vec<f64>, most: f64) {
+    let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));
+    if let Some(i) = longest.filter(|i| gaps[*i] <= most) {
+        gaps.swap_remove(i);
     }
 }
 
