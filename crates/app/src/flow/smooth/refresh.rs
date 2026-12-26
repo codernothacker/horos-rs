@@ -1,19 +1,52 @@
 //! When the screen shows another picture. What is drawn between two of these moments is never
 //! seen when more follows before the second one.
+//!
+//! macOS can tell wrong times while a window hands over pictures without waiting for the
+//! refresh. Nothing is drawn for a moment before and after what is measured, so that the
+//! refreshes between can be counted, and both are given.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Nothing is drawn for so long.
+const QUIET: Duration = Duration::from_millis(400);
+/// So many refreshes in a row have to be even, at the end of a quiet moment.
+#[cfg(any(target_os = "macos", test))]
+const EVEN: usize = 12;
+/// By how many milliseconds a time between two can differ from the others.
+#[cfg(any(target_os = "macos", test))]
+const UNEVEN: f64 = 0.1;
+/// By how many the refreshes after what is measured can differ from those that are counted.
+#[cfg(any(target_os = "macos", test))]
+const APART: f64 = 1.0;
 
 /// Notes the refreshes from [`Refreshes::begin`] on.
 pub struct Refreshes(Option<system::Clock>);
 
+/// In milliseconds after the start.
+#[derive(Default)]
+pub struct Found {
+    /// Counted. Empty when they are not known for certain.
+    pub refreshes: Vec<f64>,
+    /// As the system told them, where it tells each one.
+    pub told: Vec<f64>,
+}
+
 impl Refreshes {
+    /// Holds the thread that draws for a moment.
     pub fn begin() -> Self {
-        Self(system::Clock::begin())
+        let clock = system::Clock::begin();
+        if clock.is_some() {
+            std::thread::sleep(QUIET);
+        }
+        Self(clock)
     }
 
-    /// In milliseconds after `start`. None are known when the system does not tell them, for
-    /// example without a screen.
-    pub fn end(self, start: Instant) -> Vec<f64> {
+    /// Holds the thread that draws for a moment. None are known when the system does not tell
+    /// them, for example without a screen.
+    pub fn end(self, start: Instant) -> Found {
+        if self.0.is_some() {
+            std::thread::sleep(QUIET);
+        }
         let found = self.0.map(|clock| clock.end(start));
         found.unwrap_or_default()
     }
@@ -31,8 +64,36 @@ fn counted_back(last: f64, period: f64, now: f64) -> Vec<f64> {
     (0..count).map(|i| first + period * i as f64).collect()
 }
 
+/// The last one of an even row at the end of `told`, and the time between two.
+#[cfg(any(target_os = "macos", test))]
+fn even_end(told: &[f64]) -> Option<(f64, f64)> {
+    let row = &told[told.len().checked_sub(EVEN + 1)?..];
+    let (first, last) = (row[0], row[EVEN]);
+    let period = (last - first) / EVEN as f64;
+    let mut gaps = row.windows(2).map(|w| w[1] - w[0]);
+    let even = gaps.all(|g| (g - period).abs() < UNEVEN);
+    (even && (1.0..=100.0).contains(&period)).then_some((last, period))
+}
+
+/// Counts from the quiet moment before to the one after what was measured. `None` when one of
+/// them was not quiet or the two do not agree.
+#[cfg(any(target_os = "macos", test))]
+fn counted_between(before: &[f64], told: &[f64]) -> Option<Vec<f64>> {
+    let (first, period) = even_end(before)?;
+    let (last, after) = even_end(told)?;
+    let count = ((last - first) / period).round();
+    let apart = (last - first - count * period).abs();
+    if count < 1.0 || apart > APART || (after - period).abs() > UNEVEN {
+        return None;
+    }
+    let period = (last - first) / count;
+    let all = (0..=count as usize).map(|i| first + period * i as f64);
+    Some(all.collect())
+}
+
 #[cfg(target_os = "macos")]
 mod system {
+    use super::{Found, counted_between};
     use crate::tasks::lock;
     use std::ffi::c_void;
     use std::sync::Mutex;
@@ -115,7 +176,7 @@ mod system {
             runs.then_some(clock)
         }
 
-        pub fn end(self, start: Instant) -> Vec<f64> {
+        pub fn end(self, start: Instant) -> Found {
             let mut base = Timebase::default();
             // SAFETY: two calls of the system without conditions.
             let now = unsafe {
@@ -126,7 +187,12 @@ mod system {
             let ms_of_ticks = f64::from(base.number) / f64::from(base.of.max(1)) / 1e6;
             let ticks = std::mem::take(&mut *lock(self.ticks));
             let after = |t: &u64| ms + (*t as f64 - now as f64) * ms_of_ticks;
-            ticks.iter().map(after).collect()
+            let told: Vec<f64> = ticks.iter().map(after).collect();
+            let before = &told[..told.partition_point(|t| *t < 0.0)];
+            Found {
+                refreshes: counted_between(before, &told).unwrap_or_default(),
+                told,
+            }
         }
     }
 
@@ -143,6 +209,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
+    use super::Found;
     use std::time::Instant;
     use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
     use windows_sys::Win32::System::Performance::{
@@ -157,7 +224,7 @@ mod system {
             Some(Self)
         }
 
-        pub fn end(self, start: Instant) -> Vec<f64> {
+        pub fn end(self, start: Instant) -> Found {
             let mut info = DWM_TIMING_INFO {
                 cbSize: size_of::<DWM_TIMING_INFO>() as u32,
                 ..Default::default()
@@ -170,13 +237,16 @@ mod system {
                 DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut info)
             };
             if failed != 0 || a_second <= 0 {
-                return Vec::new();
+                return Found::default();
             }
             let ms = start.elapsed().as_secs_f64() * 1e3;
             let ticks = 1e3 / a_second as f64;
             let (last, period) = (info.qpcVBlank, info.qpcRefreshPeriod);
             let last = ms + (last as f64 - now as f64) * ticks;
-            super::counted_back(last, period as f64 * ticks, ms)
+            Found {
+                refreshes: super::counted_back(last, period as f64 * ticks, ms),
+                told: Vec::new(),
+            }
         }
     }
 }
@@ -190,8 +260,8 @@ mod system {
             None
         }
 
-        pub fn end(self, _: std::time::Instant) -> Vec<f64> {
-            Vec::new()
+        pub fn end(self, _: std::time::Instant) -> super::Found {
+            super::Found::default()
         }
     }
 }
@@ -211,16 +281,39 @@ mod tests {
         assert!(counted_back(25.0, 0.0, 47.0).is_empty());
     }
 
+    fn even(from: f64, count: usize) -> Vec<f64> {
+        (0..count).map(|i| from + 10.0 * i as f64).collect()
+    }
+
+    #[test]
+    fn counted_through_times_that_are_wrong() {
+        let before = even(-200.0, 20);
+        let mut told = before.clone();
+        // Twice as many as there are.
+        told.extend((0..100).map(|i| 3.0 + 5.3 * f64::from(i)));
+        // An even row, but faster than before.
+        assert!(counted_between(&before, &told[..60]).is_none());
+        told.extend(even(540.0, 14));
+        let found = counted_between(&before, &told).unwrap();
+        assert_eq!(found.len(), 69);
+        assert!(found.windows(2).all(|w| (w[1] - w[0] - 10.0).abs() < 1e-6));
+
+        let mut moved = before.clone();
+        moved.extend(even(543.0, 14));
+        assert!(counted_between(&before, &moved).is_none());
+        assert!(counted_between(&before[..5], &told).is_none());
+    }
+
     /// Without a screen there are none.
     #[test]
     fn refreshes_follow_each_other() {
-        let start = Instant::now();
         let refreshes = Refreshes::begin();
+        let start = Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let found = refreshes.end(start);
+        let found = refreshes.end(start).refreshes;
         assert!(found.windows(2).all(|w| w[1] > w[0]), "{found:?}");
         assert!(
-            found.iter().all(|t| (-200.0..5000.0).contains(t)),
+            found.iter().all(|t| (-1000.0..5000.0).contains(t)),
             "{found:?}"
         );
     }

@@ -22,10 +22,13 @@ use crate::feature::{Command as Ask, FeatureTab, Kind, Request};
 use crate::viewer::Tile;
 use crate::viewer::slab::Slab;
 use crate::{mpr, timing};
-use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
+use eframe::egui::{
+    self, Event, Modifiers, PointerButton, Pos2, ViewportCommand, WindowLevel, vec2,
+};
 use look::{Key, look};
 use numbers::{Frame, Input, Repeat, evaluate, evaluate_playing};
 use player::Player;
+use refresh::Found;
 use script::{Along, Button, Drag, Drawing, Entry, From, Play, Scene, directions};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -40,8 +43,9 @@ use viewer_roi_tools::Tool;
 const HOW: &str = "Mouse and keyboard are events given to the window at their times on the way of \
 real ones; opening is the command of the button. A picture counts when the program prepared \
 another one for the adapter, or when lines and text over it changed. Its time is when the \
-adapter had finished the frame; refresh_ms in the raw file are the refreshes of the screen. Latency begins when the input was due, not when it was taken. The window does not wait for the \
-refresh of the screen, as in normal use.";
+adapter had finished the frame; refresh_ms in the raw file are the refreshes of the screen, counted from 400 ms before to 400 ms \
+after it in which nothing is drawn, and refresh_told_ms what the system told meanwhile. Latency \
+begins when the input was due, not when it was taken.";
 const NOT_CONTAINED: &str = "The compositor of the system and the screen, which add up to about \
 one refresh each and drop pictures that come faster than the refresh. The way of a real input \
 through the system. The file cache of the system is not emptied.";
@@ -58,6 +62,7 @@ const LEAD: Duration = Duration::from_millis(120);
 const LIMIT: Duration = Duration::from_secs(120);
 /// Before that, so that the other steps can still be done.
 const GIVE_UP: Duration = Duration::from_secs(90);
+const COVERED: Duration = Duration::from_secs(2);
 /// Slowest frames that a result tells about.
 const SLOWEST: usize = 5;
 
@@ -83,6 +88,7 @@ pub fn steps(file: Option<&Path>) -> Result<Steps, String> {
             woken_late: Vec::new(),
             memory: None,
             failed: None,
+            covered: None,
         }));
     }
     Ok(steps)
@@ -157,7 +163,7 @@ struct Work {
     /// The first one is apart.
     times: Vec<Repeat>,
     /// With the refreshes of the screen.
-    raw: Vec<(Vec<Input>, Vec<Frame>, Vec<f64>)>,
+    raw: Vec<(Vec<Input>, Vec<Frame>, Found)>,
     /// Of the picture, in pixels of the screen.
     size: [u32; 2],
     /// For what plays.
@@ -168,6 +174,8 @@ struct Work {
     memory: Option<f64>,
     /// Why it was given up. The next steps go on.
     failed: Option<String>,
+    /// Since when other windows cover this one.
+    covered: Option<Instant>,
 }
 
 impl Step for Work {
@@ -186,8 +194,13 @@ impl Step for Work {
         true
     }
 
-    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+    fn begin(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<(), String> {
         self.since = Instant::now();
+        // To the front, but the keyboard stays with the program that the user works with.
+        for level in [WindowLevel::AlwaysOnTop, WindowLevel::Normal] {
+            let command = ViewportCommand::WindowLevel(level);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, command);
+        }
         if let Play::Import { folders } = &self.entry.play {
             app.report = None;
             app.import(folders.clone());
@@ -204,13 +217,26 @@ impl Step for Work {
         if let Play::Import { .. } = self.entry.play {
             return self.imported(stage, app);
         }
-        if stage.elapsed() > GIVE_UP && !matches!(self.phase, Phase::End) {
-            self.give_up(stage, app);
+        // The system draws nothing of a window that others cover, so that nothing can be said.
+        let covered = ctx.input(|i| i.viewport().occluded) == Some(true);
+        let since = self
+            .covered
+            .filter(|_| covered)
+            .or(covered.then(Instant::now));
+        self.covered = since;
+        let limit = match &self.phase {
+            Phase::Playing(_) => Duration::ZERO,
+            // It is brought to the front first.
+            _ => COVERED,
+        };
+        let covered = since.is_some_and(|s| s.elapsed() > limit);
+        if (covered || stage.elapsed() > GIVE_UP) && !matches!(self.phase, Phase::End) {
+            self.give_up(stage, app, covered);
         }
         let scene = self.entry.scene.clone();
         let opens = opens_only(&self.entry.play);
         // Everything but the pictures of the study in the background is done.
-        let settled = stage.settled(app) && app.views_settled() && app.browser.settled();
+        let settled = look::settled(app, stage);
         let next = match &mut self.phase {
             Phase::Close => {
                 if self.since.elapsed() < REST {
@@ -240,7 +266,7 @@ impl Step for Work {
                 }
             }
             Phase::Study => {
-                if !settled || !look::all_ready(app) {
+                if !settled || !look::all_ready(app, stage) {
                     return Ok(false);
                 }
                 Phase::Open
@@ -268,7 +294,7 @@ impl Step for Work {
                     return Ok(false);
                 }
                 let first = self.entry.at_once && self.times.is_empty();
-                if !first && (!settled || !look::all_ready(app)) {
+                if !first && (!settled || !look::all_ready(app, stage)) {
                     return Ok(false);
                 }
                 if !prepare(stage, app, &scene)? {
@@ -281,7 +307,7 @@ impl Step for Work {
             }
             Phase::Rest => {
                 // Later than the frame that shows what was prepared.
-                if !settled || !look::all_ready(app) || self.since.elapsed() < REST {
+                if !settled || !look::all_ready(app, stage) || self.since.elapsed() < REST {
                     return Ok(false);
                 }
                 if self.reset(stage, app)? {
@@ -356,6 +382,7 @@ impl Step for Work {
             "slowed_on_purpose_ms": self.entry.slow_ms,
             "events_of_others": self.others,
             "inputs_late_by_the_clock": timing::Summary::of(self.woken_late.iter().copied()).to_string(),
+            "present_mode": crate::adapter::present_mode_name(),
             "how": HOW,
             "not_contained": NOT_CONTAINED,
         });
@@ -369,7 +396,8 @@ impl Step for Work {
                 "picture_ms": new.iter().map(|f| f.done).collect::<Vec<_>>(),
                 // The newest one, -1 when there is none.
                 "picture_contains_input": holds,
-                "refresh_ms": refreshes,
+                "refresh_ms": refreshes.refreshes,
+                "refresh_told_ms": refreshes.told,
                 "frames": frames,
             })
         });
@@ -467,7 +495,7 @@ impl Playing {
             && self.ready.is_none()
             && settled
             && look::has_begun(app, stage, scene)
-            && look::all_ready(app)
+            && look::all_ready(app, stage)
         {
             self.ready = Some(self.player.now());
         }
@@ -606,7 +634,7 @@ impl Work {
         Ok(playing)
     }
 
-    fn give_up(&mut self, stage: &mut Stage, app: &App) {
+    fn give_up(&mut self, stage: &mut Stage, app: &App, covered: bool) {
         let what = match &self.phase {
             Phase::Close | Phase::Study | Phase::Open => "the scene did not open",
             Phase::Prepare | Phase::Rest => "the scene was never ready",
@@ -616,7 +644,11 @@ impl Work {
             }
             Phase::End => return,
         };
-        let missing = look::missing(app, stage.settled(app) && app.browser.settled());
+        let what = match covered {
+            true => "other windows covered this one",
+            false => what,
+        };
+        let missing = look::missing(app, stage);
         self.failed = Some(format!(
             "{what}, after {} times; {missing}",
             self.times.len()

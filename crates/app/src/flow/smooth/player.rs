@@ -2,7 +2,7 @@
 //! has finished the frames.
 
 use super::numbers::{Frame, Input};
-use super::refresh::Refreshes;
+use super::refresh::{Found, Refreshes};
 use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Event, Rect, ViewportId, pos2, vec2};
@@ -90,13 +90,14 @@ pub fn add_events(ctx: &egui::Context, input: &mut egui::RawInput) {
 impl Player {
     /// From now on the window belongs to it.
     pub fn begin(ctx: &egui::Context, device: &wgpu::Device) -> Result<Arc<Self>, String> {
+        let refreshes = Refreshes::begin();
         let player = Arc::new(Self {
             start: Instant::now(),
             state: Mutex::default(),
             ended: AtomicBool::new(false),
             unfinished: AtomicU64::new(0),
         });
-        lock(&player.state).refreshes = Some(Refreshes::begin());
+        lock(&player.state).refreshes = Some(refreshes);
         ctx.data_mut(|d| d.insert_temp(player_id(), Arc::clone(&player)));
         timing::take_new_pictures();
         // wgpu only calls back when it is asked, and the next frame may be far away.
@@ -223,9 +224,9 @@ impl Player {
                 parts: timing::take_longest(),
                 ..look
             });
+            self.unfinished.fetch_add(1, Ordering::AcqRel);
             state.frames.len() - 1
         };
-        self.unfinished.fetch_add(1, Ordering::AcqRel);
         let stamp = Stamp {
             player: Arc::clone(self),
             frame,
@@ -239,10 +240,13 @@ impl Player {
 
     fn finished(&self, frame: usize) {
         let now = self.ms(Instant::now());
-        if let Some(frame) = lock(&self.state).frames.get_mut(frame) {
+        let mut state = lock(&self.state);
+        if let Some(frame) = state.frames.get_mut(frame) {
             frame.done = now;
         }
-        self.unfinished.fetch_sub(1, Ordering::AcqRel);
+        // Frames before this one that did not end were never sent: the window was covered.
+        let after = state.frames.len().saturating_sub(frame + 1);
+        self.unfinished.store(after as u64, Ordering::Release);
     }
 
     /// All frames are finished, and since when there was no new picture.
@@ -262,7 +266,7 @@ impl Player {
     }
 
     /// Gives the window back, and says what happened.
-    pub fn end(&self) -> (Vec<Input>, Vec<Frame>, Vec<f64>, usize) {
+    pub fn end(&self) -> (Vec<Input>, Vec<Frame>, Found, usize) {
         self.ended.store(true, Ordering::Release);
         let mut state = lock(&self.state);
         let mut frames = std::mem::take(&mut state.frames);

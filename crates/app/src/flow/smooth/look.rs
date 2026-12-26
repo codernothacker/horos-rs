@@ -178,17 +178,27 @@ pub fn has_begun(app: &App, stage: &Stage, scene: &Scene) -> bool {
 }
 
 /// All images of the open series are decoded, or do not fit into the memory for them.
-pub fn all_ready(app: &App) -> bool {
-    app.views_settled() && contents(app).all(|c| c.frames_wait() == 0)
+pub fn all_ready(app: &App, stage: &Stage) -> bool {
+    settled(app, stage) && contents(app).all(|c| c.frames_wait() == 0)
+}
+
+/// Everything that can be seen is done. A study behind another tab has given its pictures back.
+pub fn settled(app: &App, stage: &Stage) -> bool {
+    let done = match stage.tab {
+        Some(tab) => app.features.get(tab.0).settled(),
+        None => app.views_settled() && stage.settled(app),
+    };
+    done && app.browser.settled()
 }
 
 /// What is still missing, when a scene never gets ready.
-pub fn missing(app: &App, settled: bool) -> String {
+pub fn missing(app: &App, stage: &Stage) -> String {
     let waits: Vec<_> = contents(app)
         .map(|c| (c.is_placed(), c.frames_wait()))
         .collect();
     format!(
-        "settled: {settled}, views: {}, tiles that are placed and images that wait: {waits:?}",
+        "settled: {}, views: {}, tiles that are placed and images that wait: {waits:?}",
+        settled(app, stage),
         app.views_settled()
     )
 }
