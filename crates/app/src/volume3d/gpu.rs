@@ -54,7 +54,7 @@ pub struct Pace {
 
 impl Pace {
     pub const HARDWARE: Self = Self {
-        piece: 8 << 20,
+        piece: 64 << 20,
         frame: 32 << 20,
         least: 0.125,
         work: Duration::from_millis(12),
@@ -135,6 +135,8 @@ pub struct Gfx {
     speeds: Mutex<[Speed; 4]>,
     /// What `viewer-render` measured, samples in a second.
     trials: Mutex<[Option<f64>; 4]>,
+    /// What each shader took, for the output of `--flow`.
+    shaders: Mutex<Vec<String>>,
     /// How many pictures were handed out.
     pictures: AtomicU64,
     /// Somebody waits for the shader for volume rendering.
@@ -256,6 +258,7 @@ impl Gfx {
             pace,
             speeds: Mutex::new([Speed::START; 4]),
             trials: Mutex::default(),
+            shaders: Mutex::default(),
             pictures: AtomicU64::new(0),
             rendering_wanted: AtomicBool::new(false),
             making_pair: AtomicBool::new(false),
@@ -373,6 +376,15 @@ impl Gfx {
     }
 
     fn learn(&self, made: Vec<Preparation>, kind: usize) {
+        let mut shaders = lock(&self.shaders);
+        for p in &made {
+            let took = format!("{} {:.0?} + {:.0?}", p.what, p.shader, p.first_use);
+            // One that was there already comes again with every volume.
+            if !shaders.contains(&took) && shaders.len() < 32 {
+                shaders.push(took);
+            }
+        }
+        drop(shaders);
         for speed in made.iter().filter_map(|p| p.speed) {
             lock(&self.trials)[kind] = Some(speed);
             lock(&self.speeds)[kind].measured(speed, &self.pace);
@@ -425,7 +437,9 @@ impl Gfx {
             .map(|t| format!("{t:.1?}"))
             .collect();
         format!(
-            "speeds {speeds:.2?}, trials {trials:.0?}, {:?}, each {}",
+            "shaders made in and first used in: {}; speeds {speeds:.2?}, trials {trials:.0?}, {:?}, \
+             each {}",
+            lock(&self.shaders).join(", "),
             self.pace,
             each.join(" ")
         )
@@ -570,7 +584,7 @@ impl OnGpu {
 }
 
 /// Makes the shaders and learns how fast they are.
-fn prepare(gfx: &Gfx, volume: &GpuVolume) -> Result<(), RenderError> {
+pub(super) fn prepare(gfx: &Gfx, volume: &GpuVolume) -> Result<(), RenderError> {
     let (caster, device, queue) = (&gfx.caster, &gfx.device, &gfx.queue);
     let pictures = || gfx.pictures.load(Ordering::Relaxed);
     let before = pictures();
@@ -875,7 +889,18 @@ struct Part {
     cost: u64,
 }
 
+/// Whether a frame has all that it may have. A rest that is less than a row of pixels does not
+/// count, if a frame can have rows at all: parts of rows would need submissions of their own.
+fn is_enough(handed: u64, row: u64, budget: u64) -> bool {
+    handed >= budget || (row <= budget && handed + row > budget)
+}
+
 impl Part {
+    /// Samples of a row of pixels.
+    fn row(&self) -> u64 {
+        self.cost / u64::from(self.target.image().size()[1]).max(1)
+    }
+
     /// Samples that were handed out.
     fn done(&self) -> u64 {
         let (done, all) = self.passes.progress();
@@ -1213,16 +1238,25 @@ impl Picture {
             done == all
         };
         let mut handed = 0;
+        let mut whole = false;
         for _ in 0..PIECES {
             let Some(part) = work.parts.iter_mut().find(|p| !is_done(p)) else {
                 break;
             };
-            if part.passes.submit_next(&gfx.device, &gfx.queue)?.is_none() {
+            // As much at once as is left, because every submission costs time of its own.
+            let left = budget.saturating_sub(handed).max(1);
+            if part
+                .passes
+                .submit_part(&gfx.device, &gfx.queue, left)?
+                .is_none()
+            {
                 break;
             }
             self.counts.pieces += 1;
+            let row = part.row();
             handed = samples(&work.parts) - before;
-            if handed >= budget {
+            whole = is_enough(handed, row, budget);
+            if whole {
                 break;
             }
         }
@@ -1230,7 +1264,6 @@ impl Picture {
         lock(&self.waiting).frames += 1;
         self.counts.frames += 1;
         let (waiting, wake) = (Arc::clone(&self.waiting), Arc::clone(&gfx.wake));
-        let whole = handed >= budget;
         gfx.queue.on_submitted_work_done(move || {
             let mut waiting = lock(&waiting);
             waiting.frames -= 1;
@@ -1619,6 +1652,16 @@ mod tests {
             assert!(all < Duration::from_secs(1000), "it does not end");
         }
         (all, longest)
+    }
+
+    #[test]
+    fn a_frame_ends_with_a_whole_row() {
+        // Ten rows fit, and a bit more.
+        assert!(!is_enough(90, 10, 105));
+        assert!(is_enough(100, 10, 105));
+        // Not one row fits: parts of it, as many as may be.
+        assert!(!is_enough(50, 200, 105));
+        assert!(is_enough(105, 200, 105));
     }
 
     /// Numbers of a run on Windows without a graphics card: the trial said 138 574 samples in a

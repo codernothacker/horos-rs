@@ -3,10 +3,12 @@
 //! `manifest.json`, and without `VIEWER_3D_EXPORT`, the folder for the pictures.
 
 use super::curve::Curve;
+use super::gpu::{Gfx, Pace, Picture, Wanted};
 use super::scene::Scene;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use viewer_engine::{DicomSource, FrameLoader, LoaderConfig};
 use viewer_mpr::{BuildOptions, Job, SeriesFrames, SeriesVolume};
 use viewer_render::{
@@ -267,6 +269,149 @@ fn what_the_first_look_costs() {
                 all[0],
                 all[all.len() / 2]
             );
+        }
+    }
+}
+
+/// Turning, letting go, and turning again while the full picture is on its way, as a window does
+/// it but without one: when the pictures of 120 inputs are done, and the full one.
+#[test]
+#[ignore = "prints times; run alone"]
+fn how_smooth_turning_is() {
+    let Some(folder) = std::env::var_os("VIEWER_SERIES").map(PathBuf::from) else {
+        eprintln!("SKIPPED: VIEWER_SERIES is not set");
+        return;
+    };
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    // As the program does.
+    let device = adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    });
+    let (device, queue) = pollster::block_on(device).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let volume = Arc::new(volume(Path::new(""), folder.to_str().unwrap()));
+    let started = Instant::now();
+    let on_gpu =
+        GpuVolume::upload(&device, &queue, volume.volume(), ScalarFormat::R16Float).unwrap();
+    println!("sent in {:.0?}", started.elapsed());
+    let mut scene = Scene::new(String::new(), Arc::clone(&volume), None).unwrap();
+    scene.place = [0, 0, 2800, 1744];
+    let window = Window {
+        center: 40.0,
+        width: 400.0,
+    };
+    let small = Pace {
+        piece: 8 << 20,
+        ..Pace::HARDWARE
+    };
+    for (name, preset, light, pace) in [
+        ("bone, small pieces", Preset::CtBone, 0, small),
+        ("bone", Preset::CtBone, 0, Pace::HARDWARE),
+        ("first look, small pieces", Preset::CtMuscles, 1, small),
+        ("first look", Preset::CtMuscles, 1, Pace::HARDWARE),
+    ] {
+        let gfx = Gfx::new(&device, &queue, format, pace, Arc::new(|| {})).unwrap();
+        super::gpu::prepare(&gfx, &on_gpu).unwrap();
+        let mut curve = Curve::of(preset, window).unwrap();
+        curve.light = super::curve::Light::PRESETS[light].1;
+        let mode = RayMode::Volume(curve.look().unwrap());
+        let wanted = |n: u32| Wanted {
+            volume: on_gpu.clone(),
+            number: 1,
+            camera: scene.camera().orbited(f64::from(n) * 0.02, 0.1).unwrap(),
+            mode: mode.clone(),
+            crop: None,
+            mask: None,
+            top: None,
+            within: None,
+            size: [2800, 1744],
+        };
+        let mut picture = Picture::default();
+        let ctx = eframe::egui::Context::default();
+        for round in 0..4 {
+            // Each input asks for a picture, and one that is done says for which it was.
+            let done: Arc<Mutex<Vec<(u32, Instant)>>> = Arc::default();
+            let (mut inputs, mut seen) = (Vec::new(), None);
+            let begun = Instant::now();
+            let mut full = None;
+            let every = Duration::from_micros(16_667);
+            let turns = 120;
+            while full.is_none() {
+                let n = (begun.elapsed().as_micros() / every.as_micros()).min(turns - 1) as u32;
+                while inputs.len() <= n as usize {
+                    inputs.push(begun + every * inputs.len() as u32);
+                }
+                picture.update(&gfx, wanted(round * 1000 + n), &ctx);
+                if let Some(shown) = picture.shown() {
+                    let id = shown.wanted.camera;
+                    if seen != Some((id, shown.quality)) {
+                        seen = Some((id, shown.quality));
+                        let (done, is_full) = (Arc::clone(&done), shown.is_full());
+                        let which = (0..=n)
+                            .rev()
+                            .find(|n| wanted(round * 1000 + n).camera == id);
+                        if let Some(which) = which {
+                            queue.on_submitted_work_done(move || {
+                                done.lock().unwrap().push((which, Instant::now()));
+                            });
+                            if is_full {
+                                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                                full = Some(begun.elapsed() - every * (turns as u32 - 1));
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let done = done.lock().unwrap();
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            let mut between: Vec<f64> = done.windows(2).map(|p| ms(p[1].1 - p[0].1)).collect();
+            // The steps to the full picture come after the last input.
+            between.retain(|t| *t < 100.0);
+            // An input is answered by the first picture of it or of a later one.
+            let mut answers: Vec<f64> = (0..inputs.len())
+                .filter_map(|i| {
+                    let first = done.iter().find(|d| d.0 as usize >= i)?;
+                    Some(ms(first.1.saturating_duration_since(inputs[i])))
+                })
+                .collect();
+            for all in [&mut between, &mut answers] {
+                all.sort_by(f64::total_cmp);
+            }
+            let part = |all: &[f64], p: usize| all[(all.len() - 1) * p / 100];
+            println!(
+                "{name} {round}: between pictures {:.1} / {:.1} ms, input to picture {:.1} / \
+                 {:.1} / {:.1} ms, full after {:.0} ms, {} trials, {}",
+                part(&between, 50),
+                part(&between, 95),
+                part(&answers, 50),
+                part(&answers, 95),
+                part(&answers, 100),
+                ms(full.unwrap()),
+                gfx.caster.trials().len(),
+                picture.state()
+            );
+            // A hand that comes back while the full picture is on its way.
+            let mut late = Vec::new();
+            for k in 0..8 {
+                let rest = Instant::now();
+                while rest.elapsed() < Duration::from_millis(450) {
+                    picture.update(&gfx, wanted(round * 1000 + 500 + k), &ctx);
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                let input = Instant::now();
+                let next = wanted(round * 1000 + 501 + k);
+                while picture.done_for(&next).is_none() {
+                    picture.update(&gfx, next.clone(), &ctx);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                late.push(ms(input.elapsed()));
+            }
+            println!("  and when the hand comes back: {late:.0?} ms");
         }
     }
 }
