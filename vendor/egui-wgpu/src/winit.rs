@@ -42,6 +42,7 @@ struct SurfaceState {
 
     /// Added for the viewer.
     shown: crate::unchanged::Shown,
+    under_way: crate::under_way::UnderWay<wgpu::SubmissionIndex>,
 }
 
 impl SurfaceState {
@@ -641,6 +642,7 @@ impl Painter {
                 needs_reconfigure: false,
                 needs_recreate: false,
                 shown: Default::default(),
+                under_way: Default::default(),
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -906,7 +908,8 @@ impl Painter {
                 }
             }
 
-            renderer.update_buffers(
+            // Changed for the viewer: the buffers are written when the frame is drawn.
+            renderer.prepare(
                 &render_state.device,
                 &render_state.queue,
                 &mut encoder,
@@ -956,12 +959,33 @@ impl Painter {
             // One more that is drawn, should the system have lost this one without a word.
             self.context
                 .request_repaint_after_for(crate::unchanged::AGAIN, viewport_id);
-            render_state.queue.submit([]);
+            // Not even an empty submission. Whoever waits for earlier work still has to hear of it.
             render_queue_guard.commands_submitted = true;
-            crate::counts::follow(&render_state.queue, windows, false);
+            _ = render_state.device.poll(wgpu::PollType::Poll);
+            crate::counts::count(|c| c.skipped += 1);
             return vsync_sec;
         }
         surface_state.shown.forget();
+
+        // Changed for the viewer: not on every system the next step waits for the frames before.
+        let before = web_time::Instant::now();
+        surface_state.under_way.make_room(|frame| {
+            // A lost device shows itself elsewhere.
+            _ = render_state.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(frame),
+                timeout: Some(crate::under_way::PATIENCE),
+            });
+        });
+        let waited = before.elapsed();
+        vsync_sec += waited.as_secs_f32();
+        crate::counts::count(|c| c.waited_ms += waited.as_secs_f64() * 1e3);
+
+        render_state.renderer.write().write_buffers(
+            &render_state.device,
+            &render_state.queue,
+            clipped_primitives,
+            &screen_descriptor,
+        );
 
         let output_frame = {
             profiling::scope!("get_current_texture");
@@ -1137,7 +1161,8 @@ impl Painter {
             submission
         };
 
-        crate::counts::follow(&render_state.queue, windows, true);
+        surface_state.under_way.add(submission.clone());
+        crate::counts::follow(&render_state.queue, windows);
 
         // Ensure that the queue guard does not do unnecessary work when dropped
         render_queue_guard.commands_submitted = true;

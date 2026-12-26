@@ -40,8 +40,13 @@ Changed:
   of the mouse and about seven after each step of the wheel, and the graphics card was still busy
   with the old picture when the next one came. `CallbackTrait::picture` in `src/renderer.rs` says
   which picture a callback draws; without that, every frame is drawn as before.
+- `src/renderer.rs`, `update_buffers`: has two halves, so that a frame that is not drawn gives
+  nothing to the graphics card. With DX12 in software, some 150 frames for which only the buffers
+  were written, and nothing was drawn, held up the next window for eight seconds.
+- `src/winit.rs` and `src/under_way.rs` (new): the graphics card never has more than two frames of
+  a window at once.
 - `src/counts.rs` (new): how many frames were drawn and not drawn, why, and how many the graphics
-  card had at once. The flow says it for each step.
+  card had at once. The flow has limits for them.
 - `src/lib.rs`: has these modules.
 
 To take a new version of egui: look first whether it still draws every frame. Then look whether `configure_surface` in its `src/winit.rs` still calls

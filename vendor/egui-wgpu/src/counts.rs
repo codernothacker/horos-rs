@@ -21,10 +21,8 @@ pub struct Counts {
     pub windows: usize,
     /// Drawn frames that the graphics card had not finished, with the new one.
     pub most_under_way: u32,
-    /// Milliseconds until the graphics card had finished everything up to a drawn frame, and
-    /// up to one that was not drawn. The longest.
+    /// Milliseconds until the graphics card had finished a drawn frame. The longest.
     pub drawn_ms: f64,
-    pub skipped_ms: f64,
     /// Milliseconds that frames waited for the ones before.
     pub waited_ms: f64,
 }
@@ -46,7 +44,6 @@ impl Counts {
         self.windows = self.windows.max(later.windows);
         self.most_under_way = self.most_under_way.max(later.most_under_way);
         self.drawn_ms = self.drawn_ms.max(later.drawn_ms);
-        self.skipped_ms = self.skipped_ms.max(later.skipped_ms);
         self.waited_ms += later.waited_ms;
     }
 }
@@ -65,31 +62,18 @@ pub fn take() -> Counts {
     counts.take().unwrap_or_default()
 }
 
-/// Call after the work of a frame was given to the graphics card.
-pub(crate) fn follow(queue: &wgpu::Queue, windows: usize, drawn: bool) {
+/// Call after the work of a drawn frame was given to the graphics card.
+pub(crate) fn follow(queue: &wgpu::Queue, windows: usize) {
     let begun = Instant::now();
-    count(|c| c.windows = c.windows.max(windows));
-    if drawn {
-        let now = UNDER_WAY.fetch_add(1, Ordering::Relaxed) + 1;
-        count(|c| {
-            c.drawn += 1;
-            c.most_under_way = c.most_under_way.max(now);
-        });
-    } else {
-        count(|c| c.skipped += 1);
-    }
+    let now = UNDER_WAY.fetch_add(1, Ordering::Relaxed) + 1;
+    count(|c| {
+        c.drawn += 1;
+        c.windows = c.windows.max(windows);
+        c.most_under_way = c.most_under_way.max(now);
+    });
     queue.on_submitted_work_done(move || {
-        if drawn {
-            UNDER_WAY.fetch_sub(1, Ordering::Relaxed);
-        }
+        UNDER_WAY.fetch_sub(1, Ordering::Relaxed);
         let ms = begun.elapsed().as_secs_f64() * 1e3;
-        count(|c| {
-            let longest = if drawn {
-                &mut c.drawn_ms
-            } else {
-                &mut c.skipped_ms
-            };
-            *longest = longest.max(ms);
-        });
+        count(|c| c.drawn_ms = c.drawn_ms.max(ms));
     });
 }

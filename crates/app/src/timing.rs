@@ -216,6 +216,36 @@ pub struct Limits {
     image_ms: f64,
     open_ms: f64,
     gap_ms: f64,
+    /// Of the middle one of all changes of an image.
+    image_median_ms: f64,
+}
+
+/// Frames of one window that the adapter may have at once.
+const UNDER_WAY: u32 = 2;
+
+/// Frames in a second that one window may draw although nothing in it changes.
+const STILL: f64 = 20.0;
+
+/// `most` drawn frames were given to the adapter at once by so many windows.
+pub fn check_under_way(most: u32, windows: usize) -> Result<(), String> {
+    let limit = UNDER_WAY * windows as u32;
+    if most > limit {
+        return Err(format!(
+            "{most} frames were given to the adapter at once, and not {limit} at most"
+        ));
+    }
+    Ok(())
+}
+
+/// So many frames were drawn in this time, in which nothing changed.
+pub fn check_still(drawn: u32, seconds: f64, windows: usize) -> Result<(), String> {
+    let limit = STILL * seconds * windows as f64;
+    if f64::from(drawn) > limit.max(2.0 * windows as f64) {
+        return Err(format!(
+            "{drawn} frames were drawn in {seconds:.1} s, and nothing had changed"
+        ));
+    }
+    Ok(())
 }
 
 /// More of these in one run are no accident.
@@ -226,6 +256,7 @@ impl Limits {
         image_ms: 200.0,
         open_ms: 1000.0,
         gap_ms: 250.0,
+        image_median_ms: 200.0,
     };
 
     /// An allowance for adapters that are programs. On GitHub's Windows machine one frame
@@ -237,7 +268,20 @@ impl Limits {
         image_ms: 1500.0,
         open_ms: 4000.0,
         gap_ms: 900.0,
+        image_median_ms: 1000.0,
     };
+
+    /// For images and windows without anything three-dimensional, on an adapter that needs so
+    /// many milliseconds for one plain area over a window. GitHub's computers need 6 or 72 to
+    /// 96. In 13 runs there, the middle change of an image took up to 57 ms on the fast ones
+    /// and up to 259 ms on the others, and no window or layout more than 138 and 1187 ms.
+    pub fn at_speed(self, plain_area_ms: f64) -> Self {
+        Self {
+            image_median_ms: self.image_median_ms.min(60.0 + 5.0 * plain_area_ms),
+            open_ms: self.open_ms.min(500.0 + 15.0 * plain_area_ms),
+            ..self
+        }
+    }
 
     pub fn of(software: bool) -> Self {
         if software {
@@ -264,6 +308,14 @@ impl Limits {
                     late.len()
                 ));
             }
+        }
+        let images = inputs.iter().filter(|i| i.0 == Action::Image);
+        let images = Summary::of(images.map(|i| i.1));
+        if images.count >= 10 && images.median > self.image_median_ms {
+            return Err(format!(
+                "half of the changes of an image took more than {:.0} ms to appear",
+                images.median
+            ));
         }
         let long: Vec<f64> = gaps.iter().copied().filter(|g| *g > self.gap_ms).collect();
         if long.len() > ACCIDENTS {
@@ -373,6 +425,31 @@ mod tests {
         assert_eq!(frames, 250);
     }
 
+    /// Without a limit, an adapter that needs 50 ms for each frame would be 12 s behind.
+    #[test]
+    fn frames_do_not_pile_up() {
+        use eframe::egui_wgpu::under_way::{MOST, UnderWay};
+        const NEEDS: u64 = 50;
+        let (mut under_way, mut now, mut last) = (UnderWay::default(), 0_u64, 0_u64);
+        let mut ends = Vec::new();
+        for _ in 0..250 {
+            now += 4;
+            under_way.make_room(|end: u64| now = now.max(end));
+            last = last.max(now) + NEEDS;
+            under_way.add(last);
+            ends.push(last);
+            let at_once = ends.iter().filter(|end| **end > now).count();
+            assert!(at_once <= MOST, "{at_once}");
+        }
+        // It is not held back more than needed either.
+        assert_eq!(last, 4 + 250 * NEEDS);
+        // Finished frames are waited for in vain, but not again.
+        let mut waits = 0;
+        under_way.make_room(|_| waits += 1);
+        under_way.make_room(|_| waits += 1);
+        assert_eq!(waits, 1);
+    }
+
     #[test]
     fn only_frames_with_something_new_are_drawn() {
         const RED: Color32 = Color32::RED;
@@ -456,6 +533,31 @@ mod tests {
         let opened = [(Action::Open, 900.0); 5];
         assert_eq!(hw.check(&opened, &[]), Ok(()));
         assert!(hw.check(&[(Action::Open, 1100.0); 3], &[]).is_err());
+    }
+
+    #[test]
+    fn a_flood_of_frames_is_found() {
+        assert_eq!(check_under_way(2, 1), Ok(()));
+        assert!(check_under_way(3, 1).is_err());
+        assert_eq!(check_under_way(4, 2), Ok(()));
+        // One frame more now and then, as the system may have lost the last one.
+        assert_eq!(check_still(2, 0.05, 1), Ok(()));
+        assert_eq!(check_still(6, 0.3, 1), Ok(()));
+        assert!(check_still(60, 0.3, 1).is_err());
+        // None of them alone is too late.
+        let images = |ms| [(Action::Image, ms); 10];
+        assert!(Limits::SOFTWARE.check(&images(1200.0), &[]).is_err());
+        // The same picture is late on one computer, and not on another one.
+        let (fast, slow) = (
+            Limits::SOFTWARE.at_speed(6.6),
+            Limits::SOFTWARE.at_speed(74.0),
+        );
+        assert_eq!(fast.check(&images(47.0), &[]), Ok(()));
+        assert!(fast.check(&images(230.0), &[]).is_err());
+        assert_eq!(slow.check(&images(230.0), &[]), Ok(()));
+        assert!(slow.check(&images(600.0), &[]).is_err());
+        let opened = [(Action::Open, 8500.0); 3];
+        assert!(slow.check(&opened, &[]).is_err());
     }
 
     #[test]

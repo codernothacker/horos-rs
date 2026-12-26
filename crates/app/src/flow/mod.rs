@@ -328,6 +328,8 @@ struct Report {
     software: bool,
     scale: f32,
     limits: Option<Limits>,
+    /// How fast the adapter is, as `--bench` measures it.
+    plain_area_ms: f64,
     image_input_to_picture: Summary,
     open_input_to_picture: Summary,
     longest_gap_ms: f64,
@@ -438,6 +440,8 @@ pub struct Flow {
     still: Option<(Instant, u32)>,
     /// Frames that were drawn in that time, and its seconds.
     quiet: Option<(u32, f64)>,
+    /// Nothing moves by itself in this part.
+    is_still: bool,
 }
 
 /// Adds what happened since the last call. Gives the frames drawn in all.
@@ -615,6 +619,7 @@ impl Flow {
             counts: Counts::default(),
             still: None,
             quiet: None,
+            is_still: args.flow_part == FlowPart::Base,
         })
     }
 
@@ -632,11 +637,15 @@ impl Flow {
         Outcome(Arc::clone(&self.shared))
     }
 
-    pub fn set_adapter(&self, name: String, software: bool) {
+    pub fn set_adapter(&self, name: String, software: bool, plain_area_ms: f64) {
         self.shared
             .say(&format!("adapter: {name}, software: {software}"));
+        self.shared.say(&format!(
+            "one plain area over a window: {plain_area_ms:.1} ms"
+        ));
         let mut report = lock(&self.shared.report);
         (report.adapter, report.software) = (name, software);
+        report.plain_area_ms = plain_area_ms;
         report.limits = Some(Limits::of(software));
     }
 
@@ -1022,8 +1031,7 @@ impl Flow {
         let counts = std::mem::take(&mut self.counts);
         say(format!(
             "   {} frames drawn {:?}, {} not drawn, {} without a place, forgotten {:?}, most \
-             under way {}, done after {:.0} ms at most, those not drawn after {:.0} ms, waited \
-             for {:.0} ms",
+             under way {}, done after {:.0} ms at most, waited for {:.0} ms",
             counts.drawn,
             counts.because,
             counts.skipped,
@@ -1031,7 +1039,6 @@ impl Flow {
             counts.forgotten,
             counts.most_under_way,
             counts.drawn_ms,
-            counts.skipped_ms,
             counts.waited_ms
         ));
         let quiet = self.quiet.take();
@@ -1077,9 +1084,19 @@ impl Flow {
         };
         report.image_input_to_picture = of(Action::Image);
         report.open_input_to_picture = of(Action::Open);
-        let limits = Limits::of(report.software);
+        let mut limits = Limits::of(report.software);
+        // Other parts have views that need far more than this.
+        if self.is_still && report.software {
+            limits = limits.at_speed(report.plain_area_ms);
+        }
+        report.limits = Some(limits);
         drop(report);
         limits.check(&self.times, &self.gaps)?;
+        timing::check_under_way(counts.most_under_way, counts.windows)?;
+        // In other parts something may move all the time.
+        if let Some((drawn, seconds)) = quiet.filter(|_| self.is_still) {
+            timing::check_still(drawn, seconds, counts.windows)?;
+        }
         self.phase = Phase::Begin;
         Ok(())
     }

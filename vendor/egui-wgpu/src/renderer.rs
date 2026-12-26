@@ -1044,6 +1044,19 @@ impl Renderer {
         paint_jobs: &[epaint::ClippedPrimitive],
         screen_descriptor: &ScreenDescriptor,
     ) -> Vec<wgpu::CommandBuffer> {
+        self.write_buffers(device, queue, paint_jobs, screen_descriptor);
+        self.prepare(device, queue, encoder, paint_jobs, screen_descriptor)
+    }
+
+    /// Changed for the viewer: the first half of [`Self::update_buffers`]. It gives work to the
+    /// graphics card, so that it is not for frames that are not drawn.
+    pub fn write_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        paint_jobs: &[epaint::ClippedPrimitive],
+        screen_descriptor: &ScreenDescriptor,
+    ) {
         profiling::function_scope!();
 
         let screen_size_in_points = screen_descriptor.screen_size_in_points();
@@ -1063,8 +1076,7 @@ impl Renderer {
             self.previous_uniform_buffer_content = uniform_buffer_content;
         }
 
-        // Determine how many vertices & indices need to be rendered, and gather prepare callbacks
-        let mut callbacks = Vec::new();
+        // Determine how many vertices & indices need to be rendered
         let (vertex_count, index_count) = {
             profiling::scope!("count_vertices_indices");
             paint_jobs.iter().fold((0, 0), |acc, clipped_primitive| {
@@ -1072,15 +1084,7 @@ impl Renderer {
                     Primitive::Mesh(mesh) => {
                         (acc.0 + mesh.vertices.len(), acc.1 + mesh.indices.len())
                     }
-                    Primitive::Callback(callback) => {
-                        if let Some(c) = callback.callback.downcast_ref::<Callback>() {
-                            callbacks.push(c.0.as_ref());
-                        } else {
-                            log::warn!("Unknown paint callback: expected `egui_wgpu::Callback`");
-                        }
-                        acc
-                    }
-                    Primitive::Clear(_) => acc,
+                    Primitive::Callback(_) | Primitive::Clear(_) => acc,
                 }
             })
         };
@@ -1172,6 +1176,29 @@ impl Renderer {
                         vertex_offset += size;
                     }
                     Primitive::Callback(_) | Primitive::Clear(_) => {}
+                }
+            }
+        }
+
+    }
+
+    /// Changed for the viewer: the second half of [`Self::update_buffers`]. When nothing is new,
+    /// [`CallbackTrait::prepare`] should give no work to the graphics card.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        paint_jobs: &[epaint::ClippedPrimitive],
+        screen_descriptor: &ScreenDescriptor,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let mut callbacks = Vec::new();
+        for clipped_primitive in paint_jobs {
+            if let Primitive::Callback(callback) = &clipped_primitive.primitive {
+                if let Some(c) = callback.callback.downcast_ref::<Callback>() {
+                    callbacks.push(c.0.as_ref());
+                } else {
+                    log::warn!("Unknown paint callback: expected `egui_wgpu::Callback`");
                 }
             }
         }
