@@ -15,6 +15,10 @@ pub enum Purpose {
     ListenerRoots,
     ExportFolder,
     Mapping,
+    /// Where the list of nodes is written.
+    NodeList,
+    /// Where one is read.
+    NewNodes,
 }
 
 type Answering = Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>;
@@ -30,6 +34,8 @@ pub fn dialog(tasks: &Tasks, purpose: Purpose, post: Post<Answer>) -> Result<(),
         Purpose::NodeCertificate | Purpose::ListenerCertificate => "Certificate (PEM)",
         Purpose::NodeKey | Purpose::ListenerKey => "Key of the certificate (PEM)",
         Purpose::ExportFolder => "Folder for the de-identified copies",
+        Purpose::NodeList => "File for the list of nodes",
+        Purpose::NewNodes => "File with a list of nodes",
         Purpose::Mapping => "File that links the copies to the patients",
     };
     let dialog = dialog.set_title(title);
@@ -38,6 +44,14 @@ pub fn dialog(tasks: &Tasks, purpose: Purpose, post: Post<Answer>) -> Result<(),
         Purpose::Mapping => {
             let dialog = dialog.set_file_name("patients-of-the-copies.txt");
             Box::pin(dialog.save_file())
+        }
+        Purpose::NodeList => {
+            let dialog = dialog.set_file_name("nodes.json");
+            Box::pin(dialog.save_file())
+        }
+        Purpose::NewNodes => {
+            let dialog = dialog.add_filter("List of nodes", &["json"]);
+            Box::pin(dialog.pick_file())
         }
         _ => Box::pin(dialog.pick_file()),
     };

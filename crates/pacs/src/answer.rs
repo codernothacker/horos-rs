@@ -20,11 +20,11 @@ use viewer_net::{
     Served, ServedEvent, Status, Transcoder,
 };
 
+use crate::compress::Convert;
 use crate::error::{Reason, Result};
 use crate::matching::{is_open, is_sound, matches, pieces, range};
 use crate::model::{ActivityCounts, ActivityKind, Node};
 use crate::service::Shared;
-use crate::transcode::Decompress;
 
 /// Retired, but what Horos answers with.
 const STUDY_COMMENTS: Tag = Tag(0x0032, 0x4000);
@@ -319,7 +319,7 @@ impl Archive for Answers {
     }
 
     fn transcoder(&self) -> Option<Arc<dyn Transcoder>> {
-        Some(Arc::new(Decompress))
+        Some(Arc::new(Convert))
     }
 
     fn served(&self, caller: &Caller, event: ServedEvent) {

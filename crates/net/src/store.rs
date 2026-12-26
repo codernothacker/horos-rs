@@ -4,7 +4,7 @@ use crate::assoc::{Association, Context, Ctl, MAX_CONTEXTS};
 use crate::command::{Command, elem, field};
 use crate::dataset::{self, FileInfo};
 use crate::error::{Error, ProtocolError, Result};
-use crate::scu::{DicomClient, uncompressed_context};
+use crate::scu::{DicomClient, SendAs, uncompressed_context};
 use crate::status::Status;
 use crate::uid;
 use std::io::{Cursor, SeekFrom};
@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 pub struct TranscodeRequest {
     pub path: PathBuf,
     pub from_transfer_syntax: String,
-    /// Explicit or Implicit VR Little Endian.
+    /// Explicit or Implicit VR Little Endian, or the one of [`SendAs::Compressed`].
     pub to_transfer_syntax: String,
 }
 
@@ -27,7 +27,8 @@ pub struct TranscodeRequest {
 #[error("transcoding failed")]
 pub struct TranscodeError;
 
-/// Decompresses files whose transfer syntax the peer does not accept.
+/// Decompresses files whose transfer syntax the peer does not accept, and compresses those that
+/// are to be sent so.
 ///
 /// Changing between uncompressed transfer syntaxes needs no transcoder.
 pub trait Transcoder: Send + Sync + 'static {
@@ -105,13 +106,27 @@ pub(crate) struct Originator {
 
 type Contexts = Vec<(String, Vec<String>)>;
 
+/// MPEG-2, MPEG-4 and HEVC.
+fn is_video(ts: &str) -> bool {
+    ts.starts_with("1.2.840.10008.1.2.4.10")
+}
+
 /// Add the contexts for a file: its own transfer syntax, and per SOP class an
-/// uncompressed fallback. `false` if they do not fit.
-fn add_contexts(contexts: &mut Contexts, info: &FileInfo) -> bool {
-    let wanted = [
-        (info.sop_class.clone(), vec![info.transfer_syntax.clone()]),
-        uncompressed_context(&info.sop_class),
-    ];
+/// uncompressed fallback, unless `send_as` says something else. `false` if they do not fit.
+fn add_contexts(contexts: &mut Contexts, info: &FileInfo, send_as: &SendAs) -> bool {
+    let one = |ts: &str| (info.sop_class.clone(), vec![ts.to_owned()]);
+    let mut wanted = match send_as {
+        SendAs::Uncompressed(ts) if !is_video(&info.transfer_syntax) => vec![one(ts)],
+        _ => vec![
+            one(&info.transfer_syntax),
+            uncompressed_context(&info.sop_class),
+        ],
+    };
+    if let SendAs::Compressed(ts) = send_as
+        && dataset::is_uncompressed(&info.transfer_syntax)
+    {
+        wanted.push(one(ts));
+    }
     let new: Vec<_> = wanted
         .into_iter()
         .filter(|c| !contexts.contains(c))
@@ -174,6 +189,7 @@ impl DicomClient {
             on_item(&item);
             outcomes.push(item);
         };
+        let send_as = &self.config.send_as;
         let mut interrupted = None;
         let mut associated = false;
         while outcomes.len() < files.len() {
@@ -183,7 +199,7 @@ impl DicomClient {
                 .iter()
                 .take_while(|info| {
                     info.as_ref()
-                        .is_none_or(|info| add_contexts(&mut contexts, info))
+                        .is_none_or(|info| add_contexts(&mut contexts, info, send_as))
                 })
                 .count();
             if contexts.is_empty() {
@@ -213,6 +229,7 @@ impl DicomClient {
                             info,
                             transcoder,
                             originator: originator.as_ref(),
+                            send_as,
                         };
                         match sending.send(&mut assoc, cancel).await {
                             Ok(outcome) => outcome,
@@ -258,6 +275,7 @@ pub(crate) struct Sending<'a> {
     pub info: &'a FileInfo,
     pub transcoder: Option<&'a Arc<dyn Transcoder>>,
     pub originator: Option<&'a Originator>,
+    pub send_as: &'a SendAs,
 }
 
 impl Sending<'_> {
@@ -301,6 +319,7 @@ impl Sending<'_> {
             info,
             transcoder,
             originator,
+            send_as,
         } = *self;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -312,10 +331,12 @@ impl Sending<'_> {
         }
         let of_class = |c: &&Context| c.abstract_syntax == info.sop_class;
         let mut usable = assoc.contexts().iter().filter(of_class);
-        let unchanged = usable
-            .clone()
-            .find(|c| c.transfer_syntax == info.transfer_syntax)
-            .cloned();
+        let with = |ts: &str| usable.clone().find(|c| c.transfer_syntax == ts).cloned();
+        let compressed = match send_as {
+            SendAs::Compressed(ts) if dataset::is_uncompressed(&info.transfer_syntax) => with(ts),
+            _ => None,
+        };
+        let unchanged = with(&info.transfer_syntax);
         let uncompressed = usable
             .find(|c| uid::UNCOMPRESSED.contains(&c.transfer_syntax.as_str()))
             .cloned();
@@ -329,6 +350,17 @@ impl Sending<'_> {
                 .u16(elem::MOVE_ORIGINATOR_ID, by.message_id);
         }
 
+        // Reports and other files that cannot be compressed go on below.
+        if let (Some(context), Some(transcoder)) = (compressed, transcoder)
+            && let Some(data) = transcoded(transcoder, path, info, &context).await
+        {
+            let len = data.len() as u64;
+            assoc.send_command(context.id, &request).await?;
+            assoc
+                .send_dataset(context.id, &mut Cursor::new(data), len, Some(cancel))
+                .await?;
+            return Ok(Ok(context));
+        }
         let context = if let Some(context) = unchanged {
             // The bytes of the file are sent unchanged.
             let mut file = tokio::fs::File::open(path).await.map_err(Error::Storage)?;
@@ -341,23 +373,17 @@ impl Sending<'_> {
                 .await?;
             context
         } else if let Some(context) = uncompressed {
-            let target = context.transfer_syntax.clone();
-            let source = path.to_owned();
             let encoded = if dataset::is_uncompressed(&info.transfer_syntax) {
+                let (source, target) = (path.to_owned(), context.transfer_syntax.clone());
                 let info = info.clone();
-                spawn_blocking(move || dataset::reencode(&source, &info, &target).ok()).await
+                let encode = move || dataset::reencode(&source, &info, &target).ok();
+                spawn_blocking(encode).await.ok().flatten()
             } else if let Some(transcoder) = transcoder {
-                let transcoder = transcoder.clone();
-                let request = TranscodeRequest {
-                    path: source,
-                    from_transfer_syntax: info.transfer_syntax.clone(),
-                    to_transfer_syntax: target,
-                };
-                spawn_blocking(move || transcoder.transcode(&request).ok()).await
+                transcoded(transcoder, path, info, &context).await
             } else {
                 return Ok(Err(StoreOutcome::NeedsTranscoding));
             };
-            let Some(data) = encoded.ok().flatten().filter(|d| !d.is_empty()) else {
+            let Some(data) = encoded.filter(|d| !d.is_empty()) else {
                 return Ok(Err(StoreOutcome::TranscodeFailed));
             };
             let len = data.len() as u64;
@@ -372,6 +398,22 @@ impl Sending<'_> {
 
         Ok(Ok(context))
     }
+}
+
+async fn transcoded(
+    transcoder: &Arc<dyn Transcoder>,
+    path: &Path,
+    info: &FileInfo,
+    context: &Context,
+) -> Option<Vec<u8>> {
+    let transcoder = transcoder.clone();
+    let request = TranscodeRequest {
+        path: path.to_owned(),
+        from_transfer_syntax: info.transfer_syntax.clone(),
+        to_transfer_syntax: context.transfer_syntax.clone(),
+    };
+    let done = spawn_blocking(move || transcoder.transcode(&request).ok()).await;
+    done.ok().flatten().filter(|d| !d.is_empty())
 }
 
 #[cfg(test)]
@@ -390,16 +432,38 @@ mod tests {
 
     #[test]
     fn contexts_are_shared_and_limited() {
-        let mut contexts = Contexts::new();
-        assert!(add_contexts(&mut contexts, &info(0, "1.9")));
-        assert!(add_contexts(&mut contexts, &info(0, "1.9")));
+        let (mut contexts, stored) = (Contexts::new(), SendAs::Stored);
+        assert!(add_contexts(&mut contexts, &info(0, "1.9"), &stored));
+        assert!(add_contexts(&mut contexts, &info(0, "1.9"), &stored));
         assert_eq!(contexts.len(), 2);
-        assert!(add_contexts(&mut contexts, &info(0, "1.8")));
+        assert!(add_contexts(&mut contexts, &info(0, "1.8"), &stored));
         assert_eq!(contexts.len(), 3);
         let added = (1..200)
-            .take_while(|&c| add_contexts(&mut contexts, &info(c, "1.9")))
+            .take_while(|&c| add_contexts(&mut contexts, &info(c, "1.9"), &stored))
             .count();
         assert_eq!(added, 62);
         assert_eq!(contexts.len(), 127);
+    }
+
+    #[test]
+    fn contexts_follow_how_it_is_sent() {
+        let of = |ts: &str, how: &SendAs| {
+            let mut contexts = Contexts::new();
+            add_contexts(&mut contexts, &info(0, ts), how);
+            let syntaxes = contexts.into_iter().map(|c| c.1.join("+"));
+            syntaxes.collect::<Vec<_>>()
+        };
+        let both = uid::UNCOMPRESSED.join("+");
+        let (j2k, rle) = ("1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.5");
+        let video = "1.2.840.10008.1.2.4.102";
+        let plain = SendAs::Uncompressed(uid::IMPLICIT_VR_LE.into());
+        assert_eq!(of(uid::EXPLICIT_VR_LE, &plain), [uid::IMPLICIT_VR_LE]);
+        assert_eq!(of(rle, &plain), [uid::IMPLICIT_VR_LE]);
+        assert_eq!(of(video, &plain), [video, both.as_str()]);
+        let small = SendAs::Compressed(j2k.into());
+        let own = uid::EXPLICIT_VR_LE;
+        assert_eq!(of(own, &small), [own, both.as_str(), j2k]);
+        assert_eq!(of(rle, &small), [rle, both.as_str()]);
+        assert_eq!(of(rle, &SendAs::Stored), [rle, both.as_str()]);
     }
 }

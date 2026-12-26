@@ -54,6 +54,12 @@ impl Peer {
 
     /// Receive a command, or a data set.
     fn receive(&mut self) -> (u8, InMemDicomObject) {
+        let (context, object, _) = self.receive_all();
+        (context, object)
+    }
+
+    /// With the bytes that it was made of.
+    fn receive_all(&mut self) -> (u8, InMemDicomObject, Vec<u8>) {
         let mut bytes = Vec::new();
         loop {
             let Pdu::PData { data } = self.assoc.receive().unwrap() else {
@@ -70,7 +76,7 @@ impl Peer {
                         )
                         .unwrap(),
                     };
-                    return (pdv.presentation_context_id, object);
+                    return (pdv.presentation_context_id, object, bytes);
                 }
             }
         }
@@ -163,6 +169,67 @@ async fn find_returns_matches() {
         "Synthétique^Test"
     );
     peer.join().unwrap();
+}
+
+/// For nodes that do not know UTF-8, or do not say what they write.
+#[tokio::test]
+async fn find_in_the_character_set_of_the_node() {
+    let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+    // Cyrillic, in ISO 8859-5.
+    let coded = b"\xB8\xD2\xD0\xDD\xDE\xD2".as_slice();
+    let (addr, peer) = Peer::run(false, move |peer| {
+        let (context, _) = peer.receive();
+        let (_, identifier, bytes) = peer.receive_all();
+        assert_eq!(
+            text(&identifier, tags::SPECIFIC_CHARACTER_SET),
+            "ISO_IR 144"
+        );
+        assert!(has(&bytes, coded));
+        peer.respond(context, FIND, 0xFF00, [0; 4], true);
+        // Without a word about the character set.
+        let mut data = vec![0x10, 0, 0x10, 0, b'P', b'N', coded.len() as u8, 0];
+        data.extend(coded);
+        let data = pdv(context, PDataValueType::Data, data, true);
+        peer.assoc.send(&data).unwrap();
+        // This one names another.
+        peer.respond(context, FIND, 0xFF00, [0; 4], true);
+        peer.send_data(context, &study(1));
+        peer.respond(context, FIND, 0, [0; 4], false);
+        peer.expect_release();
+    });
+    let config = |set: &str| {
+        let mut config = ClientConfig::new("TEST-SCU");
+        config.character_set = Some(set.into());
+        config
+    };
+    let remote = RemoteNode::new("127.0.0.1", addr.port(), "PEER");
+    let client = DicomClient::new(config("ISO_IR 144"), remote);
+    let query = Query::studies().matching(tags::PATIENT_NAME, "Иванов");
+    let found = client.find(&query, &token()).await.unwrap().matches;
+    assert_eq!(text(&found[0], tags::PATIENT_NAME), "Иванов");
+    assert_eq!(text(&found[1], tags::PATIENT_NAME), "Synthétique^Test");
+    peer.join().unwrap();
+
+    // Letters that the set does not have are asked for in UTF-8, plain ones as always.
+    for (set, name, expected) in [
+        ("ISO_IR 100", "Иванов", Some("ISO_IR 192")),
+        ("NO SUCH SET", "Müller", Some("ISO_IR 192")),
+        ("ISO_IR 100", "Muller", None),
+    ] {
+        let (addr, peer) = Peer::run(false, move |peer| {
+            let (context, _) = peer.receive();
+            let (_, identifier) = peer.receive();
+            let named = identifier.get(tags::SPECIFIC_CHARACTER_SET);
+            assert_eq!(named.map(|e| e.to_str().unwrap()).as_deref(), expected);
+            peer.respond(context, FIND, 0, [0; 4], false);
+            peer.expect_release();
+        });
+        let remote = RemoteNode::new("127.0.0.1", addr.port(), "PEER");
+        let client = DicomClient::new(config(set), remote);
+        let query = Query::studies().matching(tags::PATIENT_NAME, name);
+        client.find(&query, &token()).await.unwrap();
+        peer.join().unwrap();
+    }
 }
 
 #[tokio::test]

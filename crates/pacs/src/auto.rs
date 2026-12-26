@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
-use viewer_library::UnixTime;
+use viewer_library::{StudyRow, UnixTime};
 use viewer_net::CancellationToken;
 
 use crate::db::{Db, lock, now};
@@ -1178,14 +1178,52 @@ async fn copies_here(shared: &Arc<Shared>, study: &StudyResult) -> Copies {
     look.await.ok().flatten().unwrap_or_default()
 }
 
-fn is_earlier(s: &StudyResult, than: &StudyResult) -> bool {
-    s.study_instance_uid != than.study_instance_uid
-        && !s.study_date.is_empty()
-        && (&s.study_date, &s.study_time) <= (&than.study_date, &than.study_time)
+/// What a study is compared by, on a node or in the library.
+#[derive(Clone, Copy)]
+pub(crate) struct Kind<'a> {
+    uid: &'a str,
+    date: &'a str,
+    time: &'a str,
+    modalities: &'a [String],
+    description: &'a str,
+}
+
+impl<'a> From<&'a StudyResult> for Kind<'a> {
+    fn from(s: &'a StudyResult) -> Self {
+        Self {
+            uid: &s.study_instance_uid,
+            date: &s.study_date,
+            time: &s.study_time,
+            modalities: &s.modalities,
+            description: &s.description,
+        }
+    }
+}
+
+impl<'a> From<&'a StudyRow> for Kind<'a> {
+    fn from(s: &'a StudyRow) -> Self {
+        Self {
+            uid: s.study_instance_uid.as_deref().unwrap_or_default(),
+            date: &s.study_date,
+            time: &s.study_time,
+            modalities: &s.modalities,
+            description: &s.description,
+        }
+    }
+}
+
+pub(crate) fn is_earlier<'a>(s: impl Into<Kind<'a>>, than: impl Into<Kind<'a>>) -> bool {
+    let (s, than) = (s.into(), than.into());
+    s.uid != than.uid && !s.date.is_empty() && (s.date, s.time) <= (than.date, than.time)
 }
 
 /// As in Horos: objects that come with images of any kind say nothing.
-fn is_like(s: &StudyResult, to: &StudyResult, wanted: Earlier) -> bool {
+pub(crate) fn is_like<'a>(
+    s: impl Into<Kind<'a>>,
+    to: impl Into<Kind<'a>>,
+    wanted: Earlier,
+) -> bool {
+    let (s, to) = (s.into(), to.into());
     let companion = |m: &String| ["SR", "SC", "PR", "KO"].contains(&m.as_str());
     let mut kinds = to.modalities.iter().filter(|m| !companion(m));
     let modality = kinds.any(|m| s.modalities.contains(m));

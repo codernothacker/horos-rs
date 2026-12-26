@@ -13,7 +13,9 @@ workspace = true
 viewer-dicom-core = { path = "../dicom-core" }
 viewer-fetch = { path = "../fetch" }
 viewer-library = { path = "../library" }
+viewer-media = { path = "../media" }
 viewer-net = { path = "../net" }
+viewer-roi-store = { path = "../roi-store" }
 dicom-core = "0.10.1"
 dicom-dictionary-std = "0.10"
 dicom-json = "0.10.1"
@@ -35,6 +37,7 @@ unicode-normalization = "0.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
+viewer-roi = { path = "../roi" }
 dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
 dicom-ul = { version = "0.10.1", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }

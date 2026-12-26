@@ -2,12 +2,14 @@
 
 mod answer;
 mod auto;
+mod content;
 mod crash;
 #[cfg(unix)]
 mod dcmtk;
 mod disk;
 mod hostile;
 mod large;
+mod options;
 mod peer;
 mod privacy;
 mod query;

@@ -9,7 +9,7 @@ use crate::assoc::{Association, Context, Ctl};
 use crate::command::{Command, elem, field};
 use crate::dataset;
 use crate::error::{ProtocolError, Result};
-use crate::scu::DicomClient;
+use crate::scu::{DicomClient, SendAs};
 use crate::status::Status;
 use crate::store::{Originator, Sending, StoreOutcome, Transcoder};
 use crate::uid;
@@ -755,6 +755,7 @@ impl Answering {
                         path,
                         info: &info,
                         transcoder: transcoder.as_ref(),
+                        send_as: &SendAs::Stored,
                         originator: None,
                     };
                     match sending.request(asked.assoc, asked.stop).await? {

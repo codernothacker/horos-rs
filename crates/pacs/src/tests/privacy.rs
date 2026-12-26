@@ -93,6 +93,7 @@ fn nothing_personal_is_written_down() {
         trigger: Trigger::Both,
         images_only: false,
         schedule: Schedule::Now,
+        earlier: None,
     };
     rule.filter.patient_name = NAME.into();
     side.service.add_rule(&rule).unwrap();

@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use viewer_library::{ImageId, StudyFilter, StudyId, UnixTime};
 
+use crate::auto::Earlier;
 use crate::error::{Error, Reason, Result};
 use crate::secret::Secret;
 
@@ -168,6 +169,79 @@ pub struct TlsIdentity {
     pub key: PathBuf,
 }
 
+/// How objects are sent to a node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SendFormat {
+    /// As the files are, and without compression where the node does not take that.
+    #[default]
+    Stored,
+    /// Always Explicit VR Little Endian.
+    ExplicitVr,
+    /// Always Implicit VR Little Endian, which every node has to know.
+    ImplicitVr,
+    /// What is not compressed yet as JPEG 2000 without loss, if the node takes it.
+    Jpeg2000,
+}
+
+/// What some nodes need, and most do not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NodeOptions {
+    pub send_as: SendFormat,
+    /// Seconds until the node has to take the connection.
+    pub connect_limit: u32,
+    /// Seconds until it has to answer each request.
+    pub answer_limit: u32,
+    /// Specific Character Set that searches are written with, one of [`CHARACTER_SETS`], and that
+    /// answers are read with when they do not name theirs. `None` asks in UTF-8.
+    pub character_set: Option<String>,
+}
+
+/// For [`NodeOptions::character_set`], those that this program can write.
+pub const CHARACTER_SETS: [&str; 13] = [
+    "ISO_IR 100",
+    "ISO_IR 101",
+    "ISO_IR 109",
+    "ISO_IR 110",
+    "ISO_IR 144",
+    "ISO_IR 126",
+    "ISO_IR 127",
+    "ISO_IR 138",
+    "ISO_IR 166",
+    "ISO_IR 13",
+    "GB18030",
+    "GBK",
+    "ISO_IR 192",
+];
+
+impl Default for NodeOptions {
+    fn default() -> Self {
+        Self {
+            send_as: SendFormat::default(),
+            connect_limit: 10,
+            answer_limit: 120,
+            character_set: None,
+        }
+    }
+}
+
+impl NodeOptions {
+    fn check(&self) -> Result<()> {
+        if ![self.connect_limit, self.answer_limit]
+            .iter()
+            .all(|n| (1..=3600).contains(n))
+        {
+            return Err(Error::Invalid("a time limit is from 1 to 3600 seconds"));
+        }
+        match &self.character_set {
+            Some(set) if !CHARACTER_SETS.contains(&set.as_str()) => {
+                Err(Error::Invalid("this character set is not known"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Another DICOM system.
 ///
 /// A sender is taken for this node when it has the same AE title, and by its
@@ -186,6 +260,7 @@ pub struct NodeConfig {
     pub for_query: bool,
     pub for_send: bool,
     pub web: Option<NodeWeb>,
+    pub options: NodeOptions,
 }
 
 impl NodeConfig {
@@ -206,6 +281,7 @@ impl NodeConfig {
             for_query: true,
             for_send: true,
             web: None,
+            options: NodeOptions::default(),
         }
     }
 
@@ -217,6 +293,7 @@ impl NodeConfig {
             return Err(Error::Invalid("a node needs a host name or an IP address"));
         }
         check_port(self.port)?;
+        self.options.check()?;
         match &self.web {
             Some(web) => web.check()?,
             None if self.retrieve.is_web() => {
@@ -446,6 +523,9 @@ pub struct RuleConfig {
     /// pixels.
     pub images_only: bool,
     pub schedule: Schedule,
+    /// Along with a study also earlier ones of the patient that are in the library, whether they
+    /// match the filter or not.
+    pub earlier: Option<Earlier>,
 }
 
 impl std::fmt::Debug for RuleConfig {
@@ -461,6 +541,20 @@ impl std::fmt::Debug for RuleConfig {
 pub struct Rule {
     pub id: RuleId,
     pub config: RuleConfig,
+}
+
+/// What came of applying a rule by hand.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub jobs: Vec<JobId>,
+    /// Queued files.
+    pub files: u32,
+    /// Studies that do not match its filter.
+    pub others: u32,
+    /// Files that are not sent, because they came from this node.
+    pub from_there: u32,
+    /// Earlier studies that go along.
+    pub earlier: u32,
 }
 
 // Sending

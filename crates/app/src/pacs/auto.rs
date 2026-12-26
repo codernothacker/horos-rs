@@ -476,19 +476,7 @@ impl Auto {
             ui.radio_value(&mut f.retrieve, true, "Retrieve what is new");
             ui.add_enabled_ui(f.retrieve, |ui| {
                 field(ui, "Studies in one run, at most", &mut f.most, 60.0, "20");
-                let mut earlier = f.earlier.is_some();
-                let text = "Also earlier studies of the same patient";
-                if ui.checkbox(&mut earlier, text).changed() {
-                    f.earlier = earlier.then(Earlier::default);
-                }
-                if let Some(e) = &mut f.earlier {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("At most");
-                        ui.add(egui::DragValue::new(&mut e.count).range(1..=20));
-                        ui.checkbox(&mut e.same_modality, "with the same modality");
-                        ui.checkbox(&mut e.same_description, "with the same description");
-                    });
-                }
+                earlier_choice(ui, &mut f.earlier);
             });
             hint(
                 ui,
@@ -769,5 +757,22 @@ pub fn node_choice(ui: &mut Ui, nodes: &mut Vec<NodeId>, common: &Common) {
     }
     if !some {
         ui.label("There is no node to search yet. Add one under \"Nodes and Listener\".");
+    }
+}
+
+/// Whether earlier studies go along, and which.
+pub fn earlier_choice(ui: &mut Ui, chosen: &mut Option<Earlier>) {
+    let mut earlier = chosen.is_some();
+    let text = "Also earlier studies of the same patient";
+    if ui.checkbox(&mut earlier, text).changed() {
+        *chosen = earlier.then(Earlier::default);
+    }
+    if let Some(e) = chosen {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("At most");
+            ui.add(egui::DragValue::new(&mut e.count).range(1..=20));
+            ui.checkbox(&mut e.same_modality, "with the same modality");
+            ui.checkbox(&mut e.same_description, "with the same description");
+        });
     }
 }

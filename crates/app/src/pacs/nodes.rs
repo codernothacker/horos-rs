@@ -6,15 +6,20 @@ use super::form::{ListenerForm, NodeForm, OPEN_LOGIN, Reach, listener_text, must
 use super::rules::Rules;
 use super::shared::{Check, fingerprint};
 use super::widgets::{
-    Answered, button, field, hint, main_button, named, page, question, title, warn,
+    Answered, button, count, field, hint, main_button, named, page, question, title, warn,
 };
 use super::{Answer, Common};
 use crate::feature::{FeatureContext, Request};
 use crate::theme;
 use crate::web::secret;
 use eframe::egui::{self, Align, ComboBox, Frame, Layout, RichText, ScrollArea, Ui, vec2};
+use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::Path;
-use viewer_pacs::{ListenerState, Node, NodeId, Reason, RetrieveMethod, Settings};
+use viewer_pacs::{
+    CHARACTER_SETS, ListenerState, MOST_LIST_BYTES, Node, NodeId, NodeList, Reason, RetrieveMethod,
+    SendFormat, Settings, read_nodes, write_nodes,
+};
 
 pub enum Step {
     /// The node is stored under this number, or could not be.
@@ -23,6 +28,11 @@ pub enum Step {
     /// Of the test with this number.
     Tested(u32, Result<(), Reason>),
     Listener(Result<(), String>),
+    /// The nodes were written to a file, or why not.
+    ListWritten(Result<usize, String>),
+    ListRead(Result<NodeList, String>),
+    /// So many of them are new here.
+    ListAdded(Result<usize, String>),
     /// What the web service of the node shows.
     Certificate(u32, Result<[u8; 32], String>),
 }
@@ -56,6 +66,11 @@ pub struct Nodes {
     /// The question is new, and may be below what is on screen.
     show_question: bool,
     pub rules: Rules,
+    /// Nodes of a file, before the user has agreed.
+    pub list: Option<NodeList>,
+    /// What came of a file with nodes, and whether it went wrong.
+    pub list_note: Option<(String, bool)>,
+    list_busy: bool,
 }
 
 impl Default for Nodes {
@@ -76,6 +91,9 @@ impl Default for Nodes {
             asks: None,
             show_question: false,
             rules: Rules::default(),
+            list: None,
+            list_note: None,
+            list_busy: false,
         }
     }
 }
@@ -329,6 +347,25 @@ impl Nodes {
                     Err(e) => self.wrong = Some(e),
                 }
             }
+            Step::ListWritten(written) => self.list_step(match written {
+                Ok(n) => Ok(format!(
+                    "{} in the file, without passwords and certificates.",
+                    count(n, "node is", "nodes are")
+                )),
+                Err(e) => Err(format!("The list was not written: {e}.")),
+            }),
+            Step::ListRead(Ok(list)) => match new_nodes(&list, common) {
+                0 => self.list_step(Err("The file has no node that is new here.".into())),
+                _ => (self.list, self.list_busy) = (Some(list), false),
+            },
+            Step::ListRead(Err(e)) => self.list_step(Err(format!("Nothing is added: {e}."))),
+            Step::ListAdded(added) => self.list_step(match added {
+                Ok(n) => Ok(format!(
+                    "{} added. Test the connection of each.",
+                    count(n, "node is", "nodes are")
+                )),
+                Err(e) => Err(format!("Not all nodes were added: {e}.")),
+            }),
             Step::Certificate(number, seen) => self.check.receive(number, seen),
             Step::Tested(number, result) => {
                 if number == self.tests {
@@ -345,7 +382,60 @@ impl Nodes {
         }
     }
 
-    pub fn picked(&mut self, purpose: Purpose, path: &Path) {
+    /// The nodes of `common`, as a file without passwords.
+    pub fn write_list(&mut self, path: &Path, common: &Common) {
+        (self.list_note, self.list_busy) = (None, true);
+        let (path, n) = (path.to_owned(), common.nodes.len());
+        let text = write_nodes(common.nodes.iter().map(|n| &n.config));
+        common.link.ask(move |_, post| {
+            let written = std::fs::write(path, text).map(|()| n);
+            let written = written.map_err(|e| e.to_string());
+            post.send(Answer::Page(Step::ListWritten(written)));
+        });
+    }
+
+    /// Read a list, and ask before anything of it is added.
+    pub fn read_list(&mut self, path: &Path, common: &Common) {
+        (self.list, self.list_note, self.list_busy) = (None, None, true);
+        let path = path.to_owned();
+        common.link.ask(move |_, post| {
+            let read = || -> Result<NodeList, String> {
+                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                let mut bytes = Vec::new();
+                let mut file = file.take(MOST_LIST_BYTES as u64 + 1);
+                file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                read_nodes(&bytes).map_err(|e| e.to_string())
+            };
+            post.send(Answer::Page(Step::ListRead(read())));
+        });
+    }
+
+    pub fn add_list(&mut self, common: &Common) {
+        let Some(list) = self.list.take() else {
+            return;
+        };
+        self.list_busy = true;
+        common.link.ask(move |service, post| {
+            let added = service.add_nodes(&list).map_err(|e| e.to_string());
+            post.send(Answer::Nodes(service.nodes().unwrap_or_default()));
+            post.send(Answer::Page(Step::ListAdded(added)));
+        });
+    }
+
+    fn list_step(&mut self, done: Result<String, String>) {
+        self.list_busy = false;
+        self.list_note = Some(match done {
+            Ok(text) => (text, false),
+            Err(text) => (text, true),
+        });
+    }
+
+    pub fn picked(&mut self, purpose: Purpose, path: &Path, common: &Common) {
+        match purpose {
+            Purpose::NodeList => return self.write_list(path, common),
+            Purpose::NewNodes => return self.read_list(path, common),
+            _ => {}
+        }
         let path = path.to_string_lossy().into_owned();
         let (form, listener) = (&mut self.form, self.listener.as_mut());
         match (purpose, listener) {
@@ -361,6 +451,7 @@ impl Nodes {
 
     pub fn settled(&self) -> bool {
         !self.saving
+            && !self.list_busy
             && !self.check.asks
             && !self.listener_saving
             && self.test != Test::Running
@@ -378,7 +469,7 @@ impl Nodes {
             .frame(theme::well().inner_margin(8))
             .exact_size(220.0)
             .resizable(false)
-            .show(ui, |ui| self.list(ui, common));
+            .show(ui, |ui| self.list(ui, common, cx));
         page(ui, cx.own_window, |ui| {
             ScrollArea::vertical()
                 .id_salt("node-page")
@@ -386,6 +477,7 @@ impl Nodes {
                 .show(ui, |ui| {
                     Frame::new().inner_margin(14).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 7.0;
+                        self.list_ui(ui, common);
                         self.node(ui, common, cx);
                         ui.add_space(8.0);
                         ui.separator();
@@ -401,10 +493,23 @@ impl Nodes {
         });
     }
 
-    fn list(&mut self, ui: &mut Ui, common: &Common) {
+    fn list(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) {
         ui.horizontal(|ui| {
             title(ui, "Nodes");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let more = ui.menu_button("…", |ui| {
+                    let some = !common.nodes.is_empty();
+                    let save = egui::Button::new("Save the list…");
+                    if ui.add_enabled(some, save).clicked() {
+                        common.pick(Purpose::NodeList, cx);
+                    }
+                    if ui.button("Add nodes from a file…").clicked() {
+                        common.pick(Purpose::NewNodes, cx);
+                    }
+                });
+                more.response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "List of nodes")
+                });
                 if button(ui, "New", true).clicked() {
                     self.edit(None);
                 }
@@ -533,7 +638,24 @@ impl Nodes {
                 "Names and images can be read and changed by others on the way to this node.",
             );
         }
+        more_settings(ui, &mut self.form);
         self.node_buttons(ui, common, &before);
+    }
+
+    /// What came of a file, or the question before its nodes are added.
+    fn list_ui(&mut self, ui: &mut Ui, common: &Common) {
+        if let Some((text, wrong)) = &self.list_note {
+            let color = if *wrong { theme::ERROR } else { theme::ACCENT };
+            ui.colored_label(color, text);
+        }
+        let Some(list) = &self.list else {
+            return;
+        };
+        match question(ui, &list_text(list, common), "Add them") {
+            Answered::Yes => self.add_list(common),
+            Answered::No => self.list = None,
+            Answered::NotYet => {}
+        }
     }
 
     fn node_buttons(&mut self, ui: &mut Ui, common: &Common, before: &NodeForm) {
@@ -721,6 +843,126 @@ impl Nodes {
             }
         }
     }
+}
+
+/// The nodes of a file with a name that none here has.
+fn new_nodes(list: &NodeList, common: &Common) -> usize {
+    let here = common.nodes.iter().map(|n| n.config.name.as_str());
+    let mut names: BTreeSet<&str> = here.collect();
+    let new = list.nodes.iter().filter(|n| names.insert(&n.name));
+    new.count()
+}
+
+/// What happens when they are added.
+fn list_text(list: &NodeList, common: &Common) -> String {
+    let new = new_nodes(list, common);
+    let mut text = format!("{} added.", count(new, "node is", "nodes are"));
+    let same = list.nodes.len() - new;
+    if same > 0 {
+        let entries = count(same, "entry has", "entries have");
+        text += &format!(" {entries} a name that is in the list already, and nothing changes.");
+    }
+    if list.unusable > 0 {
+        let entries = count(list.unusable as usize, "entry is", "entries are");
+        text += &format!(" {entries} not usable.");
+    }
+    let plain = list.nodes.iter().filter(|n| super::form::is_plain(n));
+    match plain.count() {
+        0 => {}
+        n => {
+            let nodes = count(n, "node of the file has", "nodes of the file have");
+            text += &format!(
+                " {nodes} no encrypted connection: names and images can be read on the way."
+            );
+        }
+    }
+    if common.settings.listener.answers {
+        text += " They may search here and fetch images at once.";
+    }
+    text + " Passwords and certificates are not in the file."
+}
+
+fn send_format(format: SendFormat) -> &'static str {
+    match format {
+        SendFormat::Stored => "As they are",
+        SendFormat::ExplicitVr => "Uncompressed, Explicit VR",
+        SendFormat::ImplicitVr => "Uncompressed, Implicit VR",
+        SendFormat::Jpeg2000 => "JPEG 2000 without loss",
+    }
+}
+
+fn character_set(set: Option<&str>) -> &str {
+    match set {
+        None => "Automatic",
+        Some("ISO_IR 100") => "Western European (ISO_IR 100)",
+        Some("ISO_IR 101") => "Central European (ISO_IR 101)",
+        Some("ISO_IR 109") => "South European (ISO_IR 109)",
+        Some("ISO_IR 110") => "North European (ISO_IR 110)",
+        Some("ISO_IR 144") => "Cyrillic (ISO_IR 144)",
+        Some("ISO_IR 126") => "Greek (ISO_IR 126)",
+        Some("ISO_IR 127") => "Arabic (ISO_IR 127)",
+        Some("ISO_IR 138") => "Hebrew (ISO_IR 138)",
+        Some("ISO_IR 166") => "Thai (ISO_IR 166)",
+        Some("ISO_IR 13") => "Japanese (ISO_IR 13)",
+        Some("GB18030") => "Chinese (GB18030)",
+        Some("GBK") => "Chinese (GBK)",
+        Some("ISO_IR 192") => "Unicode (ISO_IR 192)",
+        Some(other) => other,
+    }
+}
+
+/// What few nodes need.
+fn more_settings(ui: &mut Ui, f: &mut NodeForm) {
+    let title = match f.has_options() {
+        true => "More settings (changed)",
+        false => "More settings",
+    };
+    let part = egui::CollapsingHeader::new(title).id_salt("node-more");
+    part.show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+            named(ui, "Send images", |ui| {
+                let list = ComboBox::from_id_salt("node-send-as")
+                    .selected_text(send_format(f.send_as))
+                    .width(190.0)
+                    .show_ui(ui, |ui| {
+                        for format in [
+                            SendFormat::Stored,
+                            SendFormat::ExplicitVr,
+                            SendFormat::ImplicitVr,
+                            SendFormat::Jpeg2000,
+                        ] {
+                            ui.selectable_value(&mut f.send_as, format, send_format(format));
+                        }
+                    });
+                list.response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Send images")
+                });
+            });
+            named(ui, "Letters in searches", |ui| {
+                let list = ComboBox::from_id_salt("node-letters")
+                    .selected_text(character_set(f.character_set.as_deref()))
+                    .width(210.0)
+                    .show_ui(ui, |ui| {
+                        let sets = CHARACTER_SETS.map(Some);
+                        for set in [None].into_iter().chain(sets) {
+                            let value = set.map(str::to_owned);
+                            ui.selectable_value(&mut f.character_set, value, character_set(set));
+                        }
+                    });
+                list.response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Letters in searches")
+                });
+            });
+            field(ui, "Seconds to connect", &mut f.connect, 60.0, "10");
+            field(ui, "Seconds to answer", &mut f.answer, 60.0, "120");
+        });
+        hint(
+            ui,
+            "What a node does not take in this form is sent in another one that it takes. Films \
+             and what is compressed already are not compressed again.",
+        );
+    });
 }
 
 /// Which nodes are asked for other studies of the patient who is selected.

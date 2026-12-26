@@ -195,6 +195,7 @@ const EVERYWHERE: &[Line] = &[
         "Export to DICOM Network Node\u{2026}",
         &[(SHIFT, Key::S)],
     ),
+    ("route", "Apply Routing Rule\u{2026}", &[]),
     (
         "export",
         "Export to DICOM File(s)\u{2026}",

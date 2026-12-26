@@ -4760,7 +4760,10 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-fetch",
  "viewer-library",
+ "viewer-media",
  "viewer-net",
+ "viewer-roi",
+ "viewer-roi-store",
  "windows-sys 0.61.2",
 ]
 

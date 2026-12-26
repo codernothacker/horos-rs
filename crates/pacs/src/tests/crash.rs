@@ -72,6 +72,7 @@ fn receive_and_crash(at: &str) {
         trigger: Trigger::Received,
         images_only: false,
         schedule: Schedule::Now,
+        earlier: None,
     };
     side.service.add_rule(&rule).unwrap();
     let dir = side.close();

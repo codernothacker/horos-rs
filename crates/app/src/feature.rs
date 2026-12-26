@@ -292,6 +292,8 @@ pub enum Command {
     Fuse(SeriesId, SeriesId),
     /// For PACS.
     SendStudies(Vec<StudyId>),
+    /// The same dialog, to send as a routing rule says.
+    ApplyRule(Vec<StudyId>),
     /// Fetches a study of the selected patient from the node that has it, and opens it. By
     /// its UID.
     FetchDistant(String),

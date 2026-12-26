@@ -3,8 +3,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use viewer_pacs::{
-    ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeTls, NodeWeb, RetrieveMethod, Secret,
-    StudySearch, TimeWindow, TlsIdentity,
+    ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeOptions, NodeTls, NodeWeb,
+    RetrieveMethod, Secret, SendFormat, StudySearch, TimeWindow, TlsIdentity,
 };
 
 /// Conditions of a search, as typed.
@@ -225,10 +225,16 @@ pub struct NodeForm {
     pub for_query: bool,
     pub for_send: bool,
     pub web: WebForm,
+    pub send_as: SendFormat,
+    /// Seconds.
+    pub connect: String,
+    pub answer: String,
+    pub character_set: Option<String>,
 }
 
 impl NodeForm {
     pub fn empty() -> Self {
+        let options = NodeOptions::default();
         Self {
             id: None,
             name: String::new(),
@@ -244,7 +250,35 @@ impl NodeForm {
             for_query: true,
             for_send: true,
             web: WebForm::default(),
+            send_as: options.send_as,
+            connect: options.connect_limit.to_string(),
+            answer: options.answer_limit.to_string(),
+            character_set: None,
         }
+    }
+
+    /// Whether something is set that most nodes do not need.
+    pub fn has_options(&self) -> bool {
+        let usual = Self::empty();
+        (
+            self.send_as,
+            &self.connect,
+            &self.answer,
+            &self.character_set,
+        ) != (usual.send_as, &usual.connect, &usual.answer, &None)
+    }
+
+    fn options(&self) -> Result<NodeOptions, String> {
+        let limit = |text: &str| match text.trim().parse() {
+            Ok(n @ 1..=3600) => Ok(n),
+            _ => Err("A time limit is a number of seconds, up to 3600 for an hour."),
+        };
+        Ok(NodeOptions {
+            send_as: self.send_as,
+            connect_limit: limit(&self.connect)?,
+            answer_limit: limit(&self.answer)?,
+            character_set: self.character_set.clone(),
+        })
     }
 
     pub fn of(id: NodeId, c: &NodeConfig) -> Self {
@@ -264,6 +298,10 @@ impl NodeForm {
             for_query: c.for_query,
             for_send: c.for_send,
             web: c.web.as_ref().map(WebForm::of).unwrap_or_default(),
+            send_as: c.options.send_as,
+            connect: c.options.connect_limit.to_string(),
+            answer: c.options.answer_limit.to_string(),
+            character_set: c.options.character_set.clone(),
         }
     }
 
@@ -299,6 +337,7 @@ impl NodeForm {
             self.ae_title.trim(),
         );
         config.tls = tls;
+        config.options = self.options()?;
         config.retrieve = self.retrieve;
         config.for_query = self.for_query;
         config.for_send = self.for_send;
@@ -546,8 +585,18 @@ mod tests {
             }),
             server_name: Some("archive.example".into()),
         });
+        assert!(!NodeForm::of(NodeId(3), &config).has_options());
+        config.options.send_as = SendFormat::Jpeg2000;
+        config.options.answer_limit = 600;
+        config.options.character_set = Some("ISO_IR 144".into());
         let mut form = NodeForm::of(NodeId(3), &config);
+        assert!(form.has_options());
         assert_eq!(form.read(), Ok(config));
+        for wrong in ["", "0", "3601", "1.5"] {
+            form.answer = wrong.into();
+            assert!(form.read().is_err());
+        }
+        form.answer = "120".into();
         form.key.clear();
         assert!(form.read().is_err());
         form.encrypted = false;

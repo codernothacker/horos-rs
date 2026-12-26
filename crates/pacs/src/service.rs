@@ -13,9 +13,11 @@ use viewer_library::{ImageId, Library, StudyId};
 use viewer_net::DicomClient;
 
 use crate::auto::{self, Auto, AutoConfig, AutoSearch};
+use crate::content::{Content, Contents};
 use crate::db::{Arrival, Db, FILE_NAME, lock, now};
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
+use crate::node_file::NodeList;
 use crate::patient::PatientKey;
 use crate::query::{QueryJob, StudyResult, StudySearch};
 use crate::receive::{Store, UidLocks};
@@ -221,6 +223,23 @@ impl PacsService {
         self.shared.db.save_node(None, config)
     }
 
+    /// Add the nodes of a list, except those with a name that one here has already. Gives the
+    /// number of those that are new. Before, the user has to agree to connections without
+    /// protection, and to the answers that nodes get while [`ListenerSettings::answers`] is on.
+    pub fn add_nodes(&self, list: &NodeList) -> Result<usize> {
+        let mut names: BTreeSet<String> = { self.nodes()?.into_iter() }
+            .map(|n| n.config.name)
+            .collect();
+        let mut added = 0;
+        for node in &list.nodes {
+            if names.insert(node.name.clone()) {
+                self.add_node(node)?;
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
     /// Files that wait are sent to the new address.
     pub fn update_node(&self, node: NodeId, config: &NodeConfig) -> Result<()> {
         config.check()?;
@@ -361,6 +380,18 @@ impl PacsService {
         self.send_images(&images, node, when)
     }
 
+    /// Queue what is chosen of these studies.
+    pub fn send_studies(
+        &self,
+        studies: &[StudyId],
+        what: Content,
+        node: NodeId,
+        when: Schedule,
+    ) -> Result<JobId> {
+        let images = Contents::of(&self.shared.library, studies)?.images(what);
+        self.send_images(&images, node, when)
+    }
+
     /// Queue objects. For those of a series, see
     /// [`viewer_library::Library::series_files`].
     pub fn send_images(&self, images: &[ImageId], node: NodeId, when: Schedule) -> Result<JobId> {
@@ -426,6 +457,12 @@ impl PacsService {
     /// rule applies to objects that arrive from now on.
     pub fn update_rule(&self, rule: RuleId, config: &RuleConfig) -> Result<()> {
         self.shared.db.save_rule(Some(rule), config).map(drop)
+    }
+
+    /// Send these studies as the rule says, as far as they match its filter: whether it is
+    /// switched on or not, and again when it has sent them before. Its trigger does not count.
+    pub fn apply_rule(&self, rule: RuleId, studies: &[StudyId]) -> Result<Applied> {
+        self.shared.apply_rule(rule, studies)
     }
 
     /// What the rule has queued is still sent.

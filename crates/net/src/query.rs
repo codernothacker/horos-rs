@@ -136,6 +136,22 @@ impl Query {
         self
     }
 
+    /// The identifier in another character set, if that has all letters in it. `None` when there
+    /// is nothing to change.
+    fn with_letters_of(&self, set: &str) -> Option<InMemDicomObject> {
+        self.identifier.get(tags::SPECIFIC_CHARACTER_SET)?;
+        let texts = self.identifier.iter().filter_map(|e| e.to_str().ok());
+        for text in texts.filter(|t| !t.is_ascii()) {
+            if !dataset::has_letters(set, &text) {
+                return None;
+            }
+        }
+        let mut identifier = self.identifier.clone();
+        let set = PrimitiveValue::from(set);
+        identifier.put(DataElement::new(tags::SPECIFIC_CHARACTER_SET, VR::CS, set));
+        Some(identifier)
+    }
+
     /// Ask for the value of these attributes.
     pub fn returning(mut self, tags: &[Tag]) -> Self {
         for &tag in tags {
@@ -344,7 +360,10 @@ impl DicomClient {
             let context = assoc.context_for(uid::STUDY_ROOT_FIND)?;
             let request = Command::request(field::C_FIND_RQ, MESSAGE_ID, uid::STUDY_ROOT_FIND)
                 .u16(elem::PRIORITY, 0);
-            self.send_request(&mut assoc, request, &query.identifier, &cancel)
+            let set = self.config.character_set.as_deref();
+            let coded = set.and_then(|set| query.with_letters_of(set));
+            let identifier = coded.as_ref().unwrap_or(&query.identifier);
+            self.send_request(&mut assoc, request, identifier, &cancel)
                 .await?;
             let mut ctl = self.cancellable(&cancel, context.id);
             let until = Instant::now() + self.config.timeouts.query;
@@ -366,7 +385,7 @@ impl DicomClient {
                     return Ok(status);
                 }
                 let data = data.ok_or(ProtocolError::MalformedCommand)?;
-                let object = dataset::decode(&data, &context.transfer_syntax)?;
+                let object = dataset::decode_with(&data, &context.transfer_syntax, set)?;
                 if !cancel.is_cancelled() && on_match(object).is_break() {
                     cancel.cancel();
                 }

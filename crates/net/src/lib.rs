@@ -53,7 +53,7 @@ pub use receive::{
     StorageConfig, StoreHandler, StoredObject, Verdict,
 };
 pub use scp::{ScpConfig, ScpServer};
-pub use scu::{ClientConfig, DicomClient, RemoteNode, Timeouts};
+pub use scu::{ClientConfig, DicomClient, RemoteNode, SendAs, Timeouts};
 pub use serve::{
     Archive, Caller, Files, Key, Level, Match, Question, Root, ServeLimits, Served, ServedEvent,
 };

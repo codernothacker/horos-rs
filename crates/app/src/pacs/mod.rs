@@ -374,7 +374,7 @@ impl Desk {
             Answer::Picked(purpose, path) => {
                 common.picking = false;
                 if let Some(path) = path {
-                    self.nodes.picked(purpose, &path);
+                    self.nodes.picked(purpose, &path, common);
                     self.export.picked(purpose, &path);
                 }
             }
@@ -390,7 +390,11 @@ impl Desk {
             send::Step::Found(studies, files, mixed) => {
                 (dialog.found, dialog.mixed) = (Some((studies, files)), mixed);
             }
-            send::Step::Queued(Ok(())) => {
+            send::Step::Contents(contents) => dialog.contents = Some(contents),
+            send::Step::Queued(Ok(note)) => {
+                if let Some(note) = note {
+                    cx.services.ask(Request::Trouble(note));
+                }
                 self.send = None;
                 self.transfers.read_jobs(&self.common);
                 show(cx, TRANSFERS);
@@ -429,6 +433,14 @@ impl Desk {
         }
     }
 
+    /// The same dialog, with a routing rule instead of a node.
+    pub fn open_rule(&mut self, studies: Vec<StudyId>, cx: &FeatureContext) {
+        self.open_send(studies, None, cx);
+        if let Some(send) = self.send.as_mut().filter(|s| !s.busy) {
+            send.choose_rules(&self.common);
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.common.state == State::Open
     }
@@ -442,7 +454,7 @@ impl Desk {
             SHARED => self.shared.settled(),
             _ => self.export.settled(),
         };
-        let dialog = |s: &Send| s.found.is_some() && !s.busy;
+        let dialog = |s: &Send| s.found.is_some() && s.contents.is_some() && !s.busy;
         self.common.state != State::Opening
             && self.arrived.is_empty()
             && self.send.as_ref().is_none_or(dialog)
@@ -551,6 +563,7 @@ impl Feature for Pacs {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let by_rule = matches!(command, Command::ApplyRule(_));
         let (studies, node) = match command {
             Command::Anonymize(studies) => {
                 if let Some(desk) = &mut self.desk {
@@ -558,7 +571,7 @@ impl Feature for Pacs {
                 }
                 return show(cx, EXPORT);
             }
-            Command::SendStudies(studies) => (studies, None),
+            Command::SendStudies(studies) | Command::ApplyRule(studies) => (studies, None),
             Command::FetchDistant(uid) => {
                 if let Some(desk) = &mut self.desk {
                     let retrieves = &mut desk.retrieves;
@@ -583,6 +596,7 @@ impl Feature for Pacs {
             _ => return,
         };
         match &mut self.desk {
+            Some(desk) if desk.is_open() && by_rule => desk.open_rule(studies, cx),
             Some(desk) if desk.is_open() => desk.open_send(studies, node, cx),
             _ => {
                 let text = "Nothing can be sent, because the PACS service is not running.";

@@ -18,6 +18,7 @@ enum Act {
     ShowDatabase,
     Import,
     Send,
+    Route,
     Mail,
     Export,
     Movie,
@@ -41,11 +42,12 @@ enum Act {
 
 impl Act {
     /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
-    const KEYS: [(Self, &str); 20] = [
+    const KEYS: [(Self, &str); 21] = [
         (Self::ShowDatabase, "database"),
         (Self::Import, "import"),
         (Self::Query, "query"),
         (Self::Send, "send"),
+        (Self::Route, "route"),
         (Self::Export, "export"),
         (Self::Movie, "movie"),
         (Self::Jpeg, "jpeg"),
@@ -363,9 +365,13 @@ impl App {
         match act {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
-            Act::Send | Act::Mail | Act::Export | Act::Raw | Act::Burn | Act::Anonymize => {
-                open && studies() > 0
-            }
+            Act::Send
+            | Act::Route
+            | Act::Mail
+            | Act::Export
+            | Act::Raw
+            | Act::Burn
+            | Act::Anonymize => open && studies() > 0,
             Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff => open && studies() == 1,
             Act::MetaData => match front.view.and_then(|id| self.views.get(&id.0)) {
                 Some(view) => view.meta_data().is_some(),
@@ -397,6 +403,7 @@ impl App {
             }
             Act::Import => self.browser_request(Request::PickFiles),
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
+            Act::Route => self.ask(to(Kind::Pacs, Command::ApplyRule(studies))),
             Act::Mail => {
                 let view = front.view.and_then(|id| self.view_mut(id));
                 let shown = view.and_then(|v| v.images(movie::Format::Jpeg));
@@ -575,6 +582,7 @@ impl App {
     fn network_menu(&mut self, ui: &mut Ui, front: Front) {
         ui.set_min_width(240.0);
         self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
+        self.entry(ui, "Apply Routing Rule…", Act::Route, front);
         ui.separator();
         self.entry(ui, "Query / Retrieve Window…", Act::Query, front);
         if ui.button("DICOM Auto Query/Retrieve…").clicked() {
