@@ -87,10 +87,10 @@ fn refused(p: &mut Program, folder: &Path, why: &str) {
 }
 
 #[test]
-fn a_damaged_list_is_an_empty_one_and_a_removed_database_keeps_its_files() {
+fn a_removed_database_keeps_its_files() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("deeper/list.json");
-    assert_eq!(List::load(&file), List::default());
+    assert_eq!(List::load(&file), Ok(List::default()));
     let database = empty(&folder.path().join("Second"));
     let before = all_files(&database);
 
@@ -100,16 +100,65 @@ fn a_damaged_list_is_an_empty_one_and_a_removed_database_keeps_its_files() {
     list.known[0].name = " Teaching ".into();
     list.last = Some(database.clone());
     list.save(&file).unwrap();
-    let mut list = List::load(&file);
+    let mut list = List::load(&file).unwrap();
     assert_eq!(list.known.len(), 1);
     assert_eq!(list.name(&database), "Teaching");
     assert_eq!(list.name(&folder.path().join("Third")), "Third");
     list.remove(&database);
     assert_eq!(list, List::default());
     assert_eq!(all_files(&database), before);
+}
 
-    std::fs::write(&file, r#"{"known":[{"fol"#).unwrap();
-    assert_eq!(List::load(&file), List::default());
+#[test]
+fn a_damaged_list_is_kept_and_told_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("list.json");
+    let damaged = r#"{"known":[{"folder":"/somewhere/Studies","name":"Ward"},{"fol"#;
+    // An older one is not written over either.
+    std::fs::write(folder.path().join("list-damaged-1.json"), "older").unwrap();
+    std::fs::write(&file, damaged).unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).databases.use_file(Some(file.clone()), None);
+    p.run_steps(3);
+    p.get_by_label_contains("The list of databases was damaged");
+    p.get_by_label_contains("list-damaged-2.json");
+    let kept = folder.path().join("list-damaged-2.json");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), damaged);
+    p.get_by_label("Close").click();
+    p.run_steps(2);
+
+    let other = empty(&folder.path().join("Second"));
+    app(&mut p).add_database(other.clone());
+    until(&mut p, "a look", |a| a.databases.is_settled());
+    p.run_steps(2);
+    assert_eq!(app(&mut p).databases.trouble(), None);
+    assert!(List::load(&file).unwrap().at(&plain(&other)).is_some());
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), damaged);
+    assert_eq!(
+        std::fs::read_to_string(folder.path().join("list-damaged-1.json")).unwrap(),
+        "older"
+    );
+
+    // What cannot be read at all is not written over: here a folder in its place.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(List::load(&file), Err(Fault::Unreadable));
+    app(&mut p).databases.use_file(Some(file.clone()), None);
+    p.run_steps(3);
+    p.get_by_label_contains("cannot be read");
+    app(&mut p).databases.save();
+    assert!(file.is_dir());
+}
+
+/// Also when the list was right once: a letter can be another drive now.
+#[cfg(windows)]
+#[test]
+fn a_folder_on_another_computer_is_refused_everywhere() {
+    let folder = Path::new(r"\\127.0.0.1\share\Library");
+    let refused = |text: Option<String>| text.unwrap().contains("another computer");
+    assert!(refused(look_at(folder).err()));
+    assert!(refused(refusal(folder)));
+    assert!(refused(take(folder, None).err()));
 }
 
 #[test]
@@ -452,6 +501,13 @@ fn a_new_database_has_the_look_but_not_the_connections() {
     let mut p = with_studies(folder.path());
     app(&mut p).settings_mut().control.links = true;
     app(&mut p).settings_mut().browser.albums = false;
+    app(&mut p).settings_mut().print.rows = 3;
+    let printer = viewer_dicom_print::Printer {
+        name: "Ward".into(),
+        ..Default::default()
+    };
+    app(&mut p).settings_mut().print.dicom_printers = vec![printer];
+    app(&mut p).settings_mut().print.dicom = Some("Ward".into());
     let new = folder.path().join("New");
     std::fs::create_dir(&new).unwrap();
     app(&mut p).browser_request(Request::Databases(None));
@@ -474,6 +530,8 @@ fn a_new_database_has_the_look_but_not_the_connections() {
     assert_eq!(app(&mut p).browser.total(), Some(0));
     let settings = app(&mut p).settings_mut();
     assert!(!settings.control.links && !settings.browser.albums);
+    assert_eq!(settings.print.rows, 3);
+    assert!(settings.print.dicom_printers.is_empty() && settings.print.dicom.is_none());
 
     // Both are in the list, and the one that is not open can go from it.
     app(&mut p).browser_request(Request::Databases(None));

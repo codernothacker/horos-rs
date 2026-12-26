@@ -75,11 +75,22 @@ pub struct List {
     pub last: Option<PathBuf>,
 }
 
+/// Why there is no list although there is a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fault {
+    /// Of the disk, or the rights. Nobody may write over it then.
+    Unreadable,
+    Damaged,
+}
+
 impl List {
-    /// Empty when there is none, or when it is damaged.
-    pub fn load(file: &Path) -> Self {
-        let text = std::fs::read(file).unwrap_or_default();
-        serde_json::from_slice(&text).unwrap_or_default()
+    /// Empty when there is no file.
+    pub fn load(file: &Path) -> Result<Self, Fault> {
+        match std::fs::read(file) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|_| Fault::Damaged),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(_) => Err(Fault::Unreadable),
+        }
     }
 
     fn save(&self, file: &Path) -> std::io::Result<()> {
@@ -118,6 +129,20 @@ impl List {
     }
 }
 
+/// Gives a damaged list another name beside its place, and returns that.
+fn put_aside(file: &Path) -> std::io::Result<String> {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    for n in 1..1000 {
+        let name = format!("{stem}-damaged-{n}.json");
+        let to = file.with_file_name(&name);
+        if !to.exists() {
+            std::fs::rename(file, to)?;
+            return Ok(name);
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 /// None for windows that a script drives, which must not change this computer.
 pub fn file(unattended: bool) -> Option<PathBuf> {
     let folder = settings::computer_folder().ok()?;
@@ -135,10 +160,7 @@ pub enum Place {
 /// Why a folder cannot be used, for the user.
 pub fn look_at(folder: &Path) -> Result<Place, String> {
     if is_on_another_computer(folder) {
-        let text = "This folder is on another computer. A database has to be on a disk of this \
-                    one, or it can be damaged. To see studies of another computer, use Network, \
-                    Shared Libraries.";
-        return Err(text.into());
+        return Err(ELSEWHERE.into());
     }
     let entries = std::fs::read_dir(folder);
     let entries = entries.map_err(|e| format!("The folder cannot be read: {}.", e.kind()))?;
@@ -197,9 +219,17 @@ fn is_on_another_computer(_: &Path) -> bool {
     false
 }
 
-/// Said when a database of the list is not where it was. Nothing is made there: a new and empty
-/// one would look as if all studies were gone.
-pub fn missing(folder: &Path) -> Option<String> {
+const ELSEWHERE: &str = "This folder is on another computer. A database has to be on a disk of \
+                         this one, or it can be damaged. To see studies of another computer, use \
+                         Network, Shared Libraries.";
+
+/// Why a database of the list cannot be opened, before anything there is touched. The list can
+/// be older than what it names: a letter is another drive now, or the folder is gone. Then
+/// nothing is made: a new and empty one would look as if all studies were gone.
+pub fn refusal(folder: &Path) -> Option<String> {
+    if is_on_another_computer(folder) {
+        return Some(ELSEWHERE.into());
+    }
     if Library::is_in(folder) {
         return None;
     }
@@ -234,7 +264,7 @@ fn explain(e: &Error) -> String {
 /// program as it is now.
 fn take(folder: &Path, new: Option<Box<Settings>>) -> Result<Library, String> {
     match &new {
-        None => missing(folder).map_or(Ok(()), Err)?,
+        None => refusal(folder).map_or(Ok(()), Err)?,
         Some(_) if look_at(folder)? != Place::Empty => {
             return Err("There is something in this folder now. Look at it again.".into());
         }
@@ -332,12 +362,48 @@ impl Databases {
 
     /// With the folder where the program makes a database at its first start.
     pub fn use_file(&mut self, file: Option<PathBuf>, usual: Option<PathBuf>) {
-        if let Some(file) = &file {
-            self.list = List::load(file);
-        }
+        self.file = file;
+        self.read();
         let usual = usual.map(|f| plain(&f));
         self.usual = usual.filter(|f| Library::is_in(f));
-        self.file = file;
+    }
+
+    /// Another copy of the program may have changed the list. A damaged one is kept under
+    /// another name, and the user is told where, as only a person can make sense of it.
+    fn read(&mut self) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let text = match List::load(file) {
+            Ok(list) => {
+                self.list = list;
+                return;
+            }
+            Err(Fault::Damaged) => match put_aside(file) {
+                Ok(name) => {
+                    let folder = file.parent().unwrap_or(file).display();
+                    format!(
+                        "The list of databases was damaged. A new one is begun, and the old one \
+                         is kept as \"{name}\" in {folder}. No database was changed: add those \
+                         that are missing again."
+                    )
+                }
+                Err(_) => {
+                    self.file = None;
+                    "The list of databases is damaged. It is left as it is, so changes here last \
+                     only until the program ends. No database was changed."
+                        .into()
+                }
+            },
+            Err(Fault::Unreadable) => {
+                self.file = None;
+                "The list of databases cannot be read. It is left as it is, so changes here last \
+                 only until the program ends."
+                    .into()
+            }
+        };
+        self.show();
+        self.set(Stage::List, Some(text));
     }
 
     /// For [`Databases::go_on`].
@@ -387,9 +453,7 @@ impl Databases {
 
     /// Another program may have changed the list meanwhile.
     fn change(&mut self, work: impl FnOnce(&mut List)) {
-        if let Some(file) = &self.file {
-            self.list = List::load(file);
-        }
+        self.read();
         work(&mut self.list);
         if let Some(file) = &self.file
             && let Err(e) = self.list.save(file)

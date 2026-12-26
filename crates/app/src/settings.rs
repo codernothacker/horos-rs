@@ -101,6 +101,11 @@ impl Settings {
             pacs: Default::default(),
             migrate: Default::default(),
             control: Default::default(),
+            print: print::Settings {
+                dicom_printers: Vec::new(),
+                dicom: None,
+                ..self.print.clone()
+            },
             ..self.clone()
         }
     }

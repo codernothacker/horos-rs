@@ -79,7 +79,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
     };
     let last = list_file
         .as_deref()
-        .and_then(|f| databases::List::load(f).last);
+        .and_then(|f| databases::List::load(f).ok()?.last);
     let last = last.filter(|_| !args.unattended());
     let (folder, listed) = match (&args.library, last) {
         (Some(folder), _) => (folder.clone(), false),
@@ -103,7 +103,10 @@ pub fn run(args: &Args) -> Result<u8, String> {
             Start::Alone(desk) => desk,
         }
     };
-    let session = Session::take(&folder).filter(|_| !args.restarted.is_empty());
+    // A folder of the list that is refused below is not even read.
+    let usable = !listed || databases::refusal(&folder).is_none();
+    let session = usable.then(|| Session::take(&folder)).flatten();
+    let session = session.filter(|_| !args.restarted.is_empty());
     let place_file = place::file(args.unattended());
     if args.unattended() {
         crate::plugins::unattended();
@@ -803,7 +806,7 @@ impl App {
         let (folder, listed) = (self.folder.clone(), self.listed);
         let started = self.tasks.detached("library-open", move |bus| {
             use viewer_library::Error as E;
-            if let Some(why) = databases::missing(&folder).filter(|_| listed) {
+            if let Some(why) = databases::refusal(&folder).filter(|_| listed) {
                 bus.send(Message::Library(Err(why)));
                 return;
             }

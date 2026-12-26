@@ -1,15 +1,18 @@
 //! Steps for several databases: the list, another one, back again, and what is refused. The
 //! others are made beside the pictures, and so is the list, so nothing of this computer changes.
 
-use super::Step;
 use super::browser::{Do, idle};
 use super::data::{File, Size};
+use super::{Step, pacs};
 use crate::app::App;
 use crate::browser::{Request, View};
 use crate::databases::{Known, plain};
+use crate::pacs::Reach;
 use crate::settings::Settings;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use viewer_library::Library;
+use viewer_pacs::ListenerState;
 
 type Begin = fn(&mut App) -> Result<(), String>;
 type End = fn(&mut App) -> Result<Option<String>, String>;
@@ -28,6 +31,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         step("missing", |app| open(app, "Archive 2023"), refused),
         step("in-use", |app| open(app, "Ward"), refused),
         step("rename", rename, settled),
+        step("listener", listen, listens),
         step("question", with_a_study, asks),
         size(1000.0),
         size(1600.0),
@@ -104,6 +108,27 @@ fn rename(app: &mut App) -> Result<(), String> {
     let folder = folder(app, TEACHING)?;
     app.databases.begin_rename(folder);
     Ok(())
+}
+
+/// For programs on this computer only, at a port that nobody has.
+fn listen(app: &mut App) -> Result<(), String> {
+    let free = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
+    let port = free.map_err(|e| e.to_string())?.port();
+    pacs::with(app, |desk, _| {
+        let form = desk.nodes.listener.as_mut().ok_or("no settings")?;
+        (form.enabled, form.reach, form.port) = (true, Reach::Here, port.to_string());
+        desk.nodes.save_listener(&desk.common, false);
+        Ok(())
+    })
+}
+
+fn listens(app: &mut App) -> Result<Option<String>, String> {
+    pacs::with(app, |desk, _| match desk.common.listener {
+        ListenerState::Running { exposed: true, .. } => Err("it is open to others".into()),
+        ListenerState::Failed(why) => Err(why.to_string()),
+        ListenerState::Running { .. } => Ok(Some(String::new())),
+        _ => Ok(None),
+    })
 }
 
 fn settled(app: &mut App) -> Result<Option<String>, String> {
