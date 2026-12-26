@@ -78,6 +78,12 @@ pub enum Done {
         study: StudyId,
         place: std::result::Result<Option<u32>, String>,
     },
+    /// The first study whose patient has the name that was typed.
+    Named {
+        generation: u64,
+        ticket: u64,
+        result: std::result::Result<Option<(u32, StudyId)>, String>,
+    },
     /// The studies that a dialog is about.
     Facts {
         ticket: u64,
@@ -315,6 +321,11 @@ impl Browser {
                 }
                 self.show_series_of_focus();
             }
+            Done::Named {
+                generation,
+                ticket,
+                result,
+            } => self.name_found(generation, ticket, result),
             Done::Found {
                 generation,
                 study,

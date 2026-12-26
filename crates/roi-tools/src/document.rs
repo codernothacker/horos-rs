@@ -260,6 +260,12 @@ impl Document {
         ids
     }
 
+    /// Whether taking all of these away is a step that can be undone.
+    pub fn keeps(&self, ids: &[RoiId]) -> bool {
+        let rois = ids.iter().filter_map(|id| self.get(*id));
+        self.limits.steps > 0 && rois.map(|r| roi_bytes(r)).sum::<usize>() <= self.limits.bytes
+    }
+
     /// Takes back the last step. `false` if there is none.
     pub fn undo(&mut self) -> bool {
         let Some(step) = self.undo.pop_back() else {

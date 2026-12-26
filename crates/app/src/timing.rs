@@ -283,12 +283,27 @@ impl Limits {
         }
     }
 
-    pub fn of(software: bool) -> Self {
-        if software {
-            Self::SOFTWARE
-        } else {
-            Self::HARDWARE
+    /// `plain_area_ms` as in [`crate::bench::plain_area`].
+    pub fn of(software: bool, plain_area_ms: f64) -> Self {
+        if !software {
+            return Self::HARDWARE;
         }
+        let by = Self::allowance(plain_area_ms);
+        Self {
+            image_ms: Self::SOFTWARE.image_ms * by,
+            open_ms: Self::SOFTWARE.open_ms * by,
+            gap_ms: Self::SOFTWARE.gap_ms * by,
+            image_median_ms: Self::SOFTWARE.image_median_ms * by,
+        }
+    }
+
+    /// How much more or less time than usual an adapter that is a program may take. The computers
+    /// of GitHub are not equally fast. A real fault still has to be found on a slow one.
+    pub fn allowance(plain_area_ms: f64) -> f64 {
+        /// What [`Self::SOFTWARE`] is made for. Of 14 jobs on GitHub, 11 took 70 to 100 ms and the
+        /// others 5 to 6 ms.
+        const USUAL_MS: f64 = 75.0;
+        (plain_area_ms / USUAL_MS).clamp(0.7, 1.5)
     }
 
     /// What a user would notice: pictures that come late after an input, or a program that
@@ -609,6 +624,22 @@ mod tests {
             assert_eq!(limits.check(&[], &gaps[..4]), Ok(()));
         }
         assert!(Limits::HARDWARE.check(&[], &[300.0; 3]).is_err());
+        // A slow computer may take longer, but a window that stands still is found on all.
+        let slow = Limits::of(true, 95.0);
+        assert_eq!(
+            slow.check(&[(Action::Open, 4500.0); 9], &[1100.0; 9]),
+            Ok(())
+        );
+        assert!(Limits::of(true, 75.0).check(&[], &[1100.0; 9]).is_err());
+        for plain_area_ms in [0.0, 6.0, 75.0, 95.0, 1000.0, f64::INFINITY] {
+            let limits = Limits::of(true, plain_area_ms);
+            assert_eq!(limits.check(&[], &[600.0; 9]), Ok(()));
+            assert!(limits.check(&[], &[1400.0; 3]).is_err());
+            assert!(limits.check(&[(Action::Open, 8000.0); 3], &[]).is_err());
+            assert!(limits.check(&[(Action::Image, 2300.0); 3], &[]).is_err());
+        }
+        // The speed of a real graphics card changes nothing.
+        assert!(Limits::of(false, 95.0).check(&[], &[300.0; 3]).is_err());
         assert_eq!(Limits::SOFTWARE.check(&[], &[300.0; 60]), Ok(()));
     }
 

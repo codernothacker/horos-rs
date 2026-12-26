@@ -14,6 +14,8 @@ use viewer_pacs::{
 
 /// Between two looks into the library while images arrive.
 const LOOK: Duration = Duration::from_millis(500);
+/// Studies that are fetched at the same time.
+const AT_ONCE: usize = 4;
 const MISFILED: &str = "The library has it for another patient than the node named";
 
 pub enum Step {
@@ -43,6 +45,9 @@ pub struct Here {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
+    /// For others to end.
+    Queued,
+    /// For the answer of the node.
     Waiting,
     Running,
     Refused(String),
@@ -72,15 +77,26 @@ pub struct Retrieve {
 
 impl Retrieve {
     pub fn is_running(&self) -> bool {
-        matches!(self.state, State::Waiting | State::Running)
+        matches!(self.state, State::Queued | State::Waiting | State::Running)
     }
 
     pub fn cancel(&mut self) {
         self.cancelled = true;
         self.open = false;
+        if self.state == State::Queued {
+            self.state = State::Ended(RetrieveEnd::Cancelled);
+        }
         if let Some(job) = &self.job {
             job.cancel();
         }
+    }
+
+    fn begin(&mut self, common: &Common) {
+        self.state = State::Waiting;
+        let (number, node, what) = (self.number, self.node, self.what.clone());
+        common
+            .link
+            .ask(move |service, post| begin(service, post, number, node, &what));
     }
 
     pub fn cancelled(&self) -> bool {
@@ -116,6 +132,7 @@ impl Retrieve {
         };
         match &self.state {
             _ if self.is_running() && self.cancelled => ("Stopping".into(), false),
+            State::Queued => ("Waiting for others".into(), false),
             State::Waiting => ("Connecting".into(), false),
             State::Running if c.received == 0 && c.failed == 0 => {
                 ("Waiting for images".into(), false)
@@ -162,6 +179,9 @@ impl Retrieves {
         );
         if let Some(running) = running {
             running.open |= open;
+            if open && running.state == State::Queued {
+                running.begin(common);
+            }
             return;
         }
         self.last += 1;
@@ -175,7 +195,7 @@ impl Retrieves {
                 requested: what.expected,
                 ..RetrieveCounts::default()
             },
-            state: State::Waiting,
+            state: State::Queued,
             open,
             here: None,
             misfiled: false,
@@ -184,11 +204,22 @@ impl Retrieves {
             looked: None,
             looking: false,
             look_again: false,
-            what: what.clone(),
+            what,
         });
-        common
-            .link
-            .ask(move |service, post| begin(service, post, number, node, &what));
+        // Somebody waits in front of the screen for this one.
+        if open && let Some(last) = self.list.last_mut() {
+            last.begin(common);
+        }
+        self.go_on(common);
+    }
+
+    /// Begins with those that wait, in the order in which they were asked for. A node must not
+    /// get a hundred connections at once.
+    pub fn go_on(&mut self, common: &Common) {
+        let begun = |r: &&Retrieve| r.is_running() && r.state != State::Queued;
+        let free = AT_ONCE.saturating_sub(self.list.iter().filter(begun).count());
+        let queued = self.list.iter_mut().filter(|r| r.state == State::Queued);
+        queued.take(free).for_each(|r| r.begin(common));
     }
 
     pub fn running(

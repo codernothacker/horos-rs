@@ -42,6 +42,19 @@ pub(crate) fn fold_words(s: &str) -> String {
     words.join(" ")
 }
 
+/// Whether the text has this folded word. Of plain letters without making another text, as a
+/// search looks at several of them in every study.
+pub(crate) fn holds(text: &str, word: &str) -> bool {
+    if !text.is_ascii() {
+        return fold(text).contains(word);
+    }
+    let (text, word) = (text.as_bytes(), word.as_bytes());
+    word.is_empty()
+        || text
+            .windows(word.len())
+            .any(|w| w.eq_ignore_ascii_case(word))
+}
+
 /// Who a study belongs to: name, patient ID and birth date, compared without
 /// case, accents and width, as in Horos. Only the first group of the name
 /// counts, so a later file with an added ideographic name still matches.

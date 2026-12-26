@@ -80,30 +80,7 @@ impl StudyView {
                     self.apply(Command::SetZoom(Zoom::Fit));
                 }
             });
-            search::sub(ui, "Orientation", |ui| {
-                for (text, key, command) in [
-                    ("Flip Image Horizontal", "H", Command::FlipHorizontal),
-                    ("Flip Image Vertical", "V", Command::FlipVertical),
-                    ("Rotation 0 Degrees", "", Command::SetRotation(0.0)),
-                    ("Rotation 90 Degrees", "", Command::SetRotation(FRAC_PI_2)),
-                    ("Rotation 180 Degrees", "", Command::SetRotation(PI)),
-                ] {
-                    if entry(ui, text, key) {
-                        self.apply(command);
-                    }
-                }
-                // Only in the toolbar of Horos.
-                ui.separator();
-                let content = self.active().filter(|c| c.row.frame_count > 1);
-                let now = content.and_then(Content::seen_from);
-                ui.add_enabled_ui(content.is_some(), |ui| {
-                    for (view, text) in VIEWS {
-                        if ui.radio(now == Some(view), text).clicked() {
-                            self.show_planes(view, cx);
-                        }
-                    }
-                });
-            });
+            search::sub(ui, "Orientation", |ui| self.orientation_entries(ui, cx));
         });
         ui.checkbox(&mut cx.settings.overlays, "Display DICOM Overlays");
         ui.add_enabled_ui(active, |ui| self.shutter_entries(ui, cx.settings));
@@ -134,8 +111,11 @@ impl StudyView {
         search::sub(ui, "Wheel and Zoom", |ui| {
             let s = &mut cx.settings.scrolling;
             ui.checkbox(&mut s.reversed, "Wheel the Other Way Round");
+            ui.checkbox(&mut s.faster, "More Images at a Time when Turned Fast");
             ui.checkbox(&mut s.round, "First Image after the Last One");
             ui.checkbox(&mut s.next_series, "Next Series after the Last Image");
+            let one = "Next Radiograph or Mammogram after the Last Image";
+            ui.checkbox(&mut s.next_projection, one);
             ui.checkbox(&mut s.at_pointer, "Zoom about the Pointer");
         });
         ui.separator();
@@ -180,6 +160,31 @@ impl StudyView {
         if *cx.settings != before {
             cx.requests.push(ViewRequest::SaveSettings);
         }
+    }
+
+    pub(super) fn orientation_entries(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        for (text, key, command) in [
+            ("Flip Image Horizontal", "H", Command::FlipHorizontal),
+            ("Flip Image Vertical", "V", Command::FlipVertical),
+            ("Rotation 0 Degrees", "", Command::SetRotation(0.0)),
+            ("Rotation 90 Degrees", "", Command::SetRotation(FRAC_PI_2)),
+            ("Rotation 180 Degrees", "", Command::SetRotation(PI)),
+        ] {
+            if entry(ui, text, key) {
+                self.apply(command);
+            }
+        }
+        // Only in the toolbar of Horos.
+        ui.separator();
+        let content = self.active().filter(|c| c.row.frame_count > 1);
+        let now = content.and_then(Content::seen_from);
+        ui.add_enabled_ui(content.is_some(), |ui| {
+            for (view, text) in VIEWS {
+                if ui.radio(now == Some(view), text).clicked() {
+                    self.show_planes(view, cx);
+                }
+            }
+        });
     }
 
     pub fn roi_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
@@ -359,7 +364,7 @@ impl StudyView {
         self.own_colour_entries(ui);
     }
 
-    fn tiling_menus(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {
+    pub(super) fn tiling_menus(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {
         ui.add_enabled_ui(active, |ui| {
             search::sub(ui, "Image Tiling", |ui| {
                 let now = self.active().map(Content::grid).unwrap_or_default();

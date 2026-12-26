@@ -249,6 +249,11 @@ impl Roi {
             .or_else(|| outline.contains(p).then_some(Hit::Inside))
     }
 
+    /// Whether a line that is drawn is in reach. Corners of the box around an oval lie on none.
+    pub fn is_on_outline(&self, p: Point, params: HitParams) -> bool {
+        shape::nearest_edge(&self.outline(), p, params).is_some()
+    }
+
     fn control_points(&self) -> Option<(&[Point], bool)> {
         match &self.shape {
             Shape::ClosedPolygon(p) | Shape::Pencil(p) => Some((p, true)),

@@ -106,6 +106,32 @@ fn key_images_and_rois_are_sent_as_chosen() {
     key(2, false);
     key(3, true);
     assert_eq!(sent(what(true, true)), [images[2].clone()]);
+    // Of one series: its images with the newest ROIs on them, and nothing of the others.
+    let series = |uid: &str| {
+        let file = side.library.files_by_sop_instance_uid(uid).unwrap();
+        (study, file[0].series)
+    };
+    let of = |uid: &str, what: Content| {
+        sink.uids.lock().unwrap().clear();
+        let series = [series(uid)];
+        let send = side
+            .service
+            .send_series(&series, what, node, Schedule::Now)?;
+        assert!(side.finished(send).counts.is_complete());
+        Ok::<_, Error>(sorted(sink.uids.lock().unwrap().clone()))
+    };
+    let with = [images.clone(), uids(&second)].concat();
+    assert_eq!(of(&images[0], what(false, true)).unwrap(), sorted(with));
+    let alone = of(&images[0], what(false, false)).unwrap();
+    assert_eq!(alone, sorted(images.clone()));
+    let key = of(&images[0], what(true, true)).unwrap();
+    assert_eq!(key, [images[2].clone()]);
+    let other = sop_uid(1, 7, 1);
+    assert_eq!(
+        of(&other, what(false, true)).unwrap(),
+        std::slice::from_ref(&other)
+    );
+    assert!(of(&other, what(true, true)).is_err());
     let contents = Contents::of(&side.library, &[study, study]).unwrap();
     assert_eq!(contents.images(Content::default()).len(), 9);
     assert!(Contents::of(&side.library, &[StudyId(99)]).is_err());

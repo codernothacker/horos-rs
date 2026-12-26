@@ -21,7 +21,8 @@ pub struct CommentDialog {
     loaded: Option<Result<(), String>>,
     /// The studies have different ones.
     mixed: bool,
-    focused: bool,
+    /// The comment to write in, 1 to 4. Zero when it has the keys already.
+    begin: u32,
 }
 
 impl CommentDialog {
@@ -63,16 +64,24 @@ impl CommentDialog {
                     .desired_rows(4)
                     .desired_width(f32::INFINITY);
                 let edit = ui.add(edit);
-                if !std::mem::replace(&mut self.focused, true) {
+                let begin = std::mem::take(&mut self.begin);
+                if begin == 1 {
                     edit.request_focus();
                 }
                 if let Some([_, now]) = &mut self.more {
                     for (i, text) in now.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             let name = ui.label(format!("Comments {}", i + 2));
-                            let edit = egui::TextEdit::singleline(text);
-                            let edit = edit.desired_width(f32::INFINITY);
-                            ui.add(edit).labelled_by(name.id);
+                            // Its lines stay as they are.
+                            let edit = match text.contains('\n') {
+                                true => egui::TextEdit::multiline(text).desired_rows(2),
+                                false => egui::TextEdit::singleline(text),
+                            };
+                            let edit = ui.add(edit.desired_width(f32::INFINITY));
+                            if begin == i as u32 + 2 {
+                                edit.request_focus();
+                            }
+                            edit.labelled_by(name.id);
                         });
                     }
                 }
@@ -127,7 +136,7 @@ impl Browser {
     }
 
     /// Each study by itself, so that one that is gone does not hold up the others.
-    fn change_all(
+    pub(super) fn change_all(
         &mut self,
         what: &'static str,
         ids: Vec<StudyId>,
@@ -147,6 +156,11 @@ impl Browser {
     }
 
     pub fn edit_comment(&mut self) {
+        self.edit_comment_from(1);
+    }
+
+    /// The dialog begins with this one of the comments of a study.
+    pub(super) fn edit_comment_from(&mut self, begin: u32) {
         let ids = self.selected();
         if ids.is_empty() {
             return;
@@ -158,7 +172,7 @@ impl Browser {
             loaded: None,
             mixed: false,
             more: None,
-            focused: false,
+            begin,
         }));
     }
 
@@ -169,7 +183,7 @@ impl Browser {
             loaded: Some(Ok(())),
             mixed: false,
             more: None,
-            focused: false,
+            begin: 1,
         }));
     }
 

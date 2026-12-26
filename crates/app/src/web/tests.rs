@@ -172,7 +172,8 @@ fn a_study_is_shared_and_taken_back() {
         (form.password, form.again) = (PASSWORD.into(), PASSWORD.into());
         form.last_day = "tomorrow".into();
         page.save_account(link);
-        assert!(page.account_wrong.as_ref().unwrap().contains("2026-12-31"));
+        let wrong = page.account_wrong.as_ref().unwrap();
+        assert!(wrong.contains(&crate::browser::date_example()));
         page.account.as_mut().unwrap().last_day = "2099-12-31".into();
         page.save_account(link);
     });
@@ -189,7 +190,8 @@ fn a_study_is_shared_and_taken_back() {
     with_page(&mut p, |page, link| {
         page.share.as_mut().unwrap().last_day = "soon".into();
         page.save_share(link);
-        assert!(page.account_wrong.as_ref().unwrap().contains("2026-12-31"));
+        let wrong = page.account_wrong.as_ref().unwrap();
+        assert!(wrong.contains(&crate::browser::date_example()));
         page.share.as_mut().unwrap().last_day = "2098-02-28".into();
     });
     p.run_steps(2);

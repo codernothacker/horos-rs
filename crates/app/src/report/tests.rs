@@ -252,6 +252,81 @@ fn a_report_is_written_finished_and_replaced() {
 }
 
 #[test]
+fn the_only_draft_is_opened_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let count = |document: &Path| lock(&OPENED).iter().filter(|p| *p == document).count();
+    show(&mut p);
+    click(&mut p, "New report");
+    until(&mut p, "draft", |a| {
+        drafts(a).len() == 1 && a.features.report.settled()
+    });
+    let first = drafts(app(&mut p)).remove(0).document;
+    let before = count(&first);
+    // Once for each press of the button, and not with every picture of the page.
+    show(&mut p);
+    until(&mut p, "program", |_| count(&first) == before + 1);
+    p.run_steps(5);
+    assert_eq!(count(&first), before + 1);
+    app(&mut p).settings_mut().report.direct = false;
+    show(&mut p);
+    p.run_steps(5);
+    assert_eq!(count(&first), before + 1);
+    app(&mut p).settings_mut().report.direct = true;
+
+    // Of two, the user chooses one.
+    click(&mut p, "New report");
+    until(&mut p, "draft", |a| {
+        drafts(a).len() == 2 && a.features.report.settled()
+    });
+    let second = drafts(app(&mut p)).remove(0).document;
+    let both = |_: ()| count(&first) + count(&second);
+    let before = both(());
+    show(&mut p);
+    p.run_steps(5);
+    assert_eq!(both(()), before);
+}
+
+#[test]
+fn templates_are_chosen_from_a_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    show(&mut p);
+    let mut add = |name: &str, text: &str| {
+        let path = folder.path().join(name);
+        fs::write(&path, odt(text)).unwrap();
+        PICKED.with(|p| *p.borrow_mut() = Some(path.clone()));
+        click(&mut p, "Add a template\u{2026}");
+        until(&mut p, "template", |a| {
+            a.settings().report.template.as_ref() == Some(&path)
+        });
+        path
+    };
+    let knee = add("Knee.odt", "Of the knee");
+    let skull = add("Skull.odt", "Of the skull");
+    assert_eq!(
+        app(&mut p).settings_mut().report.templates,
+        [knee.clone(), skull]
+    );
+    p.get_by_role_and_label(Role::ComboBox, "Template").click();
+    p.run_steps(3);
+    p.get_by_label("Knee.odt").click();
+    p.run_steps(3);
+    assert_eq!(
+        app(&mut p).settings_mut().report.template.as_ref(),
+        Some(&knee)
+    );
+    click(&mut p, "New report");
+    until(&mut p, "draft", |a| drafts(a).len() == 1);
+    let document = drafts(app(&mut p)).remove(0).document;
+    assert!(text_of(&document).contains("Of the knee"));
+    // The file stays.
+    click(&mut p, "Take it off the list");
+    let settings = &app(&mut p).settings_mut().report;
+    assert!(settings.template.is_none() && settings.templates.len() == 1 && knee.exists());
+}
+
+#[test]
 fn drafts_outlive_the_program() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());

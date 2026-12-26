@@ -12,6 +12,7 @@ use crate::tasks::{Bus, Message};
 use crate::theme;
 use crate::viewer;
 use eframe::egui::{self, Button, DragValue, Ui};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use viewer_library::SeriesId;
@@ -20,7 +21,7 @@ use viewer_roi_store::CsvOptions;
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::{
     Applied, Clipboard, Document, ImageInfo, ImageKey, Pasted, Placement, Radius, Refusal, RoiId,
-    edit, propagate,
+    Tool, edit, propagate,
 };
 
 /// Where "Calibrate Resolution" was last in a menu, for the flow that clicks there.
@@ -195,6 +196,7 @@ impl Rois {
             search::sub(ui, "Brush", |ui| self.brush_menu(ui, settings));
         });
         ui.separator();
+        self.all_entries(ui);
         search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
         search::sub(ui, "Selected ROIs", |ui| self.state_menu(ui));
         self.structures_entry(ui);
@@ -361,6 +363,105 @@ impl Rois {
         }
     }
 
+    /// What is about all ROIs of the series, as in Horos.
+    pub(super) fn all_entries(&mut self, ui: &mut Ui) {
+        let edits = self.can_edit();
+        let some = !self.editor.selection().is_empty();
+        if ui.button("Select All ROIs in this Series").clicked() {
+            self.select_series(ui);
+        }
+        let named = Button::new("Delete All ROIs with the Same Name");
+        if ui.add_enabled(some && edits, named).clicked() {
+            self.remove_named(ui);
+        }
+        let all = Button::new("Delete All ROIs in this Series");
+        if ui.add_enabled(edits, all).clicked() {
+            self.remove_series(ui);
+        }
+    }
+
+    /// Of all images of the active series.
+    fn of_series(&mut self) -> Vec<(RoiId, Arc<Roi>)> {
+        let images = self.active_series().map(|s| s.1).unwrap_or_default();
+        let rois = images.into_iter().flat_map(|key| self.document.rois(key));
+        rois.map(|(id, roi)| (id, Arc::clone(roi))).collect()
+    }
+
+    /// "Select All ROIs in this Series".
+    pub fn select_series(&mut self, ui: &Ui) {
+        self.finish_form();
+        let rois = self.of_series();
+        let ids: Vec<RoiId> = rois
+            .iter()
+            .filter(|r| r.1.selectable)
+            .map(|r| r.0)
+            .collect();
+        if ids.is_empty() {
+            return self.tell(ui, "There are no ROIs in this series.");
+        }
+        if self.tool.is_none() {
+            self.set_tool(Some(Tool::Select));
+        }
+        let images = ids.iter().filter_map(|id| self.document.image_of(*id));
+        let images = images.collect::<BTreeSet<_>>().len();
+        let rois = crate::browser::words::count(ids.len() as u64, "ROI", "ROIs");
+        let images = crate::browser::words::count(images as u64, "image", "images");
+        self.tell(ui, format!("{rois} on {images} selected."));
+        self.editor.select(ids);
+    }
+
+    /// "Delete All ROIs in this Series".
+    pub fn remove_series(&mut self, ui: &Ui) {
+        let rois = self.of_series();
+        self.remove_unlocked(ui, rois, "");
+    }
+
+    /// "Delete All ROIs with the Same Name", for the names of all that are selected.
+    pub fn remove_named(&mut self, ui: &Ui) {
+        let selected = self.editor.selection().iter();
+        let selected = selected.filter_map(|id| self.document.get(*id));
+        let names: BTreeSet<String> = selected.map(|roi| roi.name.clone()).collect();
+        if names.is_empty() {
+            return self.tell(ui, "Select an ROI with this name first.");
+        }
+        let mut rois = self.of_series();
+        rois.retain(|(_, roi)| names.contains(&roi.name));
+        let said = names.iter().map(|name| match name.as_str() {
+            "" => "without a name".to_owned(),
+            name => format!("\u{201c}{name}\u{201d}"),
+        });
+        let said = format!(" ({})", said.collect::<Vec<_>>().join(", "));
+        self.remove_unlocked(ui, rois, &said);
+    }
+
+    /// Those that are locked stay. `which` is said behind the number.
+    fn remove_unlocked(&mut self, ui: &Ui, rois: Vec<(RoiId, Arc<Roi>)>, which: &str) {
+        if let Some(why) = self.refusal() {
+            return self.tell(ui, why);
+        }
+        let ids: Vec<RoiId> = rois.iter().filter(|r| !r.1.locked).map(|r| r.0).collect();
+        let kept = rois.len() - ids.len();
+        if ids.is_empty() {
+            let why = match kept {
+                0 if which.is_empty() => "There are no ROIs in this series.",
+                0 => "There are no ROIs with this name in this series.",
+                _ => "All of these ROIs are locked.",
+            };
+            return self.tell(ui, why);
+        }
+        if !self.document.keeps(&ids) {
+            let why = "These ROIs are too large to be brought back. Delete some of them first.";
+            return self.tell(ui, why);
+        }
+        let mut done = crate::browser::words::count(ids.len() as u64, "ROI", "ROIs") + which;
+        done += if ids.len() == 1 { " is" } else { " are" };
+        done += " deleted.";
+        if kept > 0 {
+            done += &format!(" {kept} locked stay.");
+        }
+        self.remove_and_tell(ui, &ids, &done);
+    }
+
     /// What is set about the images themselves.
     pub(super) fn image_entries(&mut self, ui: &mut Ui) {
         if ui.button("Set Pixel Values to\u{2026}").clicked() {
@@ -374,8 +475,66 @@ impl Rois {
         ui.data_mut(|d| d.insert_temp(id, calibrate.rect.center()));
     }
 
+    /// With the right button on an ROI: what it is, its properties and its end. False when the
+    /// button was pressed beside all of them.
+    pub fn pointed_entries(&mut self, ui: &mut Ui, settings: &mut Settings) -> bool {
+        let pointed = self.pointed;
+        let Some((id, roi)) = pointed.and_then(|id| Some((id, self.document.get(id)?.clone())))
+        else {
+            return false;
+        };
+        let name = match roi.name.as_str() {
+            "" => "without a name",
+            name => name,
+        };
+        ui.add(egui::Label::new(egui::RichText::new(format!("ROI: {name}")).strong()).truncate());
+        for line in self.texts.get(&id).iter().flat_map(|t| &t.1).take(6) {
+            ui.weak(line);
+        }
+        if ui.button("ROI Info\u{2026}").clicked() {
+            self.set_tool(Some(Tool::Select));
+            self.editor.select([id]);
+            settings.list = true;
+        }
+        let write = self.can_edit() && !roi.locked;
+        let entry = Button::new("Name\u{2026}");
+        if ui.add_enabled(write, entry).clicked() {
+            self.set_tool(Some(Tool::Select));
+            self.editor.select([id]);
+            self.form.write();
+        }
+        let entry = Button::new("Delete");
+        let why = "It is locked, or the ROIs of this study cannot be changed now.";
+        let delete = ui.add_enabled(write, entry).on_disabled_hover_text(why);
+        if delete.clicked() {
+            self.remove_and_tell(ui, &[id], "The ROI is deleted.");
+        }
+        true
+    }
+
+    /// Without a tool nobody sees another way back, so it is said.
+    pub(super) fn remove_and_tell(&mut self, ui: &Ui, ids: &[RoiId], done: &str) {
+        self.finish_form();
+        match edit::remove(&mut self.document, ids) {
+            Ok(applied) if !applied.undoable => {
+                self.tell(ui, format!("{done} This step is too large to be undone."));
+            }
+            Ok(_) => {
+                self.loose = Some(self.document.revision());
+                let key = search::key("Ctrl+Z");
+                self.tell(ui, format!("{done} {key} brings it back."));
+            }
+            Err(why) => self.tell(ui, why.to_string()),
+        }
+    }
+
+    /// Whether "Undo" takes back a step on ROIs, also while the mouse belongs to the viewer.
+    pub fn undoes(&self) -> bool {
+        self.tool.is_some() || self.loose == Some(self.document.revision())
+    }
+
     /// With the right button on an image while a tool for ROIs is used.
-    pub(super) fn context_entries(&mut self, ui: &mut Ui) {
+    pub fn context_entries(&mut self, ui: &mut Ui) {
         let edits = self.can_edit();
         let some = !self.editor.selection().is_empty();
         if ui.add_enabled(some, Button::new("Copy ROIs")).clicked() {
@@ -389,6 +548,7 @@ impl Rois {
         if ui.add_enabled(some && edits, delete).clicked() {
             self.edit(ui, |r, ids, _| edit::remove(&mut r.document, ids));
         }
+        self.all_entries(ui);
         ui.separator();
         self.state_menu(ui);
         ui.separator();
@@ -575,6 +735,11 @@ impl Rois {
             } else if let Some(result) = self.stats_of(*id, roi) {
                 let known = values::Pixels::Known(result);
                 lines.extend(values::statistics(roi, facts, known));
+                let shown = self.on_screen.iter().map(|c| &c.1);
+                let over = shown
+                    .filter(|c| c.key == key)
+                    .find_map(|c| c.fused.as_ref());
+                lines.extend(over.into_iter().flat_map(|o| o.lines(roi)));
             }
             Some(lines.join("\n"))
         };

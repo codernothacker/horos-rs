@@ -450,6 +450,121 @@ fn keys_in_a_text_are_for_the_text() {
     assert_eq!(app(&mut p).browser.selection.focus().unwrap().0, 2);
 }
 
+/// Studies with a view, in the order in which they were opened.
+fn opened(p: &mut Program) -> Vec<StudyId> {
+    let a = app(p);
+    let ids = (1..40).map(crate::viewer::ViewId);
+    ids.filter_map(|n| a.view(n)).map(|v| v.study).collect()
+}
+
+#[test]
+fn enter_opens_every_selected_study() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 8);
+    let ids: Vec<StudyId> = (0..8).map(|i| study(&mut p, i)).collect();
+    click_row(&mut p, 4, NONE);
+    click_row(&mut p, 1, CTRL);
+    click_row(&mut p, 2, CTRL);
+    key(&mut p, NONE, Key::Enter);
+    // In the order of the list, and the one that was clicked last is in front.
+    assert_eq!(opened(&mut p), [ids[1], ids[2], ids[4]]);
+    let front = (1..4).map(crate::viewer::ViewId);
+    let a = app(&mut p);
+    let front: Vec<_> = front.filter(|v| a.is_in_front(*v)).collect();
+    assert_eq!(front, [crate::viewer::ViewId(2)]);
+}
+
+#[test]
+fn many_studies_are_opened_after_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 8);
+    click_row(&mut p, 0, NONE);
+    click_row(&mut p, 4, Modifiers::SHIFT);
+    key(&mut p, NONE, Key::Enter);
+    p.get_by_label("Open 5 studies?");
+    assert!(opened(&mut p).is_empty());
+    // "Cancel" has the focus.
+    key(&mut p, NONE, Key::Enter);
+    assert!(opened(&mut p).is_empty() && !app(&mut p).browser.asks());
+    assert_eq!(app(&mut p).browser.selected().len(), 5);
+    click(&mut p, "Actions");
+    // With the name of its key.
+    p.get_by_label_contains("Open 5 studies").click();
+    p.run_steps(4);
+    p.get_by_label("Open 5 studies?");
+    click(&mut p, "Open 5 studies");
+    assert_eq!(opened(&mut p).len(), 5);
+}
+
+#[test]
+fn enter_waits_for_the_answer_to_what_was_typed() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let (first, last) = (study(&mut p, 0), study(&mut p, 4));
+    select(&mut p, &[0, 4]);
+    let id = row_label(&mut p, 4);
+    app(&mut p).browser.search(&id);
+    app(&mut p).browser.open_selection();
+    assert!(opened(&mut p).is_empty());
+    idle(&mut p);
+    p.run_steps(2);
+    assert_eq!(
+        opened(&mut p),
+        [last],
+        "not {first:?}, which is not in the list"
+    );
+}
+
+#[test]
+fn two_studies_are_compared_from_the_menu() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let menu = |p: &mut Program| {
+        let id = row_label(p, 1);
+        p.get_by_label_contains(&id).click_secondary();
+        p.run_steps(2);
+    };
+    click_row(&mut p, 1, NONE);
+    menu(&mut p);
+    assert!(!enabled(&p, "Compare"), "with one study");
+    key(&mut p, NONE, Key::Escape);
+    click_row(&mut p, 3, CTRL);
+    let date = |p: &mut Program, i| app(p).browser.row(i).unwrap().study_date.clone();
+    let (a, b) = ((date(&mut p, 1), 1), (date(&mut p, 3), 3));
+    let (new, old) = if a.0 >= b.0 { (a.1, b.1) } else { (b.1, a.1) };
+    let wanted = [study(&mut p, new), study(&mut p, old)];
+    menu(&mut p);
+    click(&mut p, "Compare");
+    assert_eq!(opened(&mut p), wanted, "the newer one first");
+    let first = crate::viewer::ViewId(1);
+    assert!(app(&mut p).pair_of(first).is_some());
+}
+
+#[test]
+fn dates_are_typed_as_the_list_shows_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 6);
+    super::WRITTEN.set(Some("M/d/yyyy"));
+    let date = app(&mut p).browser.row(2).unwrap().study_date.clone();
+    let same = (0..6).filter(|i| app(&mut p).browser.row(*i).unwrap().study_date >= date);
+    let same = same.count() as u32;
+    app(&mut p).browser.form.begin_custom_dates();
+    app(&mut p).browser.set_filters_visible(true);
+    p.run_steps(2);
+    let text = super::date(&date);
+    assert!(text.contains('/'));
+    type_in(&mut p, "From", &text);
+    assert_eq!(total(&mut p), same);
+    // In words, so that nobody takes the month for the day.
+    let said = format!("From: {}", super::dates::clear(&date));
+    p.get_by_label(&said);
+    // The other order is no date here, and the list stays.
+    type_in(&mut p, "To", "31/12/2099");
+    p.get_by_label("A date is not complete. Write it as 1/31/2026 or 2026-01-31");
+    assert_eq!(total(&mut p), same);
+    super::WRITTEN.set(None);
+}
+
 // Albums
 
 #[test]
@@ -1378,18 +1493,163 @@ fn columns_are_chosen_and_remembered() {
     p.get_by_label("Sort by Patient name").click_secondary();
     p.run_steps(2);
     assert!(!enabled(&p, "Patient name"));
+    // It may be further down in the menu.
+    p.get_by_label("Key images").scroll_to_me();
+    p.run_steps(20);
     click(&mut p, "Key images");
     p.get_by_label("Sort by Patient name").click_secondary();
     p.run_steps(2);
+    p.get_by_label("Patient ID").scroll_to_me();
+    p.run_steps(20);
     click(&mut p, "Patient ID");
     assert!(p.query_by_label("Sort by Patient ID").is_none());
     let root = folder.path().join("library");
     let started = Instant::now();
     let saved = || crate::settings::Settings::load(&root).browser.columns;
-    while !saved().contains(&super::table::Column::KeyImages.into()) {
+    let is_there = |s: &super::settings::Shown| s.column == super::table::Column::KeyImages;
+    while !saved().iter().any(is_there) {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn columns_fit_what_is_in_them_until_somebody_sets_them() {
+    use super::table::Column as C;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 40);
+    super::WRITTEN.set(Some("dddd, d MMMM yyyy"));
+    p.set_size(egui::vec2(2752.0, 1600.0));
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    p.run_steps(3);
+    let width = |p: &Program, title: &str| {
+        let label = format!("Sort by {title}");
+        let found = p.query_by_label(&label);
+        found.map_or(0.0, |n| n.rect().width())
+    };
+    // Nobody has written a comment, so there is more room for others.
+    let empty = C::Comment.info();
+    assert_eq!(width(&p, empty.title), empty.least);
+    // The longest day of the system is whole.
+    let day = super::dates::taken("20280927", "225858");
+    let ctx = p.ctx.clone();
+    let font = crate::look::text(crate::look::SMALL, crate::look::Weight::Medium);
+    let long = ctx.fonts_mut(|f| f.layout_no_wrap(day, font, egui::Color32::WHITE));
+    assert!(width(&p, "Date Acquired") >= long.size().x + 12.0);
+    super::WRITTEN.set(None);
+
+    // From the first change on they stay as they are.
+    let edge = p.get_by_label("Sort by Patient name").rect();
+    let from = egui::pos2(edge.right(), edge.center().y);
+    drag(
+        &mut p,
+        egui::PointerButton::Primary,
+        from,
+        egui::vec2(-40.0, 0.0),
+    );
+    let name = width(&p, "Patient name");
+    assert!((name - (edge.width() - 40.0)).abs() < 2.0, "{name}");
+    let lib = library(&mut p);
+    lib.set_study_comment(study(&mut p, 0), "A long comment about this study")
+        .unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    p.run_steps(2);
+    assert_eq!(width(&p, "Patient name"), name);
+    assert_eq!(width(&p, empty.title), empty.least);
+}
+
+#[test]
+fn lines_are_as_high_as_the_user_wants() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let height = |p: &mut Program| {
+        let label = row_label(p, 0);
+        p.get_by_label_contains(&label).rect().height()
+    };
+    assert_eq!(height(&mut p), super::split::ROW);
+    for (name, wanted) in [("Small", 17.0), ("Large", 26.0)] {
+        p.get_by_label("Sort by Patient name").click_secondary();
+        p.run_steps(2);
+        click(&mut p, name);
+        p.run_steps(2);
+        assert_eq!(height(&mut p), wanted);
+        assert_eq!(p.get_by_label("Database").rect().height(), wanted);
+    }
+}
+
+#[test]
+fn typing_a_name_goes_to_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 250);
+    app(&mut p)
+        .browser
+        .sort(viewer_library::StudySort::PatientName);
+    idle(&mut p);
+    click_row(&mut p, 0, NONE);
+    // On a page that was never read.
+    let names = library(&mut p);
+    let query = app(&mut p).browser.whole_query();
+    let rows = names.studies(&query).unwrap().rows;
+    let shown = |r: &viewer_library::StudyRow| viewer_library::display_name(&r.patient_name);
+    let first = shown(&rows[0]);
+    let start = |i: usize| shown(&rows[i]).to_lowercase();
+    let far = (150..250).find(|i| {
+        let typed = start(*i);
+        (0..*i).all(|j| start(j) != typed)
+    });
+    let far = far.unwrap();
+    assert!(app(&mut p).browser.row(far as u32).is_none());
+    p.event(egui::Event::Text(first));
+    p.run_steps(2);
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.selected(), [rows[0].id]);
+    // Nobody has this name, and nothing else is selected for it. After a pause it is a new one.
+    p.run_steps(80);
+    p.event(egui::Event::Text("qqq".into()));
+    p.run_steps(2);
+    idle(&mut p);
+    assert!(app(&mut p).browser.nobody_named());
+    assert_eq!(app(&mut p).browser.selected(), [rows[0].id]);
+    p.run_steps(80);
+    p.event(egui::Event::Text(start(far)));
+    // Enter waits for the answer.
+    p.key_press(Key::Enter);
+    p.run_steps(2);
+    assert_eq!(opened(&mut p), [rows[far].id]);
+    assert_eq!(app(&mut p).browser.selected(), [rows[far].id]);
+}
+
+#[test]
+fn each_album_keeps_its_order() {
+    use viewer_library::StudySort;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let album = library(&mut p).create_album("A").unwrap();
+    let all: Vec<StudyId> = (0..5).map(|i| study(&mut p, i)).collect();
+    library(&mut p).add_to_album(album, &all).unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    let usual = app(&mut p).settings_mut().browser.sort;
+    click(&mut p, "Album A, 5 studies");
+    idle(&mut p);
+    click(&mut p, "Sort by Date Acquired");
+    idle(&mut p);
+    assert!(app(&mut p).browser.sorted_by(StudySort::StudyDate));
+    click(&mut p, "Database");
+    idle(&mut p);
+    assert!(app(&mut p).browser.sorted_by(usual) && usual != StudySort::StudyDate);
+    // Also after the settings were read again.
+    let settings = app(&mut p).settings_mut().clone();
+    let settings: crate::settings::Settings =
+        serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+    app(&mut p).browser = super::Browser::new();
+    app(&mut p).browser.use_settings(&settings.browser);
+    idle(&mut p);
+    click(&mut p, "Album A, 5 studies");
+    idle(&mut p);
+    assert!(app(&mut p).browser.sorted_by(StudySort::StudyDate));
 }
 
 #[test]
@@ -1538,5 +1798,240 @@ fn many_studies_and_all_tools_are_in_the_window() {
             p.key_press(Key::Escape);
             p.run_steps(3);
         }
+    }
+}
+
+/// The middle of a cell of a line.
+fn cell(p: &mut Program, index: u32, title: &str) -> egui::Pos2 {
+    let label = format!("Sort by {title}");
+    let x = p.get_by_label(&label).rect().center().x;
+    let id = row_label(p, index);
+    let y = p.get_by_label_contains(&id).rect().center().y;
+    egui::pos2(x, y)
+}
+
+fn click_at(p: &mut Program, at: egui::Pos2) {
+    for pressed in [true, false] {
+        p.event(egui::Event::PointerMoved(at));
+        p.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        });
+        p.step();
+    }
+}
+
+fn is_written(p: &mut Program, index: u32, comment: &str) {
+    until(p, "the comment", |a| {
+        a.browser.row(index).is_some_and(|r| r.comment == comment)
+    });
+}
+
+#[test]
+fn comments_and_status_are_changed_in_the_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    p.set_size(egui::vec2(2000.0, 900.0));
+    p.run_steps(4);
+    click_row(&mut p, 1, NONE);
+    idle(&mut p);
+    p.key_press(Key::F2);
+    p.run_steps(2);
+    assert!(app(&mut p).browser.in_place.is_writing());
+    p.event(egui::Event::Text("Call back".into()));
+    p.run_steps(2);
+    p.key_press(Key::Enter);
+    is_written(&mut p, 1, "Call back");
+    assert!(opened(&mut p).is_empty());
+
+    // Escape leaves it as it was, and the list has the keys again.
+    p.key_press(Key::F2);
+    p.run_steps(2);
+    p.event(egui::Event::Text(" never".into()));
+    p.run_steps(2);
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    assert!(!app(&mut p).browser.in_place.is_writing());
+    idle(&mut p);
+    is_written(&mut p, 1, "Call back");
+
+    // The first click on another study selects it, and the second one writes.
+    let at = cell(&mut p, 0, "Comments");
+    click_at(&mut p, at);
+    p.run_steps(40);
+    assert!(!app(&mut p).browser.in_place.is_writing());
+    click_at(&mut p, at);
+    p.run_steps(40);
+    assert!(app(&mut p).browser.in_place.is_writing());
+    p.event(egui::Event::Text("Second".into()));
+    p.run_steps(2);
+    // A click elsewhere keeps what was written.
+    let at = cell(&mut p, 2, "Comments");
+    click_at(&mut p, at);
+    is_written(&mut p, 0, "Second");
+
+    let at = cell(&mut p, 2, "Status");
+    p.run_steps(40);
+    click_at(&mut p, at);
+    p.run_steps(40);
+    p.get_by_label("Reviewed").click();
+    until(&mut p, "the status", |a| {
+        a.browser
+            .row(2)
+            .is_some_and(|r| r.status == StudyStatus::Reviewed)
+    });
+    // Several have one dialog.
+    app(&mut p).browser.select_all();
+    p.run_steps(2);
+    p.key_press(Key::F2);
+    p.run_steps(2);
+    assert!(app(&mut p).browser.dialog.is_some());
+}
+
+#[test]
+fn space_plays_and_backspace_asks_to_delete() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    click_row(&mut p, 1, NONE);
+    idle(&mut p);
+    p.key_press(Key::Space);
+    p.run_steps(2);
+    assert!(app(&mut p).browser.playing);
+    p.key_press(Key::Space);
+    p.run_steps(2);
+    assert!(!app(&mut p).browser.playing);
+    p.key_press(Key::Backspace);
+    until(&mut p, "question", |a| a.browser.dialog.is_some());
+    assert_eq!(total(&mut p), 2);
+}
+
+#[test]
+fn names_can_be_hidden_in_the_table() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    click_row(&mut p, 0, NONE);
+    idle(&mut p);
+    let name = app(&mut p).browser.row(0).unwrap().patient_name.clone();
+    let name = viewer_library::display_name(&name);
+    p.run_steps(2);
+    assert!(p.query_all_by_label_contains(&name).next().is_some());
+    app(&mut p).settings_mut().browser.hide_names = true;
+    p.run_steps(3);
+    assert!(p.query_all_by_label_contains(&name).next().is_none());
+    assert_eq!(p.query_all_by_label_contains("Name hidden, ").count(), 2);
+}
+
+/// The program ends, or another library is opened, while a comment is being written.
+#[test]
+fn a_comment_that_is_being_written_goes_into_its_own_library() {
+    let folder = tempfile::tempdir().unwrap();
+    let second = folder.path().join("second");
+    std::fs::create_dir_all(&second).unwrap();
+    // The same numbers of studies are in both.
+    let mut p = small(&second, 2);
+    app(&mut p).close();
+    drop(p);
+    let second = second.join("library");
+    let mut p = small(folder.path(), 2);
+    // Wide enough for the column with the comments.
+    p.set_size(egui::vec2(2000.0, 900.0));
+    p.run_steps(3);
+    let write = |p: &mut Program, text: &str| {
+        click_row(p, 1, NONE);
+        idle(p);
+        p.key_press(Key::F2);
+        p.run_steps(3);
+        p.event(egui::Event::Text(text.into()));
+        p.run_steps(2);
+        assert!(app(p).browser.in_place.is_writing());
+    };
+    let comments = |root: &Path| {
+        let library = viewer_library::Library::open_within(root, Duration::from_secs(20));
+        let rows = library.unwrap().studies(&Default::default()).unwrap().rows;
+        let mut texts: Vec<_> = rows.into_iter().map(|r| r.comment).collect();
+        texts.sort();
+        texts
+    };
+    write(&mut p, "For the first");
+    let first = app(&mut p).folder().to_owned();
+    app(&mut p).browser_request(super::Request::Databases(Some(second.clone())));
+    until(&mut p, "an answer", |a| a.databases.is_settled());
+    p.run_steps(3);
+    click(&mut p, "Open it");
+    until(&mut p, "the other one", |a| {
+        a.library_open() && a.folder() != first
+    });
+    until(&mut p, "list", |a| a.browser.total() == Some(2));
+    assert_eq!(comments(&first), ["", "For the first"]);
+
+    write(&mut p, "Until the end");
+    app(&mut p).close();
+    drop(p);
+    assert_eq!(comments(&second), ["", "Until the end"]);
+    assert_eq!(comments(&first), ["", "For the first"]);
+}
+
+#[test]
+fn a_comment_with_lines_opens_in_the_dialog() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    p.set_size(egui::vec2(2000.0, 900.0));
+    let id = study(&mut p, 1);
+    library(&mut p).set_study_comment(id, "The first").unwrap();
+    library(&mut p).set_more_comment(id, 3, "One\ntwo").unwrap();
+    app(&mut p).settings_mut().browser.columns = [
+        super::table::Column::Name,
+        super::table::Column::Id,
+        super::table::Column::Comment3,
+    ]
+    .map(super::settings::Shown::from)
+    .to_vec();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    p.run_steps(3);
+    click_row(&mut p, 1, NONE);
+    idle(&mut p);
+    let title = super::table::Column::Comment3.info().title;
+    let at = cell(&mut p, 1, title);
+    click_at(&mut p, at);
+    p.run_steps(40);
+    assert!(app(&mut p).browser.dialog.is_some());
+    idle(&mut p);
+    p.run_steps(3);
+    let field = p.get_by_label("Comments 3").accesskit_node().is_focused();
+    assert!(field, "the comment that was clicked has the keys");
+    p.key_press_modifiers(CTRL, Key::End);
+    p.event(egui::Event::Text(" three".into()));
+    p.run_steps(2);
+    click(&mut p, "Save");
+    until(&mut p, "saved", |a| {
+        let row = a.browser.row(1);
+        row.is_some_and(|r| r.more_comments[1].contains("three"))
+    });
+    let row = app(&mut p).browser.row(1).unwrap().clone();
+    assert_eq!(row.more_comments[1], "One\ntwo three");
+    assert_eq!(row.comment, "The first");
+}
+
+#[test]
+fn a_wide_list_shows_the_whole_titles() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    // Room for all of them and more.
+    p.set_size(egui::vec2(3400.0, 1000.0));
+    idle(&mut p);
+    p.run_steps(3);
+    let shown = app(&mut p).browser.columns.clone();
+    assert_eq!(shown.len(), super::table::Column::RANKS.len());
+    let ctx = p.ctx.clone();
+    let font = crate::look::text(12.0, crate::look::Weight::Medium);
+    for s in shown {
+        let title = s.column.info().title.to_owned();
+        let color = egui::Color32::WHITE;
+        let text = ctx.fonts_mut(|f| f.layout_no_wrap(title.clone(), font.clone(), color));
+        let room = s.width - 2.0 * super::split::PADDING;
+        assert!(room >= text.size().x, "{title}: {room}");
     }
 }

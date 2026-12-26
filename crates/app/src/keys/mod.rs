@@ -10,6 +10,7 @@ mod chord;
 #[cfg(test)]
 mod tests;
 
+use actions::AS_IN_HOROS;
 pub use actions::{Action, FUNCTIONS, GROUPS, PRESETS, Scope, action, actions, roi_tool};
 pub use chord::Chord;
 
@@ -116,6 +117,19 @@ impl Settings {
         self.0.clear();
         for (action, keys) in known {
             self.set(action, &keys);
+        }
+    }
+
+    /// All of the viewer as in Horos, see [`AS_IN_HOROS`]. Other windows keep their keys.
+    pub fn as_in_horos(&mut self) {
+        for action in actions().iter().filter(|a| a.scope == Scope::Viewer) {
+            self.0.remove(action.id);
+        }
+        // All at once, as some of them change places.
+        for (id, (modifiers, key)) in AS_IN_HOROS {
+            if let Some(action) = action(id) {
+                self.set(action, &[Chord::new(*modifiers, *key)]);
+            }
         }
     }
 

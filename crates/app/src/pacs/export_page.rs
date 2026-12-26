@@ -1,6 +1,7 @@
 //! The tab for de-identified copies.
 
 use super::export::{Item, Order, Outcome, Remark, effects, finish, run};
+use super::export_names::{self, Names};
 use super::files::Purpose;
 use super::widgets::{
     Column, button, count, field, header, hint, main_button, page, places, row, row_width, title,
@@ -10,7 +11,7 @@ use super::{Answer, Common};
 use crate::feature::{FeatureContext, Request};
 use crate::roi::copies;
 use crate::theme;
-use eframe::egui::{self, Frame, RichText, ScrollArea, Sense, Ui};
+use eframe::egui::{self, Align, Frame, Layout, RichText, ScrollArea, Sense, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,8 @@ pub enum Step {
     /// The ROIs of the studies, for the question with this number.
     Rois(u32, Result<Preview, String>),
     Finished(Result<PathBuf, String>),
+    /// The patients of the studies, for the question with this number.
+    Patients(u32, export_names::Found),
 }
 
 struct Running {
@@ -38,6 +41,11 @@ struct Running {
 pub struct Export {
     pub studies: Vec<StudyId>,
     pub profile: Profile,
+    pub names: Names,
+    /// Of the choices that are saved.
+    choices: String,
+    /// Add the copies to the library when the export is finished.
+    pub import: bool,
     pub rois: copies::Choice,
     pub folder: String,
     /// Write what links the copies to the patients, and where.
@@ -82,6 +90,7 @@ impl Export {
         self.mapping.clear();
         self.link = false;
         self.rois.forget();
+        self.names.forget();
     }
 
     /// Asks which ROIs there are, once for the chosen studies.
@@ -98,6 +107,26 @@ impl Export {
         if let Err(e) = started {
             self.rois.receive(number, Err(e));
         }
+    }
+
+    fn look_for_patients(&mut self, common: &Common, cx: &FeatureContext) {
+        let Some(number) = self.names.ask() else {
+            return;
+        };
+        let (library, studies) = (common.library.clone(), self.studies.clone());
+        let post = common.post.clone();
+        let started = cx.services.tasks.detached("pacs-patients", move |_| {
+            let found = export_names::patients(&library, &studies);
+            post.send(Answer::Export(Step::Patients(number, found)));
+        });
+        if let Err(e) = started {
+            self.names.receive(number, Err(e));
+        }
+    }
+
+    /// Copies with the UIDs of the originals would be the same images for the library.
+    fn may_import(&self) -> bool {
+        !self.profile.retain_uids
     }
 
     pub fn start(&mut self, common: &Common, cx: &FeatureContext) {
@@ -122,7 +151,15 @@ impl Export {
                 return;
             }
         };
+        let names = match self.names.wanted() {
+            Ok(names) => names,
+            Err(why) => {
+                self.wrong = Some(why);
+                return;
+            }
+        };
         let order = Order {
+            names,
             studies: self.studies.clone(),
             profile: self.profile.clone(),
             rois,
@@ -212,10 +249,16 @@ impl Export {
                 }
             }
             Step::Rois(number, found) => self.rois.receive(number, found),
+            Step::Patients(number, found) => self.names.receive(number, found),
             Step::Finished(finished) => {
                 self.finishing = false;
                 match finished {
-                    Ok(folder) => self.finished = Some(folder),
+                    Ok(folder) => {
+                        if self.import && self.may_import() {
+                            cx.services.ask(Request::Import(vec![folder.clone()]));
+                        }
+                        self.finished = Some(folder);
+                    }
                     Err(e) => self.wrong = Some(e),
                 }
             }
@@ -233,7 +276,8 @@ impl Export {
 
     pub fn settled(&self) -> bool {
         let choosing = self.running.is_none() && self.outcome.is_none();
-        let known = !choosing || self.studies.is_empty() || self.rois.is_known();
+        let known =
+            !choosing || self.studies.is_empty() || self.rois.is_known() && self.names.is_known();
         self.running.is_none() && !self.finishing && known
     }
 
@@ -258,8 +302,12 @@ impl Export {
         }
         if self.running.is_none() && self.outcome.is_none() {
             self.look_for_rois(common, cx);
+            self.look_for_patients(common, cx);
         }
         page(ui, cx.own_window, |ui| {
+            if self.running.is_none() && self.outcome.is_none() {
+                self.go(ui, common, cx);
+            }
             ScrollArea::vertical()
                 .id_salt("export-page")
                 .auto_shrink([false, false])
@@ -277,7 +325,11 @@ impl Export {
         });
     }
 
-    fn choices(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) {
+    fn choices(&mut self, ui: &mut Ui, common: &Common, cx: &mut FeatureContext) {
+        let settings = &mut cx.settings.pacs;
+        if export_names::saved_ui(ui, &mut self.profile, &mut self.choices, settings) {
+            cx.services.ask(Request::SaveSettings);
+        }
         // One below the other in a narrow window.
         let columns = if ui.available_width() > 760.0 { 2 } else { 1 };
         ui.columns(columns, |c| {
@@ -300,7 +352,17 @@ impl Export {
             ui,
             "A new folder is made in it, so nothing is replaced. Files and folders in it have numbers, not names.",
         );
-        ui.checkbox(
+        self.names.ui(ui);
+        let why = "With the UIDs of the originals, the library would take them for the originals.";
+        let import = egui::Checkbox::new(
+            &mut self.import,
+            "Import the copies into the library afterwards",
+        );
+        let import = ui.add_enabled(!self.profile.retain_uids, import);
+        import
+            .on_hover_text("When the export is finished. The files stay in the folder too.")
+            .on_disabled_hover_text(why);
+        let link = ui.checkbox(
             &mut self.link,
             "Also write a file that links the copies to the patients",
         );
@@ -325,13 +387,25 @@ impl Export {
                     cx,
                 );
             });
+            // What it says has to be seen.
+            if link.changed() {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
         }
-        if let Some(wrong) = &self.wrong {
-            ui.colored_label(theme::ERROR, wrong);
-        }
-        if main_button(ui, "Make the copies", true).clicked() {
-            self.start(common, cx);
-        }
+    }
+
+    /// Always in sight, whatever is chosen above.
+    fn go(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) {
+        egui::Panel::bottom(egui::Id::unique("copies-go"))
+            .frame(Frame::new().inner_margin(egui::Margin::symmetric(14, 8)))
+            .show(ui, |ui| {
+                if let Some(wrong) = &self.wrong {
+                    ui.colored_label(theme::ERROR, wrong);
+                }
+                if main_button(ui, "Make the copies", true).clicked() {
+                    self.start(common, cx);
+                }
+            });
     }
 
     fn result(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) {
@@ -513,7 +587,9 @@ pub fn effects_ui(ui: &mut Ui, profile: &Profile, rois: &copies::Choice) {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(name).strong().color(color));
                 for line in lines {
-                    ui.label(RichText::new(format!("•  {line}")).size(12.0));
+                    // Columns stretch the lines of a text to the whole width.
+                    let text = RichText::new(format!("•  {line}")).size(12.0);
+                    ui.with_layout(Layout::top_down(Align::LEFT), |ui| ui.label(text));
                 }
             });
     };

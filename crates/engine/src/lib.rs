@@ -56,7 +56,7 @@ pub use viewer_types::person_name;
 pub use annotation::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Annotations, EdgeLabels,
     Identity, Probe, ProbeValue, ScaleBar, annotate, annotation_field, annotation_lines,
-    direction_label, edge_labels, header_edge_labels, probe, scale_bar,
+    direction_label, edge_labels, header_edge_labels, probe, scale_bar, slice_words,
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names, named_color_table};

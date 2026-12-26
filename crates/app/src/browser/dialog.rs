@@ -9,6 +9,7 @@ use super::delete::DeleteDialog;
 use super::formats::FormatsDialog;
 use super::list_file::ListDialog;
 use super::merge::{MergeDialog, PartsDialog};
+use super::opening::OpenDialog;
 use super::pack::PackDialog;
 use super::papers::PapersDialog;
 use super::persons::PersonsDialog;
@@ -36,12 +37,13 @@ pub enum Dialog {
     Url(Box<UrlDialog>),
     Albums(AlbumsDialog),
     List(ListDialog),
+    Open(OpenDialog),
 }
 
 impl Dialog {
     fn width(&self) -> f32 {
         match self {
-            Self::Name(_) | Self::DeleteAlbum(_) => 400.0,
+            Self::Name(_) | Self::DeleteAlbum(_) | Self::Open(_) => 400.0,
             Self::Comment(_) => 460.0,
             Self::Delete(_)
             | Self::Albums(_)
@@ -206,6 +208,7 @@ impl Browser {
                     Dialog::Url(d) => d.ui(ui, self),
                     Dialog::Albums(d) => d.ui(ui, self),
                     Dialog::List(d) => d.ui(ui, self),
+                    Dialog::Open(d) => d.ui(ui, self),
                 }
             });
         // A click beside the dialog does nothing: it would throw away what was typed.

@@ -127,6 +127,7 @@ fn rois_go_along_into_a_folder() {
         rois: Wanted::default(),
         folder: to,
         mapping: None,
+        names: Default::default(),
     };
     for texts in [false, true] {
         let preview = look(&library, &[study], |_| true).unwrap();

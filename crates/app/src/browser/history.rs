@@ -1,15 +1,24 @@
 //! All studies of the patient whose study is selected, beside the list.
 
+use super::fit::RowSize;
 use super::split::{self, PADDING};
-use super::{Browser, BrowserContext, dates, table::Reveal, words};
+use super::table::{NAME_HIDDEN, Reveal};
+use super::{Browser, BrowserContext, dates, words};
 use crate::look::{self, DIM, INK, Weight, widgets};
 use crate::pacs::distant::{self, Spot};
 use eframe::egui::{self, Color32, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashMap;
 use viewer_library::{StudyFilter, StudyId, StudyRow, display_name};
 
-/// Two lines of text.
-const ROW: f32 = 38.0;
+/// Two lines of text and the room around them.
+fn height(size: RowSize) -> f32 {
+    2.0 * step(size) + 6.0
+}
+
+/// From one line of text to the next.
+fn step(size: RowSize) -> f32 {
+    size.text() + 3.0
+}
 
 impl Browser {
     /// Goes to a study in the list. Filters and albums that hide it are taken away.
@@ -80,7 +89,12 @@ impl Browser {
         let focus = self.selection.focus().map(|f| f.1);
         let shown = focus.is_some_and(|f| rows.iter().any(|r| r.id == f));
         let name = rows.first().filter(|_| shown);
-        let name = name.map(|r| display_name(&r.patient_name));
+        let hidden = self.names_hidden;
+        let shown_name = |name: &str| match hidden {
+            true => NAME_HIDDEN.to_owned(),
+            false => display_name(name),
+        };
+        let name = name.map(|r| shown_name(&r.patient_name));
         let name = name.filter(|n| !n.trim().is_empty());
         let body = split::title(ui, rect, name.as_deref().unwrap_or("History"), "History");
         let away = &cx.distant.0;
@@ -93,13 +107,13 @@ impl Browser {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show_rows(ui, ROW, spots.len(), |ui, visible| {
+                    .show_rows(ui, height(self.rows), spots.len(), |ui, visible| {
                         for spot in &spots[visible] {
                             let i = match *spot {
                                 // They begin with the oldest there.
                                 Spot::Here(i) => rows.len() - 1 - i,
                                 Spot::Away(i) => {
-                                    let row = away[i].row(ui, ROW);
+                                    let row = away[i].row(ui, height(self.rows));
                                     if row.double_clicked() {
                                         distant::fetch(&away[i], cx.services);
                                     } else if row.clicked() {
@@ -111,8 +125,8 @@ impl Browser {
                             let on = focus == Some(rows[i].id);
                             // Of a patient with several names: whose files these are.
                             let own = &rows[i].patient_name;
-                            let own = (*own != rows[0].patient_name).then(|| display_name(own));
-                            let row = history_row(ui, &rows[i], own, color_at(i), on);
+                            let own = (*own != rows[0].patient_name).then(|| shown_name(own));
+                            let row = history_row(ui, &rows[i], own, color_at(i), on, self.rows);
                             if row.double_clicked() {
                                 self.open(rows[i].id, None, &mut cx.requests);
                             } else if row.clicked() && !on {
@@ -167,8 +181,9 @@ fn history_row(
     name: Option<String>,
     color: Color32,
     on: bool,
+    lines: RowSize,
 ) -> egui::Response {
-    let size = vec2(ui.available_width(), ROW);
+    let size = vec2(ui.available_width(), height(lines));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let title = match row.description.trim() {
         "" => "unknown",
@@ -193,10 +208,10 @@ fn history_row(
     let dot = pos2(inner.left() + 4.0, inner.top() + 8.5);
     ui.painter().circle_filled(dot, 4.0, color);
     inner.min.x += 14.0;
-    let [top, bottom] = [inner.top(), inner.top() + 16.0];
+    let [top, bottom] = [inner.top(), inner.top() + step(lines)];
     // The date is never cut for the word behind the number.
     let small = |t: &str| {
-        widgets::line(ui, t, 12.0, Weight::Medium, DIM, 400.0)
+        widgets::line(ui, t, lines.text() - 1.0, Weight::Medium, DIM, 400.0)
             .size()
             .x
     };
@@ -211,18 +226,19 @@ fn history_row(
         (top, title.as_str(), modality.as_str(), true),
         (bottom, date.as_str(), shown.as_str(), false),
     ] {
-        two_ends(ui, inner, y, left, right, bold);
+        two_ends(ui, inner, y, left, right, bold, lines);
     }
     response
 }
 
 /// Text at the left and at the right of a line. The right one stays whole.
-fn two_ends(ui: &Ui, rect: Rect, y: f32, left: &str, right: &str, bold: bool) {
+fn two_ends(ui: &Ui, rect: Rect, y: f32, left: &str, right: &str, bold: bool, lines: RowSize) {
+    let small = lines.text() - 1.0;
     let (size, weight, color) = match bold {
-        true => (look::SMALL, Weight::Semi, INK),
-        false => (12.0, Weight::Medium, DIM),
+        true => (lines.text(), Weight::Semi, INK),
+        false => (small, Weight::Medium, DIM),
     };
-    let end = widgets::line(ui, right, 12.0, Weight::Medium, DIM, rect.width());
+    let end = widgets::line(ui, right, small, Weight::Medium, DIM, rect.width());
     let room = rect.width() - end.size().x - PADDING;
     let start = widgets::line(ui, left, size, weight, color, room);
     let painter = ui.painter();

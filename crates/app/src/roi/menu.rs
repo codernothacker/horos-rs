@@ -51,6 +51,7 @@ impl Rois {
         if ui.add_enabled(some && edits, delete).clicked() {
             self.edit(ui, |r, ids, _| edit::remove(&mut r.document, ids));
         }
+        self.all_entries(ui);
         let none = Button::new("Deselect All ROIs in this Series");
         if ui.add_enabled(some, none).clicked() {
             self.editor.select([]);

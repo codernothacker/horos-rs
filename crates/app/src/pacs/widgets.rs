@@ -1,5 +1,6 @@
 //! Fields, lists and questions that all tabs of PACS use.
 
+use crate::browser;
 use crate::look::{self, Weight};
 use crate::theme;
 use eframe::egui::{
@@ -86,13 +87,32 @@ fn new_row(ui: &mut Ui, width: f32) {
     }
 }
 
+/// A field for a date, with what was understood of it beside its name.
+pub fn date_field(ui: &mut Ui, name: &str, text: &mut String, example: &str) -> Response {
+    let said = browser::date_label(name, text);
+    titled(ui, (name, &said), text, 144.0, example)
+}
+
 /// A text field with its name above it.
 pub fn field(ui: &mut Ui, name: &str, text: &mut String, width: f32, example: &str) -> Response {
+    titled(ui, (name, name), text, width, example)
+}
+
+/// The first name stays the same while somebody types.
+fn titled(
+    ui: &mut Ui,
+    (name, title): (&str, &str),
+    text: &mut String,
+    width: f32,
+    example: &str,
+) -> Response {
     // With its margins.
     new_row(ui, width + 10.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let label = ui.label(RichText::new(name).size(theme::SMALL).color(theme::DIM));
+        let label = RichText::new(title).size(theme::SMALL).color(theme::DIM);
+        // Not in a second line, or the fields would move.
+        let label = ui.add(Label::new(label).extend());
         ui.add(
             TextEdit::singleline(text)
                 .id_salt(name)

@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","measure","regions","contours","shutter","pet","documents","grow","browser","compare","restart","pacs","network","share","serve","mpr","combine","tools","images","volume3d","fly","fused3d","space3d","bodies3d","beat3d","appearance3d","cpr","print","media","report","migrate","metadata","movie","home","data","formats","databases","settings","persons","plugins","output","handout","arrange","phases"]' || format('["{0}"]', inputs.part)) }}
+        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","measure","regions","contours","shutter","pet","documents","grow","browser","compare","restart","pacs","network","share","serve","mpr","combine","tools","images","volume3d","fly","fused3d","space3d","bodies3d","beat3d","appearance3d","cpr","print","media","report","migrate","metadata","movie","home","data","formats","databases","settings","persons","plugins","output","handout","arrange","phases","hand"]' || format('["{0}"]', inputs.part)) }}
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -58,7 +58,7 @@ jobs:
           if ("${{ matrix.part }}" -eq "print") { . crates/app/ci/print.ps1 }
           if ("${{ matrix.part }}" -eq "output") { . crates/app/ci/output.ps1 }
           # For the widest window.
-          if ("${{ matrix.part }}" -in "browser", "home", "tools", "images", "measure", "regions", "contours", "shutter", "pet", "documents", "grow", "fly", "fused3d", "space3d", "bodies3d", "beat3d", "appearance3d", "network", "share", "serve", "data", "formats", "databases", "settings", "persons", "plugins", "output", "handout", "arrange", "phases") { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue }
+          if ("${{ matrix.part }}" -in "browser", "home", "tools", "images", "measure", "regions", "contours", "shutter", "pet", "documents", "grow", "fly", "fused3d", "space3d", "bodies3d", "beat3d", "appearance3d", "network", "share", "serve", "data", "formats", "databases", "settings", "persons", "plugins", "output", "handout", "arrange", "phases", "hand") { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue }
           New-Item -ItemType Directory out/flow | Out-Null
           $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
                  "--flow-part", "${{ matrix.part }}",

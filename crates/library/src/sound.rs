@@ -71,12 +71,17 @@ pub(crate) fn alike(a: &str, b: &str) -> bool {
     first == other || (a.len() == 2 && b.len() == 2 && a[0] == b[1] && a[1] == b[0])
 }
 
-/// Makes `sounds_like(folded name, code)` known to the connection.
+/// Makes `sounds_like(folded name, code)` and more known to the connection.
 pub(crate) fn register(db: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     db.create_scalar_function("sounds_like", 2, flags, |values| {
         let name = values.get_raw(0).as_str()?;
         Ok(has(name, values.get_raw(1).as_str()?))
+    })?;
+    // `holds(text, folded word)`, for texts that are not stored folded.
+    db.create_scalar_function("holds", 2, flags, |values| {
+        let text = values.get_raw(0).as_str_or_null()?.unwrap_or_default();
+        Ok(crate::text::holds(text, values.get_raw(1).as_str()?))
     })?;
     Ok(())
 }

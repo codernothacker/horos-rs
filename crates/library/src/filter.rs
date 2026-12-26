@@ -43,6 +43,11 @@ pub struct StudyFilter {
     /// Finds patient names as well that sound like the words, for the text and for the name.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sounds_alike: bool,
+    /// Each word of the text may also be in the names of the physicians, the institution, the
+    /// Study ID or the other comments, or be one of the modalities. Without it, so that albums
+    /// of before do not find more than they did, only in the text fields above.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_texts: bool,
 }
 
 impl fmt::Debug for StudyFilter {

@@ -13,7 +13,7 @@ use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks, in_short};
 use super::made::Recipe;
 use super::magnifier::Lens;
-use super::mouse::{Buttons, Drag, Scrolling};
+use super::mouse::{Buttons, Drag, Scrolling, Turning};
 use super::order::{By, SavedOrder};
 use super::pet::PetDefaults;
 use super::phases::{InTile, KeptPhase};
@@ -105,6 +105,8 @@ pub struct Content {
     pub(super) has_rois: bool,
     /// Images with more ROIs than values can be shown.
     pub(super) crowded: Vec<(Place, usize)>,
+    /// An image in sight could not be read.
+    pub(super) failed: bool,
     /// What must be read about the images, painted after the ROIs.
     above: Vec<Notice>,
     cells: Vec<Cell>,
@@ -123,6 +125,7 @@ pub struct Content {
     /// Of the last step: positive, negative, or 0.
     direction: i32,
     wheel: f32,
+    turning: Turning,
     /// The magnifying glass, and the wheel over it.
     pub(super) lens: Option<Lens>,
     pub(super) lens_turn: f32,
@@ -296,6 +299,7 @@ impl Content {
             middle_soon: false,
             has_rois: false,
             crowded: Vec::new(),
+            failed: false,
             above: Vec::new(),
             cells: vec![Cell::default()],
             focus: None,
@@ -306,6 +310,7 @@ impl Content {
             told: None,
             direction: 0,
             wheel: 0.0,
+            turning: Turning::default(),
             linked_at: None,
             steps: 0,
             lens: None,
@@ -797,6 +802,8 @@ impl Content {
             let frame = cell.original()?;
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
             canvas.shades = Some(Shades::of(&viewport));
+            let over = cell.slice().filter(|_| !self.is_joined());
+            canvas.fused = over.and_then(super::fusion::Slice::fused);
             canvas.room = self.free.intersect(rect);
             canvas.texts = cell.written.iter().map(|w| w.1).collect();
             Some(canvas)
@@ -1037,7 +1044,7 @@ impl Content {
             }
         }
         self.position_mark(ui, rect);
-        self.status(ui, &places, response);
+        self.status(ui, &places);
         if let Some((text, place)) = chip {
             let hint = if short { text } else { "" };
             self.above.push(refusal(ui, "refusal", text, place, hint));
@@ -1251,6 +1258,8 @@ impl Content {
         }
         // Raw events, because egui smooths scrolling over several frames and one notch of a
         // mouse wheel must move exactly one slice.
+        // Trackpads have their own way to be fast.
+        let mut notches = 0.0;
         ui.input(|i| {
             for event in &i.events {
                 if let egui::Event::MouseWheel {
@@ -1268,10 +1277,17 @@ impl Content {
                         egui::MouseWheelUnit::Line => delta.y,
                         egui::MouseWheelUnit::Page => delta.y * 10.0,
                     };
-                    self.wheel -= if scrolling.reversed { -turned } else { turned };
+                    let turned = if scrolling.reversed { turned } else { -turned };
+                    match unit {
+                        egui::MouseWheelUnit::Line if scrolling.faster => notches += turned,
+                        _ => self.wheel += turned,
+                    }
                 }
             }
         });
+        if notches != 0.0 {
+            self.wheel += self.turning.images(notches, ui.input(|i| i.time));
+        }
         if !main_button {
             self.wheel = 0.0;
         }
@@ -1440,7 +1456,7 @@ impl Content {
         ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
     }
 
-    fn status(&mut self, ui: &mut Ui, places: &[(Rect, Area)], response: &Response) {
+    fn status(&mut self, ui: &mut Ui, places: &[(Rect, Area)]) {
         let count = self.viewport.frame_count();
         let mut failed = false;
         for (index, cell) in self.wanted() {
@@ -1482,14 +1498,7 @@ impl Content {
                 }
             }
         }
-        if failed {
-            response.context_menu(|ui| {
-                if ui.button("Try again").clicked() {
-                    self.retry();
-                    ui.close();
-                }
-            });
-        }
+        self.failed = failed;
     }
 }
 

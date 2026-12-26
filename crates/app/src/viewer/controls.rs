@@ -3,6 +3,7 @@
 //! and what of the images they leave free.
 
 use super::mouse::MouseTool;
+use super::settings::{Annotations, Settings};
 use super::toolbar::{DOCK, InDock};
 use super::true_size::PIXEL_BY_PIXEL;
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
@@ -451,7 +452,9 @@ impl StudyView {
         let edge = stage.size.edge();
         let at = stage.all.left_top() + vec2(edge, edge);
         let float = self.float("patient", at, Align2::LEFT_TOP);
-        let (name, about) = self.identity(cx.settings.hide_identity);
+        let who = self.identity(cx.settings.hide_identity);
+        let spoken = format!("{}, {}", who.0, who.1);
+        let (name, about) = self.said_above(who, cx.settings);
         let height = stage.size.control();
         // The buttons at the right keep their place.
         let buttons = 4.0 * (height + look::GAP) + if stage.is_narrow() { 0.0 } else { 80.0 };
@@ -468,7 +471,6 @@ impl StudyView {
             let width = name.size().x.max(about.size().x);
             let size = vec2(height * 0.9 + width + height * 0.4, height);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-            let spoken = format!("{}, {}", name.text(), about.text());
             response.widget_info(|| {
                 let name = "Database: the list of studies";
                 let mut info = WidgetInfo::labeled(Role::Button, true, name);
@@ -492,6 +494,33 @@ impl StudyView {
                 cx.requests.push(ViewRequest::Database);
             }
         });
+    }
+
+    /// What the study is, when the image that is used says whose it is already.
+    fn said_above(&self, who: (String, String), settings: &Settings) -> (String, String) {
+        let level = matches!(settings.level(), Annotations::Full | Annotations::Simple);
+        // Long names have several lines.
+        let plain = |s: &str| s.split_whitespace().collect::<String>();
+        let written = self.active().and_then(|c| c.cells().first());
+        let written = written.map_or(String::new(), |c| {
+            c.written.iter().map(|w| plain(&w.0)).collect()
+        });
+        let name = self
+            .row
+            .as_ref()
+            .map(|r| plain(&person_name(&r.patient_name)));
+        let said = name.is_some_and(|n| !n.is_empty() && written.contains(&n));
+        let row = self.row.as_ref().filter(|r| r.merged_count == 0);
+        let Some(row) = row.filter(|_| level && said) else {
+            return who;
+        };
+        let name = match row.description.trim() {
+            "" => "Study".to_owned(),
+            name => name.to_owned(),
+        };
+        let series = row.series_count;
+        let images = crate::browser::words::count(row.frame_count.into(), "image", "images");
+        (name, format!("{series} series, {images}"))
     }
 
     /// The name, and the ID with the birth date and sex.

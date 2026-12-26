@@ -19,7 +19,7 @@ pub(super) type End = fn(&mut App) -> Result<Option<String>, String>;
 
 pub fn steps() -> Vec<Box<dyn Step>> {
     let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
-    vec![
+    let mut steps = vec![
         step("menu-bar", menu_bar, idle),
         Box::new(Menu(Some(20.0))),
         Box::new(Menu(None)),
@@ -32,6 +32,9 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         step("study-closed", close_study, idle),
         Box::new(LastStudy),
         Box::new(Scroll(None)),
+    ];
+    steps.extend(keys());
+    steps.extend([
         step("select-all", select_all, all_selected),
         step("album", make_album, album_is_there),
         step("album-shown", show_album, three),
@@ -50,7 +53,8 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         step("columns-as-before", usual_columns, idle),
         Box::new(Narrow(480.0)),
         Box::new(Narrow(1200.0)),
-    ]
+    ]);
+    steps
 }
 
 /// Opens the menu at this place of the menu bar, or closes it.
@@ -438,6 +442,85 @@ impl Step for Do {
         app.browser.close_notes();
         Ok(())
     }
+}
+
+type KeysEnd = fn(&mut App, &egui::Context) -> Result<bool, String>;
+
+/// Keys that a user presses in the list, as the system sends them.
+struct Press(
+    &'static str,
+    fn(&mut App) -> Result<Vec<egui::Event>, String>,
+    KeysEnd,
+);
+
+fn pressed(key: egui::Key) -> Vec<egui::Event> {
+    [true, false]
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        })
+        .into()
+}
+
+impl Step for Press {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<(), String> {
+        super::send_events(ctx, (self.1)(app)?);
+        Ok(())
+    }
+
+    fn done(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<bool, String> {
+        (self.2)(app, ctx)
+    }
+}
+
+const TYPED: &str = "Written in the list";
+
+/// What the keys do in the list.
+fn keys() -> Vec<Box<dyn Step>> {
+    vec![
+        Box::new(Press(
+            "type-a-name",
+            |app| {
+                let last = app.browser.total().unwrap_or(0).saturating_sub(1);
+                let row = app.browser.row(last).or_else(|| app.browser.row(1));
+                let name = row.ok_or("too few studies")?.patient_name.clone();
+                let start: String = name.chars().take_while(|c| c.is_alphanumeric()).collect();
+                Ok(start.chars().map(|c| egui::Event::Text(c.into())).collect())
+            },
+            |app, _| {
+                if app.browser.nobody_named() {
+                    return Err("no name begins with these letters".into());
+                }
+                Ok(app.browser.idle() && app.browser.focus_place().is_some_and(|i| i > 0))
+            },
+        )),
+        Box::new(Press(
+            "comment-field",
+            |_| Ok(pressed(egui::Key::F2)),
+            |_, ctx| Ok(ctx.text_edit_focused()),
+        )),
+        Box::new(Press(
+            "comment-typed",
+            |_| {
+                let mut events = vec![egui::Event::Text(TYPED.into())];
+                events.extend(pressed(egui::Key::Enter));
+                Ok(events)
+            },
+            |app, ctx| {
+                let at = app.browser.focus_place();
+                let row = at.and_then(|i| app.browser.row(i));
+                let kept = row.is_some_and(|r| r.comment.ends_with(TYPED));
+                Ok(kept && !ctx.text_edit_focused())
+            },
+        )),
+    ]
 }
 
 /// The end of a list that is read in parts.

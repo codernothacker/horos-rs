@@ -60,7 +60,7 @@ From crates.io, by Emil Ernerfeldt and the egui developers, under MIT or Apache-
 (`LICENSE.MIT`, `LICENSE.APACHE`). `[patch.crates-io]` in `Cargo.toml` puts it in the place of
 the original.
 
-Changed, because of the frames that the changed egui-wgpu does not draw:
+Changed, mostly because of the frames that the changed egui-wgpu does not draw:
 
 - `src/native/run.rs`, `src/native/winit_integration.rs`, `src/native/wgpu_integration.rs`: when
   the system asks for a redraw, or after a window was moved, covered, focused or changed in size,
@@ -73,8 +73,10 @@ Changed, because of the frames that the changed egui-wgpu does not draw:
   comes when the program itself has changed the size.
 - `src/lib.rs`: has that module.
 
-To take a new version of egui: when egui-wgpu needs its change no longer, remove this folder too
-and its line in `[patch.crates-io]`. If not, copy the new eframe here and make the same changes.
+To take a new version of egui: look whether egui-wgpu still needs its change, and whether
+`on_window_event` in the new `src/native/wgpu_integration.rs` still ends `resized_viewport` only
+with another event. If neither, remove this folder and its line in `[patch.crates-io]`. If not,
+copy the new eframe here and make the changes that are still needed.
 
 ## Known defects
 

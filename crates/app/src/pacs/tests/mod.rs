@@ -5,6 +5,7 @@
 //! of the two authorities were thrown away.
 
 mod peer;
+mod whole_day;
 
 use super::form::ListenerForm;
 use super::*;
@@ -411,6 +412,202 @@ fn a_slow_search_can_be_cancelled() {
 }
 
 #[test]
+fn several_studies_are_fetched_together() {
+    const NONE: egui::Modifiers = egui::Modifiers::NONE;
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", there.port)]);
+    tab(&mut p, QUERY);
+    // Nothing takes room for a study while there is none.
+    let query = "Select a study to retrieve it or to see its series";
+    assert!(p.query_by_label_contains(query).is_none());
+    search(&mut p, true);
+    searched(&mut p);
+    p.run_steps(2);
+    let ids: Vec<String> = {
+        let rows = &desk(app(&mut p)).query.rows;
+        rows.iter().map(|r| r.study.patient_id.clone()).collect()
+    };
+    assert_eq!(ids.len(), 3);
+    let marked = |p: &mut Program| -> Vec<String> {
+        let rows = desk(app(p)).query.marked();
+        rows.map(|r| r.study.patient_id.clone()).collect()
+    };
+    let click = |p: &mut Program, id: &str, held: egui::Modifiers| {
+        p.get_by_label_contains(id).click_modifiers(held);
+        p.run_steps(2);
+    };
+    let place = |p: &Program, id: &str| p.get_by_label_contains(id).rect();
+    let before = place(&p, &ids[2]);
+    click(&mut p, &ids[0], NONE);
+    // A second click would meet the same row.
+    assert_eq!(place(&p, &ids[2]), before);
+    click(&mut p, &ids[2], egui::Modifiers::SHIFT);
+    assert_eq!(marked(&mut p), ids);
+    p.get_by_label("Retrieve 3 studies");
+    click(&mut p, &ids[1], egui::Modifiers::COMMAND);
+    assert_eq!(marked(&mut p), [ids[0].clone(), ids[2].clone()]);
+    p.get_by_label("2 studies selected");
+    p.get_by_label("Retrieve 2 studies").click();
+    p.run_steps(3);
+    until(&mut p, "both", |a| {
+        let d = desk(a);
+        let whole =
+            |r: &&super::query::Row| r.study.local.is_some_and(|l| l.complete == Some(true));
+        d.retrieves.active() == 0 && d.query.rows.iter().filter(whole).count() == 2
+    });
+    assert_eq!(desk(app(&mut p)).retrieves.list.len(), 2);
+    // None was opened, and what is here is not fetched again.
+    assert!(view(app(&mut p)).is_none());
+    p.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    p.run_steps(2);
+    assert_eq!(marked(&mut p), ids);
+    p.get_by_label("Retrieve 1 study");
+    p.key_press(egui::Key::Space);
+    p.run_steps(3);
+    let list = &desk(app(&mut p)).retrieves.list;
+    assert_eq!(list.len(), 3);
+    let third = desk(app(&mut p)).query.rows[1]
+        .study
+        .study_instance_uid
+        .clone();
+    let list = &desk(app(&mut p)).retrieves.list;
+    assert_eq!(list[2].what.study_instance_uid, third);
+    until(&mut p, "all", |a| desk(a).retrieves.active() == 0);
+}
+
+#[test]
+fn a_patient_is_looked_for_after_the_nodes_were_named() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let nodes = [node("archive", there.port), node("other", free_port())];
+    let mut p = program(folder.path(), &nodes);
+    let other = id(&mut p, "other");
+    app(&mut p).settings_mut().pacs.nodes_left_out = vec![other.0];
+    let patient = |id: &str, name: &str, born: &str| viewer_pacs::PatientKey {
+        name: name.into(),
+        id: id.into(),
+        birth_date: born.into(),
+    };
+    let ask = |p: &mut Program, patient: viewer_pacs::PatientKey| {
+        app(p).request(Request::To(Kind::Pacs, Command::QueryPatient(patient)));
+        p.run_steps(4);
+    };
+    let is_asked = |a: &App| desk(a).query.is_running() || !desk(a).query.rows.is_empty();
+    // The same ID with another name: somebody else had it, or it was written wrong.
+    ask(&mut p, patient("EX-2010", "Nobody^Else", "19010101"));
+    assert!(!is_asked(app(&mut p)));
+    p.get_by_label_contains("Ask archive for all studies of Nobody, Else");
+    p.get_by_label("Ask archive").click();
+    p.run_steps(3);
+    searched(&mut p);
+    p.run_steps(2);
+    let query = &desk(app(&mut p)).query;
+    assert!(query.rows.iter().all(|r| r.study.patient_id == "EX-2010"));
+    assert_eq!(query.rows[0].doubts, ["another name", "another birth date"]);
+    let real = viewer_pacs::PatientKey::of(&query.rows[0].study);
+    select(&mut p, "EX-2010");
+    p.run_steps(3);
+    p.get_by_label_contains("Perhaps of another patient");
+
+    // This node may be asked now, and what was found for the other one is gone.
+    ask(&mut p, real);
+    searched(&mut p);
+    let query = &desk(app(&mut p)).query;
+    assert!(!query.rows.is_empty() && query.rows.iter().all(|r| r.doubts.is_empty()));
+    // One more node, and one more question.
+    app(&mut p).settings_mut().pacs.nodes_left_out.clear();
+    ask(&mut p, patient("EX-2010", "", ""));
+    assert!(!is_asked(app(&mut p)));
+    p.get_by_label("Ask 2 nodes");
+    p.get_all_by_label("Cancel").next().unwrap().click();
+    p.run_steps(3);
+    assert!(!is_asked(app(&mut p)) && p.query_by_label("Ask 2 nodes").is_none());
+    // Nobody can be found by a name alone, and nothing is asked.
+    ask(&mut p, patient("", "Doe^Jane", ""));
+    let query = &desk(app(&mut p)).query;
+    assert!(query.problem().unwrap().contains("no ID"));
+    assert!(!is_asked(app(&mut p)));
+}
+
+#[test]
+fn the_list_asks_nodes_for_its_patient() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    let study = study_of(&mut p, "EX-2000");
+    until(&mut p, "row", |a| a.browser.row(0).is_some());
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().id == study);
+    app(&mut p).browser.select(place.unwrap(), study);
+    p.run_steps(3);
+    p.get_by_label("Actions").click();
+    p.run_steps(3);
+    p.get_by_label(crate::feature::QUERY_PATIENT).click();
+    p.run_steps(4);
+    let query = &desk(app(&mut p)).query;
+    assert!(query.asks_patient && query.patient.as_ref().unwrap().id == "EX-2000");
+    assert_eq!(query.form.id, "EX-2000");
+    p.get_by_label("Ask Ward");
+}
+
+#[test]
+fn a_node_does_not_get_all_retrieves_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let slow = archive(Manner::Slow(Duration::from_millis(300)));
+    let mut p = program(folder.path(), &[node("slow", slow.port)]);
+    let to = id(&mut p, "slow");
+    let what = |series: u32| viewer_pacs::RetrieveRequest {
+        study_instance_uid: format!("1.2.3.{series}"),
+        series_instance_uid: None,
+        expected: None,
+        patient: None,
+    };
+    with_desk(&mut p, |d, _| {
+        for n in 0..9 {
+            d.retrieves.start(&d.common, to, what(n), false);
+        }
+        let queued = |d: &Desk| {
+            let list = d.retrieves.list.iter();
+            list.filter(|r| r.state == RetrieveState::Queued).count()
+        };
+        assert_eq!(queued(d), 5);
+        // One that somebody waits for does not stand in line, and one can leave it.
+        d.retrieves.start(&d.common, to, what(8), true);
+        assert_eq!(queued(d), 4);
+        d.retrieves.list[7].cancel();
+        assert_eq!(queued(d), 3);
+        assert!(!d.retrieves.list[7].is_running());
+    });
+    until(&mut p, "all", |a| desk(a).retrieves.active() == 0);
+}
+
+#[test]
+fn modalities_and_days_are_chosen_with_the_mouse() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    tab(&mut p, QUERY);
+    p.get_by_label("Modalities").focus();
+    p.step();
+    p.get_by_label("Modalities").type_text("ecg");
+    p.run_steps(2);
+    for name in ["CT", "MR", "CT"] {
+        p.get_by_role_and_label(egui::accesskit::Role::CheckBox, name)
+            .click();
+        p.run_steps(2);
+    }
+    p.get_by_label("More dates").click();
+    p.run_steps(3);
+    p.get_by_label("Yesterday").click();
+    p.run_steps(2);
+    let form = &desk(app(&mut p)).query.form;
+    assert_eq!(form.modalities, "ECG, MR");
+    let search = form.read(None).unwrap();
+    assert_eq!(search.modalities, ["ECG", "MR"]);
+    let day = chrono::Local::now().date_naive() - chrono::Days::new(1);
+    let day = Some(day.format("%Y%m%d").to_string());
+    assert_eq!((search.date_from, search.date_to), (day.clone(), day));
+}
+
+#[test]
 fn a_study_is_fetched_and_opened() {
     let folder = tempfile::tempdir().unwrap();
     let there = archive(Manner::Good);
@@ -649,6 +846,166 @@ fn studies_are_sent_after_the_node_and_their_number_were_named() {
 }
 
 #[test]
+fn dates_of_a_search_are_read_as_the_system_writes_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    crate::browser::WRITTEN.set(Some("dd.MM.yyyy"));
+    tab(&mut p, QUERY);
+    p.get_by_label("From").focus();
+    p.step();
+    p.get_by_label("From").type_text("01.02.2026");
+    p.run_steps(2);
+    p.get_by_label("From: 1 Feb 2026");
+    let form = desk(app(&mut p)).query.form.read(None).unwrap();
+    assert_eq!(form.date_from.as_deref(), Some("20260201"));
+    crate::browser::WRITTEN.set(None);
+}
+
+/// Enter as it comes again and again while it is held.
+fn hold_enter(p: &mut Program) {
+    for _ in 0..3 {
+        p.event(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        p.run_steps(2);
+    }
+}
+
+#[test]
+fn the_node_that_was_used_last_is_offered_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = Other::start(None);
+    let nodes = [
+        other.node("Ward"),
+        node("Archive", free_port()),
+        node("Clinic", free_port()),
+    ];
+    let mut p = program(folder.path(), &nodes);
+    let ward = id(&mut p, "Ward");
+    let study = study_of(&mut p, "EX-2000");
+    let command = Command::SendStudies(vec![study]);
+    let chosen = |p: &mut Program| {
+        // The dialog is as high as what it says about the node.
+        p.run_steps(4);
+        let node = desk(app(p)).send.as_ref().unwrap().node;
+        p.get_by_label("Cancel").click();
+        p.run_steps(2);
+        assert!(desk(app(p)).send.is_none());
+        node
+    };
+
+    // A node that was only looked at is not remembered.
+    dialog(&mut p, command.clone());
+    with_desk(&mut p, |d, _| d.send.as_mut().unwrap().node = Some(ward));
+    assert_eq!(chosen(&mut p), Some(ward));
+    dialog(&mut p, command.clone());
+    assert_eq!(chosen(&mut p), None);
+
+    dialog(&mut p, command.clone());
+    with_desk(&mut p, |d, _| d.send.as_mut().unwrap().node = Some(ward));
+    p.run_steps(4);
+    p.get_by_label("Send 1 study to Ward").click();
+    p.run_steps(2);
+    let sent = |a: &App| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.first().is_some_and(|j| j.counts.is_complete())
+    };
+    until(&mut p, "sent", sent);
+    app(&mut p).close();
+    drop(p);
+
+    // After a new start, too. The dialog names it, and opening it sends nothing.
+    let mut p = start(folder.path().join("library"), Vec::new());
+    until(&mut p, "nodes", |a| {
+        a.library_open() && desk(a).common.nodes.len() == 3
+    });
+    dialog(&mut p, command.clone());
+    p.get_by_label("Send 1 study to Ward");
+    p.get_by_label("This node was used last.");
+    hold_enter(&mut p);
+    // Not even when the button has the keys.
+    p.get_by_label("Send 1 study to Ward").focus();
+    p.run_steps(2);
+    hold_enter(&mut p);
+    let a = app(&mut p);
+    assert!(desk(a).send.as_ref().is_some_and(|s| !s.busy));
+    assert_eq!(desk(a).transfers.jobs.len(), 1);
+    assert_eq!(chosen(&mut p), Some(ward));
+
+    // Under another address, port or AE title it may be another one, and nobody is chosen.
+    let was = {
+        let nodes = &desk(app(&mut p)).common.nodes;
+        nodes.iter().find(|n| n.id == ward).unwrap().config.clone()
+    };
+    let set = |p: &mut Program, config: &NodeConfig| {
+        let config = config.clone();
+        with_desk(p, |d, _| {
+            d.common.link.ask(move |service, post| {
+                service.update_node(ward, &config).unwrap();
+                post.send(Answer::Nodes(service.nodes().unwrap()));
+            });
+        });
+        p.run_steps(3);
+    };
+    let changes: [fn(&mut NodeConfig); 4] = [
+        |c| c.host = "127.0.0.2".into(),
+        |c| c.port += 1,
+        |c| c.ae_title = "ELSEWHERE".into(),
+        |c| c.for_send = false,
+    ];
+    for (n, change) in changes.iter().enumerate() {
+        let mut config = was.clone();
+        change(&mut config);
+        set(&mut p, &config);
+        until(&mut p, "changed", |a| {
+            let nodes = &desk(a).common.nodes;
+            nodes.iter().any(|n| n.id == ward && n.config == config)
+        });
+        dialog(&mut p, command.clone());
+        assert_eq!(chosen(&mut p), None, "change {n}");
+    }
+    set(&mut p, &was);
+    until(&mut p, "as before", |a| {
+        let nodes = &desk(a).common.nodes;
+        nodes.iter().any(|n| n.id == ward && n.config == was)
+    });
+    dialog(&mut p, command.clone());
+    assert_eq!(chosen(&mut p), Some(ward));
+
+    // Without it nobody takes its place, even when only one is left.
+    let clinic = id(&mut p, "Clinic");
+    with_desk(&mut p, |d, _| {
+        d.common.link.ask(move |service, post| {
+            service.remove_node(ward).unwrap();
+            service.remove_node(clinic).unwrap();
+            post.send(Answer::Nodes(service.nodes().unwrap()));
+        });
+    });
+    until(&mut p, "removed", |a| desk(a).common.nodes.len() == 1);
+    dialog(&mut p, command);
+    assert_eq!(chosen(&mut p), None);
+}
+
+#[test]
+fn keys_do_not_go_to_the_list_behind_the_dialog() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    let study = study_of(&mut p, "EX-2000");
+    p.get_by_label_contains("EX-2000").click();
+    p.run_steps(2);
+    dialog(&mut p, Command::SendStudies(vec![study]));
+    p.key_press(egui::Key::Enter);
+    p.key_press(egui::Key::Delete);
+    p.run_steps(3);
+    assert!(view(app(&mut p)).is_none() && !app(&mut p).browser.asks());
+    assert!(desk(app(&mut p)).transfers.jobs.is_empty());
+}
+
+#[test]
 fn closing_during_a_send_goes_on_with_it_the_next_time() {
     let folder = tempfile::tempdir().unwrap();
     // It accepts the connection and never answers.
@@ -879,13 +1236,17 @@ fn copies_are_only_finished_after_a_look() {
     pick(&mut p, Purpose::ExportFolder, &out);
     // The link to the patients is not written unless asked for, and then with a warning.
     assert!(!desk(app(&mut p)).export.link);
-    p.get_by_label("Also write a file that links the copies to the patients")
-        .click();
-    p.run_steps(2);
+    let link = |p: &mut Program| {
+        let name = "Also write a file that links the copies to the patients";
+        p.get_by_label(name).scroll_to_me();
+        p.run_steps(20);
+        p.get_by_label(name).click();
+        // The warning comes into sight by itself.
+        p.run_steps(20);
+    };
+    link(&mut p);
     p.get_by_label_contains("This file undoes the de-identification");
-    p.get_by_label("Also write a file that links the copies to the patients")
-        .click();
-    p.run_steps(2);
+    link(&mut p);
     start(&mut p);
     p.get_by_label_contains("Not finished yet");
     p.get_by_label_contains("study001/series001/00001.dcm");
@@ -901,6 +1262,87 @@ fn copies_are_only_finished_after_a_look() {
     p.get_by_label_contains("Text that is burned into the pixels is not removed");
     let names: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
     assert_eq!(names.len(), 1);
+}
+
+#[test]
+fn copies_get_names_of_the_user_and_come_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    p.set_size(egui::vec2(1400.0, 1600.0));
+    let studies = ["EX-2000", "EX-2001"].map(|id| study_of(&mut p, id));
+    let before = app(&mut p).library().unwrap().studies(&Default::default());
+    let before = before.unwrap().total;
+    let command = Command::Anonymize(studies.to_vec());
+    app(&mut p).request(Request::To(Kind::Pacs, command));
+    p.run_steps(3);
+    p.get_by_label("Give the patients names and IDs of your choice")
+        .click();
+    p.run_steps(2);
+    until(&mut p, "patients", |a| desk(a).export.settled());
+    p.run_steps(2);
+    for n in 1..=2 {
+        p.get_by_label(&format!("New ID of patient {n}"));
+    }
+    // The same patient, so refused before anything is written.
+    with_desk(&mut p, |d, _| {
+        d.export.names.patients[1].id = "EX-2000".into()
+    });
+    let out = folder.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    with_desk(&mut p, |d, _| d.export.picked(Purpose::ExportFolder, &out));
+    p.run_steps(2);
+    p.get_by_label("Make the copies").click();
+    p.run_steps(2);
+    p.get_by_label_contains("Line 2: this is the name or ID of a patient");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+
+    p.get_by_label("Number them").click();
+    p.get_by_label("Import the copies into the library afterwards")
+        .click();
+    p.run_steps(2);
+    p.get_by_label("Make the copies").click();
+    p.run_steps(2);
+    until(&mut p, "export", |a| desk(a).export.settled());
+    with_desk(&mut p, |d, cx| {
+        assert!(!d.export.may_finish());
+        d.export.looked = true;
+        d.export.finish(&d.common, cx);
+    });
+    let found = |a: &App| {
+        let all = a.library().unwrap().studies(&Default::default()).unwrap();
+        let mine = all
+            .rows
+            .iter()
+            .filter(|r| r.patient_id.starts_with("Case "));
+        (all.total, mine.count())
+    };
+    until(&mut p, "import", |a| found(a) == (before + 2, 2));
+}
+
+#[test]
+fn choices_for_copies_are_kept_by_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    let study = study_of(&mut p, "EX-2000");
+    app(&mut p).request(Request::To(Kind::Pacs, Command::Anonymize(vec![study])));
+    p.run_steps(4);
+    p.get_by_label("Age, sex, size and weight").click();
+    p.run_steps(2);
+    p.get_by_label("Name of the choices").focus();
+    p.run_steps(2);
+    p.event(egui::Event::Text("Trial".into()));
+    p.run_steps(2);
+    p.get_by_label("Save these choices").click();
+    p.run_steps(2);
+    assert_eq!(app(&mut p).settings_mut().pacs.copies[0].name, "Trial");
+    for (choice, kept) in [("The basic profile", false), ("Trial", true)] {
+        p.get_by_label("Saved choices").click();
+        p.run_steps(3);
+        p.get_by_label(choice).click();
+        p.run_steps(3);
+        let export = &desk(app(&mut p)).export;
+        assert_eq!(export.profile.retain_patient_characteristics, kept);
+    }
 }
 
 #[test]
@@ -980,6 +1422,51 @@ fn studies_are_sent_from_the_study_list() {
         let send = desk(a).send.as_ref();
         send.is_some_and(|s| s.found == Some((1, 6)))
     });
+}
+
+#[test]
+fn only_the_selected_series_are_sent() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = Other::start(None);
+    let mut p = program(folder.path(), &[other.node("Ward")]);
+    let library = app(&mut p).library().unwrap().clone();
+    let studies = library.studies(&StudyQuery::default()).unwrap().rows;
+    let study = studies.iter().find(|s| s.series_count > 1).unwrap().id;
+    let all = library.series(study).unwrap();
+    let place = (0..studies.len() as u32).find(|i| {
+        let row = app(&mut p).browser.row(*i);
+        row.unwrap().id == study
+    });
+    app(&mut p)
+        .browser
+        .select_series(place.unwrap(), study, all[0].id, false);
+    p.run_steps(3);
+    until(&mut p, "series", |a| a.browser.idle());
+    // The button of the toolbar is about the line that is selected, too.
+    p.get_all_by_label("Actions").next().unwrap().click();
+    p.run_steps(3);
+    p.get_by_label("Selected series").click();
+    p.run_steps(3);
+    p.get_by_label("Send series…").click();
+    p.run_steps(3);
+    let files = u64::from(all[0].image_count);
+    until(&mut p, "dialog", |a| {
+        let send = desk(a).send.as_ref();
+        send.is_some_and(|s| s.found == Some((1, files)) && s.contents.is_some())
+    });
+    p.run_steps(4);
+    p.get_by_label("Only these series are sent, and not the rest of the study.");
+    assert_eq!(other.images(), 0);
+    p.get_by_label("Send 1 series to Ward").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.first().is_some_and(|j| j.counts.is_complete())
+    });
+    assert_eq!(u64::from(other.images()), files);
+    // It is the one that was used last, like after sending studies.
+    let last = app(&mut p).settings_mut().pacs.last_sent.clone();
+    assert_eq!(last.unwrap().port, other.port);
 }
 
 #[test]

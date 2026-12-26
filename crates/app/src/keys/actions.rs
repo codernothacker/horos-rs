@@ -45,7 +45,7 @@ const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Entries of the menu bar without a key in this program: the menus that they are in, and
 /// their name there. Only words of the program, as names of studies are in menus as well.
-pub const FUNCTIONS: [(&str, &[&str], &str); 33] = [
+pub const FUNCTIONS: [(&str, &[&str], &str); 34] = [
     ("menu.patient.next", &["2D Viewer"], "Next Patient"),
     ("menu.patient.before", &["2D Viewer"], "Previous Patient"),
     ("menu.mpr", &["3D Viewer"], "3D MPR"),
@@ -129,6 +129,11 @@ pub const FUNCTIONS: [(&str, &[&str], &str); 33] = [
         "Import Pictures, PDF or NIfTI\u{2026}",
     ),
     ("menu.databases", &["File"], "Databases\u{2026}"),
+    (
+        "menu.query_patient",
+        &["Network"],
+        "Query this patient on the PACS\u{2026}",
+    ),
     (
         "menu.auto_query",
         &["Network"],
@@ -564,6 +569,20 @@ const FIXED: &[(Scope, &str, Line)] = &[
         ("list.open", "Open", &[(NONE, Key::Enter)]),
     ),
     (
+        Scope::List,
+        "List of studies",
+        ("list.comment", "Write the comment", &[(NONE, Key::F2)]),
+    ),
+    (
+        Scope::List,
+        "List of studies",
+        (
+            "list.results",
+            "Retrieve the selected results of a search",
+            &[(NONE, Key::Space)],
+        ),
+    ),
+    (
         Scope::Viewer,
         "View",
         (
@@ -673,6 +692,39 @@ fn all() -> Vec<Action> {
     }
     all
 }
+
+const PLAIN_SHIFT: Modifiers = Modifiers::SHIFT;
+
+/// The viewer with the keys that Horos has when it is new. What has lost its key to one of them
+/// has the same one with Shift, and the rest keeps the usual keys. Tab, for the next kind of
+/// text, goes through the controls on Windows.
+pub const AS_IN_HOROS: &[(&str, (Modifiers, Key))] = &[
+    ("window.file", (NONE, Key::Backtick)),
+    ("window.full", (NONE, Key::Num0)),
+    ("mouse.window", (NONE, Key::W)),
+    ("mouse.move", (NONE, Key::M)),
+    ("mouse.zoom", (NONE, Key::Z)),
+    ("mouse.rotate", (NONE, Key::I)),
+    ("roi.oval", (NONE, Key::E)),
+    ("roi.arrow", (NONE, Key::Q)),
+    ("roi.open_polygon", (NONE, Key::O)),
+    ("roi.closed_polygon", (NONE, Key::C)),
+    ("roi.point", (NONE, Key::P)),
+    ("roi.repulsor", (NONE, Key::R)),
+    ("roi.select", (NONE, Key::S)),
+    ("status.none", (NONE, Key::Comma)),
+    ("status.unread", (NONE, Key::Period)),
+    ("status.reviewed", (NONE, Key::Slash)),
+    ("status.dictated", (NONE, Key::Backslash)),
+    ("magnifier", (PLAIN_SHIFT, Key::Z)),
+    ("invert", (PLAIN_SHIFT, Key::I)),
+    ("roi.eraser", (PLAIN_SHIFT, Key::E)),
+    ("roi.rectangle", (PLAIN_SHIFT, Key::Q)),
+    ("overlays", (PLAIN_SHIFT, Key::O)),
+    ("key_image.before", (PLAIN_SHIFT, Key::P)),
+    ("reset", (PLAIN_SHIFT, Key::R)),
+    ("smooth", (PLAIN_SHIFT, Key::S)),
+];
 
 /// The groups in the order of the list.
 pub const GROUPS: [&str; 11] = [
