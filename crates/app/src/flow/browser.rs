@@ -513,6 +513,10 @@ impl Step for Scroll {
 pub struct Narrow(pub f32);
 
 impl Step for Narrow {
+    fn resizes(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("width-{:.0}", self.0)
     }

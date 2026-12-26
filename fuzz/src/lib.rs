@@ -15,7 +15,11 @@ use viewer_video::{Codec, Container, Film, FilmInfo, FilmStream, Limits};
 /// file name, part of the message, and the number of the finding in README.md.
 /// They are left out so that the search goes on behind them. If one of them is
 /// not caught, the target still fails.
-const KNOWN: &[(&str, &str, &str)] = &[];
+const KNOWN: &[(&str, &str, &str)] = &[(
+    "tiff-0.11.3/src/decoder/image.rs",
+    "attempt to multiply with overflow",
+    "7",
+)];
 
 /// Call at the start of a target. A panic then ends the process also where our
 /// code catches it, except for the known ones.
