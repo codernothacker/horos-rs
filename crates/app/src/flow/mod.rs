@@ -23,6 +23,7 @@ mod guest;
 mod hand;
 mod handout;
 mod handover;
+mod hands3d;
 mod home;
 mod images;
 mod measure;
@@ -531,6 +532,7 @@ impl Flow {
             FlowPart::Bodies3d => space3d::bodies(),
             FlowPart::Beat3d => beat3d::steps(),
             FlowPart::Appearance3d => space3d::appearance(),
+            FlowPart::Hands3d => hands3d::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),

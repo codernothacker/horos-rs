@@ -1,4 +1,4 @@
-//! For the parts `space3d`, `bodies3d`, `beat3d` and `appearance3d` of the flow. Studies are numbered from 4600.
+//! For the parts `space3d`, `bodies3d`, `beat3d`, `appearance3d` and `hands3d` of the flow. Studies are numbered from 4600.
 //!
 //! - 4600 "Bones": a soft body with two hard balls at different depths, and a rod between them.
 //!   How far they are apart is known, also in depth.

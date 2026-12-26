@@ -32,6 +32,7 @@ mod turns;
 pub mod ui;
 pub mod window;
 
+pub use draw::Drag;
 pub use scene::{PhaseState, Scene, Show, position};
 pub use window::{Adding, Stage, Window};
 
