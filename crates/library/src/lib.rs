@@ -43,6 +43,7 @@ mod library;
 mod measure;
 mod merge;
 mod model;
+mod objects;
 mod parse;
 mod pipeline;
 mod rebuild;
@@ -70,6 +71,7 @@ pub use import::{
 pub use inner::FilesHeld;
 pub use library::Library;
 pub use model::*;
+pub use objects::ObjectRow;
 pub use rebuild::Rebuilt;
 pub use recode::{LeftAlone, RecodeReport, RecodeStopped, Recoder};
 pub use table::{Separator, table_row};
