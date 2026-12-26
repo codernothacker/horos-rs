@@ -764,14 +764,15 @@ fn about(ui: &mut Ui, scene: &mut Scene, m: &SpaceMeasure, f: &Frame) {
         let far = depth(&sight.reach[end]);
         if far > 0.0 {
             let near = sight.reach[end].map(|p| scene.image_name(scene.volume.image_at(p)));
+            let far = crate::length::short(far);
             let mut text = match sight.projection {
                 true => format!(
-                    "A projection does not show depth: what looks the same lies up to {far:.1} \
-                     mm apart in the line of sight"
+                    "A projection does not show depth: what looks the same lies up to {far} apart in \
+                     the line of sight"
                 ),
                 false => format!(
-                    "What is seen here is transparent, and reaches over {far:.1} mm in the line \
-                     of sight"
+                    "What is seen here is transparent, and reaches over {far} in the line of \
+                     sight"
                 ),
             };
             if near[0] != near[1] {

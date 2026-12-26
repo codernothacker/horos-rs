@@ -11,7 +11,7 @@ use crate::app::App;
 use crate::testing::make_test_data::volume3d as data;
 use crate::testing::{Program, app, texts, tool, until};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Rect};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use viewer_library::{SpaceMeasure, StudyId};
 use viewer_render::ViewFrom;
 use viewer_types::Vec3;
@@ -228,6 +228,13 @@ fn an_end_that_is_not_certain_says_so() {
         p.query_by_label("The length is between 3.00 cm and 5.00 cm.")
             .is_some()
     );
+    // The same depths in words, in the same unit as on the picture.
+    let sight = "line of sight";
+    assert!(p.query_all_by_label_contains(sight).count() > 0);
+    for depth in p.query_all_by_label_contains(sight) {
+        let text = depth.accesskit_node().label().unwrap_or_default();
+        assert!(text.contains(" cm ") && !text.contains(" mm "), "{text}");
+    }
 }
 
 fn scene_end(x: f64) -> End {
