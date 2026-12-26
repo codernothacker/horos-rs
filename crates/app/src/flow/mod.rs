@@ -13,6 +13,7 @@ mod contours;
 mod cpr;
 mod data;
 mod databases;
+mod documents;
 mod fly;
 mod formats;
 mod fused3d;
@@ -536,6 +537,7 @@ impl Flow {
             FlowPart::Contours => contours::steps(),
             FlowPart::Shutter => shutter::steps(),
             FlowPart::Pet => pet::steps(),
+            FlowPart::Documents => documents::steps(),
             FlowPart::Grow => grow::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),

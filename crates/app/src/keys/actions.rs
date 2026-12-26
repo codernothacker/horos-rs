@@ -269,6 +269,7 @@ const EVERYWHERE: &[Line] = &[
     ("print", "Print\u{2026}", &[(COMMAND, Key::P)]),
     ("report", "Open Report\u{2026}", &[(SHIFT, Key::O)]),
     ("meta_data", "Meta-Data\u{2026}", &[(SHIFT, Key::I)]),
+    ("documents", crate::documents::NAME, &[]),
     ("workspace.save", "Save Workspace State\u{2026}", &[]),
     ("workspace.load", "Load Workspace State\u{2026}", &[]),
     ("settings", "Settings\u{2026}", &[(COMMAND, Key::Comma)]),

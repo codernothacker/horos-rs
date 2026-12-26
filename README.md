@@ -34,6 +34,8 @@ Arm64 are attached to the runs of `installer.yml`.
 - Shutters: what a file wants to be covered is covered, on the screen, on paper, on films, in
   pictures and in the web pages, and says so; or you cover what is around a ROI. The values stay.
   MPR, curved MPR and 3D are made of all values, also those below a shutter, and do not say so
+- Structured reports of other programs as text with headings, values and units, to copy, and with
+  ways to the images that they name, unless those are of another patient
 - PET: with which window in SUV, which colours and which opacity it begins, also as in Horos
 - How it looks is up to you: hanging protocols, workspaces that bring back what was open for a
   patient, keys, colour and opacity tables, windows, and the places of the texts on the images

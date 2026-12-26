@@ -96,6 +96,7 @@ pub enum FlowPart {
     Shutter,
     /// The settings for PET, and two series in one image.
     Pet,
+    Documents,
     /// Growing and changing pixels in all phases of a series.
     Grow,
     /// The steps of a file.
@@ -287,6 +288,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "contours" => FlowPart::Contours,
                         "shutter" => FlowPart::Shutter,
                         "pet" => FlowPart::Pet,
+                        "documents" => FlowPart::Documents,
                         "grow" => FlowPart::Grow,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,

@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [albums, attributes, bounded, codecs, deid, dicom_file, fetch_http, fetch_zip,
+        target: [albums, attributes, bounded, codecs, deid, dicom_file, documents, fetch_http, fetch_zip,
           library_import, media, net_answers, net_client, net_server, nifti, nodes, pictures, plugin,
           roi_archive, roi_read, roi_xml,
           settings, structures, transcode,

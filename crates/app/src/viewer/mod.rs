@@ -206,6 +206,8 @@ pub struct StudyView {
     before: Vec<(u64, Kept)>,
     /// The image to show when this request is answered.
     jump: Option<(u64, roi::Place)>,
+    /// An image to show as soon as the series are known.
+    image_soon: Option<(SeriesId, roi::Place)>,
     /// To be shown when the study has been read.
     saved: Option<SavedView>,
     /// Drawn in this frame.
@@ -349,6 +351,7 @@ impl StudyView {
             following: None,
             before: Vec::new(),
             jump: None,
+            image_soon: None,
             saved: None,
             drawn: false,
             volumes: fusion::Volumes::new(),
@@ -640,6 +643,11 @@ impl StudyView {
             let frames = library.frame_entries(id).map_err(|e| e.to_string());
             bus.send(Message::View(view, Answer::Frames(request, frames)));
         });
+    }
+
+    /// As soon as the series are known: a document has led to it.
+    pub fn show_image_soon(&mut self, series: SeriesId, place: roi::Place) {
+        self.image_soon = Some((series, place));
     }
 
     /// Where it is shown already, else in the active tile.
@@ -949,7 +957,10 @@ impl StudyView {
                 .resizable(false)
                 .show(ui, |ui| self.rois.list(ui));
         }
-        if let Some((series, place)) = self.rois.take_jump() {
+        let soon = self
+            .image_soon
+            .take_if(|_| self.row.is_some() && !self.series.is_empty());
+        if let Some((series, place)) = self.rois.take_jump().or(soon) {
             self.show_image(series, place, cx.services);
         }
         if self.rois.has_notices() {

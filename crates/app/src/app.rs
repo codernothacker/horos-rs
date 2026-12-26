@@ -2422,6 +2422,13 @@ impl App {
             R::OpenStudy(study, series) => {
                 self.open(study, series);
             }
+            R::OpenImage(study, series, place) => {
+                if let Some(id) = self.open(study, None)
+                    && let Some(view) = self.views.get_mut(&id.0)
+                {
+                    view.show_image_soon(series, place);
+                }
+            }
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
             R::StudyChanged(study) => self.study_changed(study),

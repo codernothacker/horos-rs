@@ -3,6 +3,7 @@
 
 use super::split::{self, divider, part};
 use super::{Answer, Browser, BrowserContext, Request, View, words};
+use crate::documents;
 use crate::look::{self, DIM, INK, WARN, Weight};
 use crate::roi::is_roi_series;
 use crate::tasks::{Bus, Message, Services};
@@ -242,6 +243,10 @@ impl Browser {
                 self.series_selected = [series.id].into();
                 self.looked = Some(series.id);
             }
+            if cell.double_clicked() && documents::may_have(series) {
+                cx.services
+                    .ask(documents::ask(series.study, Some(series.id)));
+            }
             if cell.double_clicked() && series.frame_count > 0 && !is_roi_series(series) {
                 self.open(series.study, Some(series.id), &mut cx.requests);
             }
@@ -472,6 +477,7 @@ fn series_cell(
     under_name(ui, rect, &below, ink);
     let instead = match series.frame_count {
         _ if is_rois => "ROIs",
+        0 if documents::may_have(series) => "Document",
         0 => "No images",
         _ if view.failed => "No preview",
         _ => "",

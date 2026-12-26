@@ -12,7 +12,7 @@ use crate::look::widgets::{self, plain, round, segment};
 use crate::look::{self, DIM, Glyph, INK, SMALL, Size, Weight, text};
 use crate::roi;
 use crate::toolbar::floating::{notes_height, show_notes};
-use crate::{feature, overflow, toolbar};
+use crate::{documents, feature, overflow, toolbar};
 use eframe::egui::{
     self, Align2, Area, Color32, Context, Id, Margin, Order, Popup, PopupCloseBehavior, Pos2, Rect,
     Role, ScrollArea, Sense, Stroke, TextStyle, Ui, WidgetInfo, pos2, vec2,
@@ -629,6 +629,10 @@ impl StudyView {
                     if roi::is_roi_series(s) {
                         response.on_hover_text("ROIs of this study. They are shown on its images.");
                         continue;
+                    }
+                    if documents::may_have(s) && response.clicked() {
+                        let request = documents::ask(self.study, Some(s.id));
+                        cx.services.ask(request);
                     }
                     if s.frame_count == 0 {
                         continue;

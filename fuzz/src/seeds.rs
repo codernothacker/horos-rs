@@ -53,6 +53,7 @@ fn main() {
     };
     images(&mut out);
     attributes(&mut out);
+    documents(&mut out);
     network(&mut out);
     rois(&mut out);
     dicomdir(&mut out);
@@ -399,6 +400,47 @@ fn attributes(out: &mut Out) {
         let file = set.file(EXPLICIT);
         // Without preamble, "DICM" and the transfer syntax.
         out.choice("attributes", choice, &file[132 + 8 + 20..]);
+    }
+}
+
+/// A report with headings in each other, a measurement, a code and an image.
+fn documents(out: &mut Out) {
+    let code = |meaning: &str| {
+        vec![
+            DataSet::default()
+                .text(0x0008_0100, "SH", "1")
+                .text(0x0008_0102, "SH", "99TEST")
+                .text(0x0008_0104, "LO", meaning),
+        ]
+    };
+    let item = |kind: &str, name: &str| {
+        DataSet::default()
+            .text(0x0040_A010, "CS", "CONTAINS")
+            .text(0x0040_A040, "CS", kind)
+            .seq(0x0040_A043, code(name))
+    };
+    let measured = DataSet::default()
+        .seq(0x0040_08EA, code("mm"))
+        .text(0x0040_A30A, "DS", "12.5");
+    let image = DataSet::default()
+        .text(0x0008_1150, "UI", "1.2.840.10008.5.1.4.1.1.2")
+        .text(0x0008_1155, "UI", "2.25.7")
+        .text(0x0008_1160, "IS", "2\\5");
+    let items = vec![
+        item("TEXT", "Finding").text(0x0040_A160, "UT", "Two\r\nlines"),
+        item("NUM", "Diameter").seq(0x0040_A300, vec![measured]),
+        item("CODE", "Side").seq(0x0040_A168, code("Left")),
+        item("IMAGE", "Source").seq(0x0008_1199, vec![image]),
+    ];
+    let inner = item("CONTAINER", "Findings").seq(0x0040_A730, items);
+    for set in [
+        DataSet::default()
+            .text(0x0040_A493, "CS", "VERIFIED")
+            .seq(0x0040_A730, vec![inner.clone(), inner.clone()]),
+        DataSet::default().seq(0x0040_A730, vec![item("CONTAINER", "A").seq(0x0040_A730, vec![inner])]),
+    ] {
+        let file = set.file(EXPLICIT);
+        out.put("documents", &file[132 + 8 + 20..]);
     }
 }
 

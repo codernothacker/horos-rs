@@ -10,11 +10,12 @@ use crate::arrange::workspaces::Opened;
 use crate::browser::{self, Activity};
 use crate::look::search;
 use crate::mpr::look::SavedLook;
+use crate::roi::Place;
 use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::fusion::other_patient;
 use crate::viewer::{SavedView, ViewId};
-use crate::{mail, metadata, movie};
+use crate::{documents, mail, metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
@@ -67,6 +68,7 @@ features! {
     Migrate, migrate: crate::migrate::Migrate;
     Movie, movie: crate::movie::Movie;
     MetaData, meta_data: crate::metadata::MetaData;
+    Documents, documents: crate::documents::Documents;
     Web, web: crate::web::Web;
     Mail, mail: crate::mail::Mail;
     Plugins, plugins: crate::plugins::Plugins;
@@ -209,6 +211,8 @@ pub struct FeatureContext<'a> {
 pub enum Request {
     /// Or shows the study when it is open already.
     OpenStudy(StudyId, Option<SeriesId>),
+    /// Shows this image in the view of its study, and opens that when there is none.
+    OpenImage(StudyId, SeriesId, Place),
     /// The study list reads the library again.
     LibraryChanged,
     /// Files and folders, as they are.
@@ -361,6 +365,8 @@ pub enum Command {
         image: Option<ImageId>,
         view: Option<ViewId>,
     },
+    /// The structured reports of a study as text, beginning with those of a series.
+    Documents(StudyId, Option<SeriesId>),
     /// The reports of a study, and the way to a new one.
     Reports(StudyId),
     /// Shows the panel of a plug-in, over the images of a view or as a tab.
@@ -434,6 +440,12 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
         }
     }
     if let [one] = series
+        && documents::may_have(one)
+        && ui.button(documents::NAME).clicked()
+    {
+        services.ask(documents::ask(one.study, Some(one.id)));
+    }
+    if let [one] = series
         && ui.button("Meta-Data\u{2026}").clicked()
     {
         services.ask(metadata::ask(one.study, Some(one.id)));
@@ -479,6 +491,13 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
         && let [study] = studies
     {
         services.ask(Request::To(Kind::Report, Command::Reports(*study)));
+    }
+    let hint = "Structured reports of other programs, as text";
+    let read = ui.add_enabled(studies.len() == 1, Button::new(documents::NAME));
+    if read.on_hover_text(hint).clicked()
+        && let [study] = studies
+    {
+        services.ask(documents::ask(*study, None));
     }
     if ui
         .add_enabled(studies.len() == 1, Button::new("Meta-Data\u{2026}"))

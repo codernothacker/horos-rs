@@ -300,7 +300,7 @@ impl Dicom {
     }
 }
 
-fn text(vr: &str, value: &str) -> Vec<u8> {
+pub fn text(vr: &str, value: &str) -> Vec<u8> {
     let mut bytes = value.as_bytes().to_vec();
     if bytes.len() % 2 == 1 {
         bytes.push(if vr == "UI" { 0 } else { b' ' });

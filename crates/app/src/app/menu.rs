@@ -8,7 +8,7 @@ use crate::keys::{self, Scope};
 use crate::look::search::{self, Answer, Search};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{arrange, mail, metadata, movie, pacs, plugins, theme, toolbar, web};
+use crate::{arrange, documents, mail, metadata, movie, pacs, plugins, theme, toolbar, web};
 use eframe::egui::{self, Button, Margin, MenuBar, Ui, ViewportCommand, ViewportId};
 use viewer_library::{SeriesId, StudyId};
 
@@ -28,6 +28,7 @@ enum Act {
     Tiff,
     Raw,
     MetaData,
+    Documents,
     Burn,
     Anonymize,
     Delete,
@@ -44,7 +45,7 @@ enum Act {
 
 impl Act {
     /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
-    const KEYS: [(Self, &str); 23] = [
+    const KEYS: [(Self, &str); 24] = [
         (Self::ShowDatabase, "database"),
         (Self::Import, "import"),
         (Self::Query, "query"),
@@ -62,6 +63,7 @@ impl Act {
         (Self::Print, "print"),
         (Self::Report, "report"),
         (Self::MetaData, "meta_data"),
+        (Self::Documents, "documents"),
         (Self::SaveWorkspace, "workspace.save"),
         (Self::LoadWorkspace, "workspace.load"),
         (Self::Settings, "settings"),
@@ -378,7 +380,9 @@ impl App {
             | Act::Raw
             | Act::Burn
             | Act::Anonymize => open && studies() > 0,
-            Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff => open && studies() == 1,
+            Act::Print | Act::Report | Act::Documents | Act::Jpeg | Act::Png | Act::Tiff => {
+                open && studies() == 1
+            }
             Act::MetaData => match front.view.and_then(|id| self.views.get(&id.0)) {
                 Some(view) => view.meta_data().is_some(),
                 None => open && studies() == 1,
@@ -446,6 +450,11 @@ impl App {
                     let shown = self.browser.shown_series();
                     let shown = shown.filter(|s| s.study == study).map(|s| s.id);
                     self.ask(metadata::ask(study, shown));
+                }
+            }
+            Act::Documents => {
+                if let [study] = studies[..] {
+                    self.ask(documents::ask(study, None));
                 }
             }
             Act::Burn => self.ask(to(Kind::Media, Command::Burn(studies))),
@@ -569,6 +578,7 @@ impl App {
         }
         self.entry(ui, "Delete Selected Exam…", Act::Delete, front);
         self.entry(ui, "Meta-Data…", Act::MetaData, front);
+        self.entry(ui, documents::NAME, Act::Documents, front);
         let some = front.is_list() && !self.browser.selected().is_empty();
         ui.add_enabled_ui(some, |ui| {
             search::sub(ui, "Selected Exam", |ui| {

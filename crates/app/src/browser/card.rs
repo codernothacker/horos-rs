@@ -37,6 +37,7 @@ pub fn series_thumbnail(
     }
     let instead = match series.frame_count {
         _ if is_rois => "ROIs",
+        0 if crate::documents::may_have(series) => "Document",
         0 => "No images",
         _ if view.failed => "No preview",
         _ => "",

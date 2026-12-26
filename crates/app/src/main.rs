@@ -14,6 +14,7 @@ mod control;
 mod cpr;
 mod databases;
 mod desktop;
+mod documents;
 mod feature;
 mod films;
 mod flow;

@@ -28,6 +28,7 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `dicom_file` | files: header, frames, all codecs |
 | `codecs` | compressed frames, with a header that fits them |
 | `attributes` | overlays, tables, text, values of all kinds |
+| `documents` | structured reports of other programs as text |
 | `transcode` | images that are converted before they are sent |
 | `net_server` | an association with the SCP, from the first byte |
 | `net_answers` | searches and retrieves of other nodes, and what is searched for |

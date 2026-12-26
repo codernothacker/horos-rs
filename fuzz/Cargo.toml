@@ -167,6 +167,11 @@ path = "targets/web.rs"
 test = false
 
 [[bin]]
+name = "documents"
+path = "targets/documents.rs"
+test = false
+
+[[bin]]
 name = "nifti"
 path = "targets/nifti.rs"
 test = false

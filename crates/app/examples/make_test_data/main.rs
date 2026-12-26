@@ -14,6 +14,7 @@ pub mod compare;
 pub mod contours;
 pub mod cpr;
 pub mod dicom;
+pub mod documents;
 pub mod fly;
 pub mod grow;
 pub mod media;
@@ -77,6 +78,7 @@ fn main() {
         Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
         Some("contours") => Some(contours::make(&folder)),
         Some("shutter") => Some(shutter::make(&folder)),
+        Some("documents") => Some(documents::make(&folder)),
         Some("grow") => Some(grow::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,

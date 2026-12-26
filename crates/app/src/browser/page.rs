@@ -4,6 +4,7 @@
 use super::names::{Name, name};
 use super::patients::{facts, title};
 use super::{Browser, BrowserContext, Request, dates, split, words};
+use crate::documents;
 use crate::feature::{self, Command, Kind};
 use crate::hero::{Hero, Seen};
 use crate::look::widgets::{self, Moment};
@@ -469,6 +470,7 @@ impl Browser {
         };
         let instead = match series.frame_count {
             _ if rois => "ROIs",
+            0 if documents::may_have(series) => "Document",
             0 => "No images",
             _ if view.failed => "No preview",
             _ => "",
@@ -511,6 +513,10 @@ impl Browser {
         if card.secondary_clicked() && !on {
             self.series_selected = [series.id].into();
             self.looked = Some(series.id);
+        }
+        if card.double_clicked() && documents::may_have(series) {
+            let request = documents::ask(series.study, Some(series.id));
+            cx.services.ask(request);
         }
         if card.double_clicked() && series.frame_count > 0 && !rois {
             self.open(series.study, Some(series.id), &mut cx.requests);
