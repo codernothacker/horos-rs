@@ -111,7 +111,7 @@ fn images_without_a_true_size_say_so() {
     let folder = tempfile::tempdir().unwrap();
     let (mut p, _) = start(folder.path());
     for (name, words) in [
-        ("At the detector", "at the detector"),
+        ("At the detector", "enlarged by an unknown factor"),
         ("Without a size", "does not say how large"),
     ] {
         show(&mut p, name);

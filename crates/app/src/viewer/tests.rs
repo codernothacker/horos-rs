@@ -563,6 +563,7 @@ fn corner_text_never_meets() {
                             ..Settings::default()
                         },
                         repeated: false,
+                        phase: None,
                         probe: Some("(3, 4)  1234.5 HU".into()),
                         more: Vec::new(),
                         taken: Vec::new(),

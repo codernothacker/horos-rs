@@ -3,7 +3,7 @@
 
 use super::monitor::{self, Monitor};
 use super::tile::Content;
-use super::{StudyView, ViewContext, ViewRequest};
+use super::{StudyView, Tile, ViewContext, ViewRequest};
 use crate::tasks::{Bus, Message};
 use crate::theme;
 use eframe::egui::{self, Key, RichText, Sense, TextEdit, Ui, vec2};
@@ -77,6 +77,8 @@ pub(super) struct TrueSize {
     sheet: Option<Sheet>,
 }
 
+/// The beginning of the reason why an image has no true size.
+const REFUSED: &str = "No true size:";
 /// For how long the monitor counts as the same, in seconds, while the window stays.
 const AGAIN: f64 = 1.0;
 /// The square of the sheet, in pixels of the monitor.
@@ -95,11 +97,23 @@ impl TrueSize {
 
 impl StudyView {
     pub fn ask_true_size(&mut self) {
-        self.true_size.wanted = self.active().is_some();
+        // Also for a series that is still being opened.
+        self.true_size.wanted = matches!(
+            self.tiles.get(self.active),
+            Some(Tile::Waiting(..) | Tile::Open(_))
+        );
+        if self.no_true_size().is_some() {
+            self.problem = None;
+        }
     }
 
     pub fn is_measuring(&self) -> bool {
         self.true_size.sheet.is_some()
+    }
+
+    /// Why the last image that was asked for has no true size.
+    pub fn no_true_size(&self) -> Option<&str> {
+        self.problem.as_deref().filter(|p| p.starts_with(REFUSED))
     }
 
     /// Types what a ruler shows on a monitor with pixels of `mm`. Not before the sheet was drawn.
@@ -201,6 +215,8 @@ impl StudyView {
 
     fn begin_true_size(&mut self, monitor: &Monitor, pixel: Result<Pixel, MonitorDoubt>, ui: &Ui) {
         let Some(content) = self.active_mut() else {
+            let tile = self.tiles.get(self.active);
+            self.true_size.wanted = matches!(tile, Some(Tile::Waiting(..)));
             return;
         };
         let Some(header) = content.header_of(content.viewport.state().frame) else {
@@ -214,7 +230,7 @@ impl StudyView {
         });
         let result = shown(&header, known);
         match (result, pixel) {
-            (Err(why), _) => self.problem = Some(format!("No true size: {why}")),
+            (Err(why), _) => self.problem = Some(format!("{REFUSED} {why}")),
             (Ok(_), Err(doubt)) => {
                 self.true_size.wanted = true;
                 self.true_size.sheet.get_or_insert_with(|| Sheet {

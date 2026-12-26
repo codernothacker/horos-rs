@@ -185,6 +185,8 @@ pub struct ImageText<'a> {
     pub settings: &'a Settings,
     /// Several images of a series side by side do not all repeat who and what it is.
     pub repeated: bool,
+    /// Which phase of a series in time, on every image.
+    pub phase: Option<String>,
     /// The value under the pointer.
     pub probe: Option<String>,
     /// Lines above the others at the bottom left.
@@ -297,6 +299,8 @@ impl ImageText<'_> {
             }
         }
         bottom_left.splice(0..0, self.more.iter().cloned());
+        let phase = self.phase.clone();
+        bottom_left.extend(phase.map(|text| AnnotationLine { text, rank: 0 }));
         // The value under the pointer comes last, so that the lines above it do not move.
         let probe = self.probe.as_ref();
         if let Some(text) = probe.filter(|_| !self.settings.graphic_only) {
@@ -460,6 +464,7 @@ impl ImageText<'_> {
         let state = self.viewport.state();
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
         lines.push((number, Weight::Semi, white));
+        lines.extend(self.phase.clone().map(|words| (words, Weight::Semi, white)));
         // A mammogram of the left breast has an "R" at one edge too, so this is on every image.
         let side = annotation_field(AnnotationField::Projection, &input);
         lines.extend(side.map(|words| (words, Weight::Semi, white)));
@@ -503,8 +508,11 @@ impl ImageText<'_> {
                 *inner.right_mut() -= self.right;
             }
             let place = align.anchor_size(align.pos_in_rect(&inner), galley.size());
-            let place = out.make_room(place, step, inner);
-            out.put(align.pos_in_rect(&place), align, galley, white);
+            let mut free = out.make_room(place, step, inner);
+            if !out.is_free(free) {
+                free = out.make_room(place, -step, inner);
+            }
+            out.put(align.pos_in_rect(&free), align, galley, white);
         }
 
         // The rest where nothing is.
@@ -576,6 +584,12 @@ impl ImageText<'_> {
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
         let at = inner.right_bottom() - vec2(self.right, 0.0);
         out.put(at, Align2::RIGHT_BOTTOM, line(&number, BODY, white), white);
+        if let Some(phase) = &self.phase {
+            let galley = line(phase, BODY, white);
+            let place = Align2::RIGHT_BOTTOM.anchor_size(at, galley.size());
+            let place = out.make_room(place, -1.0, inner);
+            out.put(place.right_bottom(), Align2::RIGHT_BOTTOM, galley, white);
+        }
         if !self.repeated {
             let day = line(&title.day, BODY, white);
             let at = pos2(inner.left() + 3.0, inner.bottom() - day.size().y / 2.0);

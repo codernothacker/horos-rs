@@ -1231,7 +1231,6 @@ impl Content {
         let phase = phase.filter(|_| self.key_images.phase().is_some());
         let time = self.key_images.time();
         let phase = phase.and_then(|p| time?.label(p));
-        more.extend(phase.map(|text| line(text, 0)));
         more.extend(self.true_size_text().map(|t| line(t.into(), 0)));
         if let Some(index) = shown {
             if self.key_images.is_key(index) {
@@ -1316,7 +1315,9 @@ impl Content {
             header: &o.frame.header,
             viewport,
             settings,
-            repeated: at > 0,
+            // All phases side by side are one series too: the tile that is used says it.
+            repeated: at > 0 || (self.held && !input.active),
+            phase,
             probe,
             more,
             taken,

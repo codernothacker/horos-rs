@@ -122,7 +122,6 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             layout: Some((1, 1)),
             name: "true-size-study".into(),
         }),
-        Box::new(Show("a-ct", &["Half millimetres"], None)),
         Box::new(Act {
             name: "monitor-is-measured",
             begin: |stage, app, ctx| {
@@ -166,10 +165,18 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(TrueSize("true-size", "Half millimetres")),
         Box::new(TrueSize("true-size-of-larger-pixels", "Millimetres")),
     ]);
-    steps.extend(widths(false));
+    // Another width fits the image, so it is asked again each time.
+    for width in widths(false) {
+        steps.push(width);
+        steps.push(Box::new(TrueSize("true-size-again", "Millimetres")));
+    }
     steps.extend([
-        Box::new(Refused("size-at-the-detector", "At the detector")) as Box<dyn Step>,
-        Box::new(Refused("no-size", "Without a size")),
+        Box::new(Refused(
+            "size-at-the-detector",
+            "At the detector",
+            "at the detector",
+        )) as Box<dyn Step>,
+        Box::new(Refused("no-size", "Without a size", "does not say")),
         Box::new(CloseStudy { then_all: false }),
     ]);
     steps
@@ -327,7 +334,7 @@ impl Step for TrueSize {
 }
 
 /// Images that have no true size keep the one they had.
-struct Refused(&'static str, &'static str);
+struct Refused(&'static str, &'static str, &'static str);
 
 impl Step for Refused {
     fn name(&self) -> String {
@@ -355,6 +362,10 @@ impl Step for Refused {
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         let content = content(stage, app, 0)?;
         expect("text", &[content.true_size_text()], &[None])?;
+        let why = stage.view(app).and_then(StudyView::no_true_size);
+        if !why.is_some_and(|w| w.contains(self.2)) {
+            return Err(format!("the reason is {why:?}"));
+        }
         let fits = content.viewport.state().zoom == Zoom::Fit;
         expect("fits", &[fits], &[true])
     }

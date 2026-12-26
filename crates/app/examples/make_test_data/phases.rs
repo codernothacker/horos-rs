@@ -110,7 +110,7 @@ fn known_square(pixels: usize, side: usize) -> Canvas {
     let mut c = Canvas::new(pixels, pixels, 60.0);
     let from = (pixels - side) / 2;
     c.square(from, from, side, 800.0);
-    c.text("10 cm", from + side / 5, pixels / 2, side / 50, 200.0);
+    c.text("100", from + side / 5, pixels / 2, side / 50, 200.0);
     c
 }
 
