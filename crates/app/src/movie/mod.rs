@@ -4,6 +4,9 @@
 //! diagnostic use" are in all of them. Patients are only named when somebody asks for it, each
 //! time anew.
 
+mod capture;
+#[cfg(test)]
+mod capture_tests;
 mod files;
 mod page;
 #[cfg(test)]
@@ -16,7 +19,7 @@ use crate::tasks::{Post, Tasks};
 use crate::theme;
 use eframe::egui::Ui;
 use page::Step;
-pub use page::{Extent, MoviePage, Purpose, Shown};
+pub use page::{Extent, MoviePage, Pictures, Purpose, Shown};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -142,6 +145,18 @@ pub fn ask_images(study: StudyId, series: Option<SeriesId>, format: Format) -> R
     Request::To(Kind::Movie, command)
 }
 
+/// Pictures with their ROIs as DICOM images in the study: the key images and those with ROIs.
+pub fn ask_marked(study: StudyId, shown: Option<Box<Shown>>) -> Request {
+    let command = Command::Capture {
+        study,
+        series: None,
+        shown,
+        which: (Extent::Study, Pictures::KeysAndRois),
+        mark: false,
+    };
+    Request::To(Kind::Movie, command)
+}
+
 impl Movie {
     /// Before each frame: compares the films with the ROIs of the studies that are open.
     pub fn look_at_rois<'a>(
@@ -163,6 +178,7 @@ impl Feature for Movie {
 
     fn title(&self, tab: u32) -> String {
         match self.pages.get(&tab) {
+            Some(page) if page.is_for_study() => "Save as DICOM".into(),
             Some(page) if !page.is_movie() => "Export Images".into(),
             _ => self.name().into(),
         }
@@ -199,6 +215,7 @@ impl Feature for Movie {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let mark = matches!(command, Command::Capture { mark: true, .. });
         let (command, for_mail) = match command {
             Command::ForMail(command) => (*command, true),
             command => (command, false),
@@ -215,6 +232,13 @@ impl Feature for Movie {
                 shown,
                 format,
             } => (Purpose::Images(format), study, series, shown),
+            Command::Capture {
+                study,
+                series,
+                shown,
+                which,
+                ..
+            } => (Purpose::Study(which.0, which.1), study, series, shown),
             _ => return,
         };
         let Some((post, _)) = &self.mail else {
@@ -228,7 +252,7 @@ impl Feature for Movie {
         let mut page = MoviePage::new(
             self.last, purpose, study, series, shown, rois, post, writing, cx,
         );
-        page.for_mail = for_mail;
+        (page.for_mail, page.mark) = (for_mail, mark);
         self.pages.insert(self.last, page);
         let tab = FeatureTab(Kind::Movie, self.last);
         cx.services.ask(Request::Show(tab));

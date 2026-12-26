@@ -18,6 +18,7 @@ mod formats;
 mod fused3d;
 mod grow;
 mod guest;
+mod handout;
 mod handover;
 mod home;
 mod images;
@@ -524,6 +525,7 @@ impl Flow {
             FlowPart::Migrate => migrate::steps(),
             FlowPart::Metadata => metadata::steps(),
             FlowPart::Movie => movie::steps(),
+            FlowPart::Handout => handout::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
             FlowPart::Measure => measure::steps(restarts),

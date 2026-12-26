@@ -825,6 +825,32 @@ impl StudyView {
         }
     }
 
+    /// How the view shows its images, for pictures of the study.
+    pub fn shown_as(&mut self) -> Option<Box<crate::movie::Shown>> {
+        match self.movie(1.0)? {
+            feature::Command::Movie { shown, .. } => shown,
+            _ => None,
+        }
+    }
+
+    /// The image in front with its ROIs as a DICOM image in the study.
+    pub fn capture(&mut self, mark: bool) -> Option<feature::Command> {
+        match self.movie(1.0)? {
+            feature::Command::Movie {
+                study,
+                series,
+                shown,
+            } => Some(feature::Command::Capture {
+                study,
+                series: Some(series),
+                shown,
+                which: (crate::movie::Extent::Image, crate::movie::Pictures::Range),
+                mark,
+            }),
+            _ => None,
+        }
+    }
+
     /// Asks for all elements of that image. None without images.
     pub fn meta_data(&self) -> Option<feature::Command> {
         let (series, image) = self.front()?;

@@ -243,16 +243,8 @@ pub(crate) fn compose(
     true
 }
 
-/// What will be missing of the drawings of the user. The image is not read for this.
-pub(crate) fn unseen(
-    texts: &mut Typesetter,
-    rect: Rect,
-    picture: &Picture,
-    layout: &Layout,
-) -> Unseen {
-    if picture.marks.is_empty() {
-        return Unseen::default();
-    }
+/// The viewport with what the header says of the image.
+fn with_header(picture: &Picture) -> Viewport {
     let header = &*picture.header;
     let info = ImageInfo {
         size: [header.width, header.height],
@@ -264,9 +256,30 @@ pub(crate) fn unseen(
         usual: None,
         fractional: false,
     };
-    let viewport = picture
-        .viewport
-        .showing(picture.viewport.state().frame, info);
+    let frame = picture.viewport.state().frame;
+    picture.viewport.showing(frame, info)
+}
+
+/// As [`compose`] places the image. It is not read for this.
+pub(crate) fn seen(rect: Rect, picture: &Picture, layout: &Layout) -> Option<ViewTransform> {
+    let header = &*picture.header;
+    let scale = scale(header, layout.scaling);
+    let size = [rect.width, rect.height];
+    view(&with_header(picture), header, scale, size)
+}
+
+/// What will be missing of the drawings of the user. The image is not read for this.
+pub(crate) fn unseen(
+    texts: &mut Typesetter,
+    rect: Rect,
+    picture: &Picture,
+    layout: &Layout,
+) -> Unseen {
+    if picture.marks.is_empty() {
+        return Unseen::default();
+    }
+    let header = &*picture.header;
+    let viewport = with_header(picture);
     let scale = scale(header, layout.scaling);
     let Some(view) = view(&viewport, header, scale, [rect.width, rect.height]) else {
         return Unseen {

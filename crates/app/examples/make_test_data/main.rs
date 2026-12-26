@@ -16,6 +16,7 @@ pub mod cpr;
 pub mod dicom;
 pub mod fly;
 pub mod grow;
+pub mod handout;
 pub mod media;
 pub mod metadata;
 pub mod migrate;
@@ -76,6 +77,7 @@ fn main() {
         Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
         Some("contours") => Some(contours::make(&folder)),
         Some("grow") => Some(grow::make(&folder)),
+        Some("handout") => Some(handout::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

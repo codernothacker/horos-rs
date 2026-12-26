@@ -263,6 +263,21 @@ const EVERYWHERE: &[Line] = &[
         "Export to TIFF\u{2026}",
         &[(COMMAND.plus(Modifiers::ALT), Key::E)],
     ),
+    (
+        "dicom.picture",
+        "Save Image with ROIs as DICOM\u{2026}",
+        &[],
+    ),
+    (
+        "dicom.key",
+        "Save as DICOM SC and Mark as Key Image\u{2026}",
+        &[],
+    ),
+    (
+        "dicom.marked",
+        "Export ROI and Key Images as a DICOM Series\u{2026}",
+        &[],
+    ),
     ("mail", "Send by E-mail\u{2026}", &[]),
     ("burn", "Burn\u{2026}", &[]),
     ("anonymize", "Anonymize\u{2026}", &[]),

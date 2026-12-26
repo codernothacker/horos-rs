@@ -61,6 +61,8 @@ pub struct Collected {
     pub unreadable: usize,
     /// Which image each of the pictures is.
     pub places: Vec<Place>,
+    /// What makes each of the pictures, and its place there. None for those of the files.
+    pub made: Vec<Option<(Arc<Remade>, usize)>>,
     /// Number and description of each series.
     pub series: Vec<(Option<i32>, String)>,
     /// The images that cannot be read.
@@ -308,6 +310,9 @@ pub fn collect(
                         rois_here += rois.map_or(0, |r| r.count_on(image, frame));
                     }
                     collected.places.push(of_series);
+                    let made = part.made.as_ref();
+                    let made = made.map(|made| (Arc::clone(made), *place));
+                    collected.made.push(made);
                     collected.pictures.push(Picture {
                         source: entry.source.clone(),
                         header,

@@ -2461,7 +2461,8 @@ impl App {
                 };
                 if let Command::Print { study, .. }
                 | Command::Movie { study, .. }
-                | Command::Images { study, .. } = inner
+                | Command::Images { study, .. }
+                | Command::Capture { study, .. } = inner
                 {
                     // As they are now, not as they were saved last.
                     let view = self.views.values().find(|v| v.study == *study);

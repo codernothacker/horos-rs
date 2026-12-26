@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use viewer_dicom_core::{DicomFile, ImageSides, SIDES_UNKNOWN, sides_are_unknown};
-use viewer_library::{Library, Received, SeriesId, StudyId};
+use viewer_library::{ImageId, Library, Received, SeriesId, StudyId};
 use viewer_render::{RenderError, headless};
 
 const SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
@@ -974,9 +974,17 @@ pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), St
 /// The same for one that is written. The library moves it. The study is the one that the
 /// source image itself belongs to, and not one that it was merged into.
 pub fn take_file(library: &Library, path: &Path, study: StudyId) -> Result<(), String> {
+    take_image(library, path, study).map(|_| ())
+}
+
+/// The same, and says which image it is now.
+pub fn take_image(library: &Library, path: &Path, study: StudyId) -> Result<ImageId, String> {
     let received = library.import_received(path).map_err(|e| e.to_string());
     match received? {
-        Received::Imported { study: there, .. } if there == study => Ok(()),
+        Received::Imported {
+            study: there,
+            image,
+        } if there == study => Ok(image),
         Received::Imported { .. } => {
             Err("the library has put it into another study, because the patient differs".into())
         }

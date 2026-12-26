@@ -27,6 +27,9 @@ enum Act {
     Png,
     Tiff,
     Raw,
+    Capture,
+    CaptureKey,
+    CaptureMarked,
     MetaData,
     Burn,
     Anonymize,
@@ -44,7 +47,7 @@ enum Act {
 
 impl Act {
     /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
-    const KEYS: [(Self, &str); 23] = [
+    const KEYS: [(Self, &str); 26] = [
         (Self::ShowDatabase, "database"),
         (Self::Import, "import"),
         (Self::Query, "query"),
@@ -56,6 +59,9 @@ impl Act {
         (Self::Jpeg, "jpeg"),
         (Self::Png, "png"),
         (Self::Tiff, "tiff"),
+        (Self::Capture, "dicom.picture"),
+        (Self::CaptureKey, "dicom.key"),
+        (Self::CaptureMarked, "dicom.marked"),
         (Self::Mail, "mail"),
         (Self::Burn, "burn"),
         (Self::Anonymize, "anonymize"),
@@ -378,6 +384,11 @@ impl App {
             | Act::Raw
             | Act::Burn
             | Act::Anonymize => open && studies() > 0,
+            Act::Capture | Act::CaptureKey => match front.view {
+                Some(id) => self.views.get(&id.0).is_some_and(|v| v.active().is_some()),
+                None => false,
+            },
+            Act::CaptureMarked => open && studies() == 1,
             Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff => open && studies() == 1,
             Act::MetaData => match front.view.and_then(|id| self.views.get(&id.0)) {
                 Some(view) => view.meta_data().is_some(),
@@ -430,6 +441,20 @@ impl App {
             Act::Jpeg => self.export_images(front, movie::Format::Jpeg),
             Act::Png => self.export_images(front, movie::Format::Png),
             Act::Tiff => self.export_images(front, movie::Format::Tiff),
+            Act::Capture | Act::CaptureKey => {
+                let mark = act == Act::CaptureKey;
+                let view = front.view.and_then(|id| self.view_mut(id));
+                if let Some(command) = view.and_then(|v| v.capture(mark)) {
+                    self.ask(to(Kind::Movie, command));
+                }
+            }
+            Act::CaptureMarked => {
+                if let [study] = studies[..] {
+                    let view = front.view.and_then(|id| self.view_mut(id));
+                    let shown = view.and_then(StudyView::shown_as);
+                    self.ask(movie::ask_marked(study, shown));
+                }
+            }
             Act::Movie if front.view.is_some() => {
                 self.in_view(front, |view, cx| view.ask_movie(cx));
             }
@@ -558,6 +583,12 @@ impl App {
             self.entry(ui, "Export to TIFF…", Act::Tiff, front);
             self.entry(ui, "Export to Raw Data…", Act::Raw, front);
             self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
+            ui.separator();
+            self.entry(ui, "Save Image with ROIs as DICOM…", Act::Capture, front);
+            let text = "Save as DICOM SC and Mark as Key Image…";
+            self.entry(ui, text, Act::CaptureKey, front);
+            let text = "Export ROI and Key Images as a DICOM Series…";
+            self.entry(ui, text, Act::CaptureMarked, front);
         });
         self.entry(ui, "Send by E-mail…", Act::Mail, front);
         ui.separator();
