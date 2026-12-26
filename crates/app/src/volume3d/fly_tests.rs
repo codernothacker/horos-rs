@@ -538,6 +538,15 @@ fn a_flight_becomes_a_film_and_a_series() {
     let s = scene(&mut p, tab);
     // White texts would be lost on the wall.
     assert!(s.needs_plates() && !s.is_bright());
+    p.run_steps(2);
+    let note = p.get_by_label("Not for diagnostic use").rect();
+    let dark = eframe::egui::Color32::from_black_alpha(150);
+    let is_plate = |s: &eframe::egui::epaint::ClippedShape| match &s.shape {
+        eframe::egui::Shape::Rect(r) => r.rect.contains_rect(note) && r.fill == dark,
+        _ => false,
+    };
+    assert!(p.output().shapes.iter().any(is_plate));
+    let s = scene(&mut p, tab);
     s.move_camera(data::middle(0.1, data::AIR_Y));
     s.add_key();
     s.move_camera(data::middle(0.2, data::AIR_Y));

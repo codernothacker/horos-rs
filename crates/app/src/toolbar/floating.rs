@@ -412,6 +412,10 @@ pub fn show_notes(
         .zip(note_places(ui, notes, wide, row))
     {
         let rect = rect.translate(at.to_vec2());
+        // It must be readable on a white image too. On black this is not to be seen.
+        let dark = egui::Color32::from_black_alpha(150);
+        ui.painter()
+            .rect_filled(rect.expand(2.0), crate::theme::RADIUS, dark);
         outlined(ui.painter(), rect.min, Align2::LEFT_TOP, galley, WARN);
         let label = ui.interact(rect, id.with(("note", i)), Sense::hover());
         label.widget_info(|| WidgetInfo::labeled(Role::Label, true, note));
