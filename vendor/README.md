@@ -63,6 +63,9 @@ Changed, because of the frames that the changed egui-wgpu does not draw:
 - `src/native/run.rs`: frames that the program asks for by itself begin at least 4 ms after each
   other (`src/pace.rs`, new). A frame that is not drawn waits for nothing, and a program that asks
   again and again would keep the processor busy. Frames for the mouse and the keyboard never wait.
+- `src/native/wgpu_integration.rs`: a window is no longer drawn as while its edge is moved, a
+  quarter of a second after it got its size. The original waits for another event, and none
+  comes when the program itself has changed the size.
 - `src/lib.rs`: has that module.
 
 To take a new version of egui: when egui-wgpu needs its change no longer, remove this folder too

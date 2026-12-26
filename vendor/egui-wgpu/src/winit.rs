@@ -927,7 +927,9 @@ impl Painter {
             pixels_per_point,
             clear_color,
         };
-        let in_step = surface_state.resizing || surface_state.present_with_transaction;
+        // Only there, frames are shown together with other changes of the window.
+        let in_step = cfg!(target_os = "macos")
+            && (surface_state.resizing || surface_state.present_with_transaction);
         let now = std::time::Instant::now();
         let because = if capture {
             Some("capture")
