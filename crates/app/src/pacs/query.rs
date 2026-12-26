@@ -986,7 +986,7 @@ impl Query {
                 ),
                 _ => (
                     "Search for studies on other systems",
-                    "Type what you know. * stands for any text, and a name begins with the last name.",
+                    "Type what you know. * stands for any text.\nA name begins with the last name.",
                 ),
             };
             theme::notice(ui, body, title, detail, theme::DIM);
