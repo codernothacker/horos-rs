@@ -39,6 +39,9 @@ struct SurfaceState {
 
     needs_reconfigure: bool,
     needs_recreate: bool,
+
+    /// Added for the viewer.
+    shown: crate::unchanged::Shown,
 }
 
 impl SurfaceState {
@@ -325,11 +328,13 @@ impl Painter {
     }
 
     fn configure_surface(
-        surface_state: &SurfaceState,
+        surface_state: &mut SurfaceState,
         render_state: &RenderState,
         config: &SurfaceConfig,
     ) {
         profiling::function_scope!();
+
+        surface_state.shown.forget();
 
         let SurfaceConfig {
             present_mode,
@@ -634,6 +639,7 @@ impl Painter {
                 present_with_transaction: false,
                 needs_reconfigure: false,
                 needs_recreate: false,
+                shown: Default::default(),
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -841,6 +847,14 @@ impl Painter {
             return vsync_sec;
         }
 
+        // Changed for the viewer: all windows can show the same textures.
+        if !textures_delta.set.is_empty() {
+            #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
+            for surface in self.surfaces.values_mut() {
+                surface.shown.forget();
+            }
+        }
+
         let Some(render_state) = self.render_state.as_mut() else {
             return vsync_sec;
         };
@@ -894,6 +908,29 @@ impl Painter {
             Self::configure_surface(surface_state, render_state, &self.config.surface);
             surface_state.needs_reconfigure = false;
         }
+
+        // Changed for the viewer: a frame that shows nothing new is not drawn. The graphics
+        // card would only be busy when the next one comes. A capture is always drawn.
+        let new_window = crate::unchanged::Window {
+            size: screen_descriptor.size_in_pixels,
+            pixels_per_point,
+            clear_color,
+        };
+        let in_step = surface_state.resizing || surface_state.present_with_transaction;
+        let now = std::time::Instant::now();
+        if !capture
+            && !in_step
+            && user_cmd_bufs.is_empty()
+            && surface_state.shown.is(&new_window, clipped_primitives, now)
+        {
+            let mut renderer = render_state.renderer.write();
+            #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
+            for id in textures_delta.free.drain() {
+                renderer.free_texture(&id);
+            }
+            return vsync_sec;
+        }
+        surface_state.shown.forget();
 
         let output_frame = {
             profiling::scope!("get_current_texture");
@@ -1099,6 +1136,9 @@ impl Painter {
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
             vsync_sec += start.elapsed().as_secs_f32();
+            surface_state
+                .shown
+                .set(new_window, clipped_primitives, now);
         }
 
         cfg_select! {

@@ -393,10 +393,17 @@ struct Prepared {
 pub struct TileGpu {
     slot: Option<ViewSlot>,
     prepared: Option<Prepared>,
+    /// Of what is prepared: no other picture has it.
+    number: u64,
     error: Option<RenderError>,
 }
 
 impl TileGpu {
+    /// While it can be drawn.
+    fn picture(&self) -> Option<u64> {
+        (self.prepared.is_some() && self.error.is_none()).then_some(self.number)
+    }
+
     pub fn error(&self) -> Option<&RenderError> {
         self.error.as_ref()
     }
@@ -487,8 +494,8 @@ impl TilePaint {
         if gpu.prepared.as_ref() == Some(&wanted) && gpu.error.is_none() {
             return Ok(());
         }
-        timing::note_new_picture();
         gpu.prepared = None;
+        gpu.number = timing::note_new_picture();
         let gfx = &self.gfx;
         let slot = gpu
             .slot
@@ -524,6 +531,10 @@ impl egui_wgpu::CallbackTrait for TilePaint {
             self.gfx.note(e);
         }
         Vec::new()
+    }
+
+    fn picture(&self) -> Option<u64> {
+        lock(&self.gpu).picture()
     }
 
     fn paint(

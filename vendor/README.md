@@ -35,9 +35,14 @@ Changed:
 - `src/winit.rs`, `configure_surface`: when a window gets another size, wgpu waits until the
   graphics card has nothing to do. When another thread submits work in that moment, wgpu gives
   an error, and the original ends the program. This one tries again (`src/patient.rs`, new).
-- `src/lib.rs`: has that module.
+- `src/winit.rs`, `paint_and_update_textures`: a frame in which nothing is new is not drawn and
+  not given to the system (`src/unchanged.rs`, new). egui asks for three frames after each movement
+  of the mouse and about seven after each step of the wheel, and the graphics card was still busy
+  with the old picture when the next one came. `CallbackTrait::picture` in `src/renderer.rs` says
+  which picture a callback draws; without that, every frame is drawn as before.
+- `src/lib.rs`: has these modules.
 
-To take a new version of egui: look whether `configure_surface` in its `src/winit.rs` still calls
+To take a new version of egui: look first whether it still draws every frame. Then look whether `configure_surface` in its `src/winit.rs` still calls
 `configure` of the surface alone, and whether `configure_surface` of the new wgpu-core still
 returns `GpuWaitTimeout` after `WaitSucceeded`. If both, copy the new egui-wgpu here and make the
 same changes. If not, remove the folder and its line in `[patch.crates-io]`.

@@ -703,7 +703,16 @@ pub fn display<'a, I, C>(
 pub struct ViewGpu {
     slot: Option<ViewSlot>,
     prepared: Option<(u64, Looks, [i32; 4], Placed)>,
+    /// Of what is prepared: no other picture has it.
+    number: u64,
     pub error: Option<RenderError>,
+}
+
+impl ViewGpu {
+    /// While it can be drawn.
+    fn picture(&self) -> Option<u64> {
+        (self.prepared.is_some() && self.error.is_none()).then_some(self.number)
+    }
 }
 
 /// Where the image is in the view, when its pixels are not those of the screen.
@@ -735,8 +744,8 @@ impl Paint {
         if gpu.prepared.as_ref() == Some(&wanted) && gpu.error.is_none() {
             return Ok(());
         }
-        timing::note_new_picture();
         gpu.prepared = None;
+        gpu.number = timing::note_new_picture();
         let gfx = &self.gfx;
         let size = self.images.first().map_or([1, 1], GpuImage::size);
         let tables = self.looks.tables(|i, opacity| gfx.clut(i, opacity));
@@ -775,6 +784,10 @@ impl egui_wgpu::CallbackTrait for Paint {
         let mut gpu = lock(&self.gpu);
         gpu.error = self.encode(&mut gpu, screen).err();
         Vec::new()
+    }
+
+    fn picture(&self) -> Option<u64> {
+        lock(&self.gpu).picture()
     }
 
     fn paint(

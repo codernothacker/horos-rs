@@ -63,9 +63,11 @@ pub fn take_longest() -> Vec<(&'static str, f64)> {
 /// Pictures that were prepared for the adapter because something in them had changed.
 static NEW_PICTURES: AtomicU64 = AtomicU64::new(0);
 
-/// A tile or a view is drawn differently from now on.
-pub fn note_new_picture() {
+/// A tile or a view is drawn differently from now on. Gives a number that no other picture has.
+pub fn note_new_picture() -> u64 {
+    static NUMBER: AtomicU64 = AtomicU64::new(1);
     NEW_PICTURES.fetch_add(1, Ordering::Relaxed);
+    NUMBER.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Since the last call.
@@ -314,6 +316,77 @@ impl std::fmt::Display for Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::{Color32, Rect, epaint, pos2, vec2};
+    use eframe::egui_wgpu::unchanged::{Shown, Window};
+    use eframe::egui_wgpu::{Callback, CallbackResources, CallbackTrait, wgpu};
+    use epaint::{ClippedPrimitive, Mesh, PaintCallbackInfo, Primitive};
+
+    struct Drawn(Option<u64>);
+
+    impl CallbackTrait for Drawn {
+        fn paint(
+            &self,
+            _: PaintCallbackInfo,
+            _: &mut wgpu::RenderPass<'static>,
+            _: &CallbackResources,
+        ) {
+        }
+
+        fn picture(&self) -> Option<u64> {
+            self.0
+        }
+    }
+
+    /// Text and a picture over it.
+    fn frame(text: Color32, picture: Option<u64>, left: f32) -> Vec<ClippedPrimitive> {
+        let all = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(all, text);
+        let place = all.translate(vec2(left, 0.0));
+        let picture = Callback::new_paint_callback(place, Drawn(picture));
+        [Primitive::Mesh(mesh), Primitive::Callback(picture)]
+            .map(|primitive| ClippedPrimitive {
+                clip_rect: all,
+                primitive,
+            })
+            .into()
+    }
+
+    #[test]
+    fn only_frames_with_something_new_are_drawn() {
+        const RED: Color32 = Color32::RED;
+        let window = Window {
+            size: [200, 200],
+            pixels_per_point: 2.0,
+            clear_color: [0.0; 4],
+        };
+        let (mut shown, now) = (Shown::default(), Instant::now());
+        let one = || frame(RED, Some(1), 0.0);
+        assert!(!shown.is(&window, &one(), now), "nothing is shown yet");
+        shown.set(window, &one(), now);
+        assert!(shown.is(&window, &one(), now));
+
+        // Another tile in the same place has another picture, although it was prepared before.
+        assert!(!shown.is(&window, &frame(RED, Some(2), 0.0), now));
+        assert!(!shown.is(&window, &frame(Color32::BLUE, Some(1), 0.0), now));
+        assert!(!shown.is(&window, &frame(RED, Some(1), 0.5), now));
+        assert!(!shown.is(&window, &one()[..1], now));
+        assert!(!shown.is(&window, &frame(RED, None, 0.0), now));
+        let larger = Window {
+            size: [201, 200],
+            ..window
+        };
+        assert!(!shown.is(&larger, &one(), now));
+        // In case the system has lost it.
+        assert!(!shown.is(&window, &one(), now + Duration::from_secs(2)));
+
+        // A callback that does not know what it draws is drawn each time.
+        shown.set(window, &frame(RED, None, 0.0), now);
+        assert!(!shown.is(&window, &frame(RED, None, 0.0), now));
+        shown.set(window, &one(), now);
+        shown.forget();
+        assert!(!shown.is(&window, &one(), now));
+    }
 
     #[test]
     #[cfg(any(windows, target_os = "macos"))]

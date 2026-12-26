@@ -118,6 +118,20 @@ pub trait CallbackTrait: Send + Sync {
         render_pass: &mut wgpu::RenderPass<'static>,
         callback_resources: &CallbackResources,
     );
+
+    /// Added for the viewer. Asked after [`CallbackTrait::prepare`]: a number that no other
+    /// picture has, and that is another one as soon as [`CallbackTrait::paint`] draws something
+    /// else. A frame in which nothing at all is new is not drawn. `None` when it is not known.
+    fn picture(&self) -> Option<u64> {
+        None
+    }
+}
+
+impl Callback {
+    /// See [`CallbackTrait::picture`].
+    pub fn picture(&self) -> Option<u64> {
+        self.0.picture()
+    }
 }
 
 /// Information about the screen used for rendering.

@@ -22,6 +22,7 @@ pub use wgpu;
 // Added for the viewer, see `vendor/README.md`.
 pub mod patient;
 mod renderer;
+pub mod unchanged;
 
 mod setup;
 

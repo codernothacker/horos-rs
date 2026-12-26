@@ -331,6 +331,10 @@ impl egui_wgpu::CallbackTrait for Stamp {
         Vec::new()
     }
 
+    fn picture(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn paint(
         &self,
         _: egui::PaintCallbackInfo,
