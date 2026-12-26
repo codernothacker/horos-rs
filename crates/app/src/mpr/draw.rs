@@ -25,6 +25,9 @@ pub const POINTS_PER_SLICE: f32 = 12.0;
 /// How near the pointer has to be, in points.
 const NEAR_CROSSHAIR: f32 = 12.0;
 const NEAR_LINE: f32 = 6.0;
+/// So far from the crosshair the lines end, so that a small finding there is not covered. A drag
+/// that begins inside moves the crosshair.
+const OPEN: f32 = NEAR_CROSSHAIR;
 /// Of the frame of the active view, as far as it is inside, and of the coloured corner.
 const FRAME: f32 = 1.5;
 const TAG: f32 = 10.0;
@@ -562,12 +565,14 @@ pub fn view(
 }
 
 /// Where the other planes are: one line for each, and thinner ones for the faces of a slab.
-/// They are interrupted at the texts.
+/// They are interrupted at the texts, and open round the crosshair.
 fn lines(out: &ViewOutput, place: Place, texts: &[Rect]) -> Shape {
     let mut all = Vec::new();
+    let cross = place.point(out.crosshair);
     let mut add = |line: &Line, stroke: Stroke| {
         let ends = [place.point(line.from), place.point(line.to)];
-        let parts = beside(ends, texts).into_iter();
+        let parts = outside(ends, cross, OPEN).into_iter();
+        let parts = parts.flat_map(|ends| beside(ends, texts));
         all.extend(parts.map(|ends| Shape::line_segment(ends, stroke)));
     };
     for line in &out.lines {
@@ -580,6 +585,34 @@ fn lines(out: &ViewOutput, place: Place, texts: &[Rect]) -> Shape {
         }
     }
     Shape::Vec(all)
+}
+
+/// The parts of a line that are farther than `open` from a place.
+fn outside([from, to]: [Pos2; 2], place: Pos2, open: f32) -> Vec<[Pos2; 2]> {
+    let way = to - from;
+    let length = way.length();
+    if length < 1e-3 {
+        return Vec::new();
+    }
+    let along = way / length;
+    let nearest = (place - from).dot(along);
+    let away = place.distance(from + along * nearest);
+    if away >= open {
+        return vec![[from, to]];
+    }
+    let half = (open * open - away * away).sqrt();
+    let (enters, leaves) = (nearest - half, nearest + half);
+    if leaves <= 0.0 || enters >= length {
+        return vec![[from, to]];
+    }
+    let mut parts = Vec::new();
+    if enters > 0.0 {
+        parts.push([from, from + along * enters]);
+    }
+    if leaves < length {
+        parts.push([from + along * leaves, to]);
+    }
+    parts
 }
 
 /// The parts of a line that are in none of these places.
@@ -1143,6 +1176,58 @@ mod tests {
         assert!(beside([pos2(20.0, 45.0), pos2(90.0, 60.0)], &texts).is_empty());
         let free = [pos2(0.0, 5.0), pos2(400.0, 9.0)];
         assert_eq!(beside(free, &texts), [free]);
+    }
+
+    #[test]
+    fn lines_are_open_round_the_crosshair() {
+        let first = viewer_types::PlaneGeometry {
+            origin: [-60.0, -40.0, 0.0],
+            row_dir: [1.0, 0.0, 0.0],
+            col_dir: [0.0, 1.0, 0.0],
+            col_spacing: 1.0,
+            row_spacing: 1.0,
+        };
+        let grid = viewer_mpr::Grid::new([120, 90, 40], first, [0.0, 0.0, 2.0]).unwrap();
+        let mut planes = super::super::turns::Planes::new(grid, viewer_mpr::Start::Patient);
+        planes.resize(View::Axial, [300, 200]);
+        let turn = Command::RotateLines {
+            view: View::Axial,
+            radians: 0.4,
+            only: None,
+        };
+        planes.apply(turn);
+        for (thickness, scale) in [(0.0, 1.0), (3.0, 1.0), (3.0, 2.0)] {
+            planes.apply(Command::SetSlab {
+                view: None,
+                thickness,
+                mode: SlabMode::Max,
+            });
+            let out = planes.output(View::Axial);
+            let size = vec2(300.0, 200.0) / scale;
+            let rect = Rect::from_min_size(pos2(40.0, 30.0), size);
+            let place = Place { rect, scale };
+            let cross = place.point(out.crosshair);
+            let Shape::Vec(all) = lines(&out, place, &[]) else {
+                panic!("lines");
+            };
+            // Both sides of each line, and of the faces of the slabs.
+            assert!(all.len() >= if thickness > 0.0 { 12 } else { 4 }, "{all:?}");
+            let mut nearest = f32::INFINITY;
+            for shape in &all {
+                let Shape::LineSegment { points, .. } = shape else {
+                    panic!("a line");
+                };
+                nearest = nearest.min(distance(cross, points[0], points[1]));
+            }
+            assert!((nearest - OPEN).abs() < 0.1, "{nearest} points");
+            // There the crosshair is taken, and beyond it a line.
+            let of_line = out.lines[0].center.unwrap();
+            let along = (place.point(of_line.to) - place.point(of_line.from)).normalized();
+            let taken = |away: f32| grab_at(&out, place, cross + along * away, true);
+            assert!(matches!(taken(0.0), Some(Grab::Crosshair)));
+            assert!(matches!(taken(OPEN - 1.0), Some(Grab::Crosshair)));
+            assert!(matches!(taken(OPEN + 1.0), Some(Grab::Line(..))));
+        }
     }
 
     /// As in the small planes of a narrow window, with four lines above and three below.
