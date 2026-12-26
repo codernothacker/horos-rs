@@ -1,12 +1,67 @@
 //! Tiles of a study that follow each other, and what they show of each other.
 
 use super::{Content, Settings, StudyView, Tile};
+use serde::{Deserialize, Serialize};
 use viewer_engine::{
     CursorHit, FrameLoader, FrameSync, Line, Refusal, SpaceRules, SyncPeer, SyncSettings,
     ViewState, locate_point, reference_lines, sync_frame, sync_viewport,
 };
 use viewer_library::SeriesId;
 use viewer_types::Vec3;
+
+/// What images that scroll together have in common.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncBy {
+    /// The place in the patient.
+    #[default]
+    Position,
+    /// The number of the image, as it is written on it.
+    Number,
+    /// The part of the series that is above it.
+    Ratio,
+    /// The number of images since they were linked.
+    Relative,
+}
+
+impl SyncBy {
+    pub const ALL: [Self; 4] = [Self::Position, Self::Number, Self::Ratio, Self::Relative];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Position => "Same Position in the Patient",
+            Self::Number => "Same Image Number",
+            Self::Ratio => "Same Ratio of the Series",
+            Self::Relative => "Relative to the Images Shown Now",
+        }
+    }
+
+    /// To be written on the images that follow, the short form before the comma. They need not show the same place.
+    fn told(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Position => return None,
+            Self::Number => "Follows by number, not by position",
+            Self::Ratio => "Follows by ratio, not by position",
+            Self::Relative => "Follows by steps, not by position",
+        })
+    }
+
+    /// `began` are the images that source and target showed when they were linked. They can lie
+    /// before the first one.
+    fn mode(self, began: [Option<i64>; 2]) -> FrameSync {
+        match (self, began) {
+            (Self::Position, _) => FrameSync::Position,
+            (Self::Number, _) => FrameSync::Index,
+            (Self::Ratio, _) => FrameSync::Proportional,
+            (Self::Relative, [Some(source), Some(target)]) => {
+                let before = source.min(target).min(0);
+                let [source, target] = [source, target].map(|i| (i - before) as usize);
+                FrameSync::Relative { source, target }
+            }
+            (Self::Relative, _) => FrameSync::Off,
+        }
+    }
+}
 
 /// What the user changed in a tile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +126,8 @@ pub struct Follow {
     changed: Changed,
 }
 
+pub const FOLLOWS: &str = "Follows ";
+
 /// On top of a tile.
 #[derive(Debug, Default)]
 pub struct Marks {
@@ -79,7 +136,8 @@ pub struct Marks {
     pub lines: Vec<(usize, Line, bool)>,
     /// The point that the user holds the pointer on.
     pub point: Option<CursorHit>,
-    /// Why the tile does not follow the active one.
+    /// Why the tile does not follow the active one, or how, when that is not by the place in
+    /// the patient. Then it begins with [`FOLLOWS`].
     pub refused: Option<String>,
 }
 
@@ -90,10 +148,44 @@ const RULES: SpaceRules = SpaceRules {
     max_distance: None,
 };
 
+/// For images that are counted. The user has chosen that, also for series that lie elsewhere in
+/// the patient or in another direction.
+const COUNTED: SpaceRules = SpaceRules {
+    any_study: true,
+    any_frame_of_reference: true,
+    parallel_tolerance: 4.0,
+    max_distance: None,
+};
+
 impl StudyView {
+    /// Remembers from which images the tiles are counted. A tile that got another series since
+    /// then is counted from what it shows now.
+    fn count_from_here(&mut self, settings: &Settings) {
+        let relative = settings.sync_position && settings.sync_by == SyncBy::Relative;
+        let active = self.active;
+        let (first, last) = self.tiles.split_at(active.min(self.tiles.len()));
+        let mut known = last.iter().chain(first).filter_map(Tile::content);
+        let moved = known.find_map(|c| Some(c.frame() - c.linked_at?));
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            let now = content.frame() - moved.unwrap_or(0);
+            content.linked_at = relative.then(|| content.linked_at.unwrap_or(now));
+        }
+    }
+
+    /// Relative to what is shown now, also when that was chosen before.
+    pub fn sync_by(&mut self, by: SyncBy, settings: &mut Settings) {
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            content.linked_at = None;
+        }
+        settings.sync_by = by;
+        settings.sync_position = true;
+        self.count_from_here(settings);
+    }
+
     /// Lets the other tiles follow what the user did to one since the last time. Those whose
     /// positions are still being read follow later.
     pub(super) fn follow(&mut self, settings: &Settings, loader: &FrameLoader) {
+        self.count_from_here(settings);
         let contents = || self.tiles.iter().filter_map(Tile::content);
         let film = contents().any(Content::plays_phases);
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
@@ -147,7 +239,9 @@ impl StudyView {
                 target.follow_phase(source, loader);
                 follow.changed.phase = false;
             }
-            if source.row.id == follow.series && !follow_now(source, target, follow.changed) {
+            if source.row.id == follow.series
+                && !follow_now(source, target, follow.changed, settings.sync_by)
+            {
                 target.follow = Some(follow);
             }
         }
@@ -216,6 +310,8 @@ impl StudyView {
         let (Some(of), Some(on)) = (content(self.active), content(tile)) else {
             return marks;
         };
+        let counted = tile != self.active && settings.sync_position && !(of.held && on.held);
+        let told = settings.sync_by.told().filter(|_| counted);
         // Until all positions are known, the answers can be wrong.
         if tile == self.active || !of.is_placed() || !on.is_placed() {
             return marks;
@@ -230,7 +326,7 @@ impl StudyView {
         let (from, to) = (of.geometry(), on.geometry());
         let (shown, current) = (of.viewport.state().frame, on.viewport.state().frame);
         let refused = |mode| sync_frame(mode, &RULES, &from, shown, &to, current).err();
-        if settings.sync_position {
+        if settings.sync_position && settings.sync_by == SyncBy::Position {
             refused(FrameSync::Position).map(&mut refuse);
         }
         if settings.sync_zoom {
@@ -255,19 +351,37 @@ impl StudyView {
                 }
             }
         }
-        if marks.refused.is_none() && !reasons.is_empty() {
-            marks.refused = Some(format!("Not linked: {}", reasons.join("; ")));
+        if marks.refused.is_none() {
+            let why = (!reasons.is_empty()).then(|| reasons.join("; "));
+            // Images that are counted follow all the same.
+            marks.refused = match (told, why) {
+                (Some(told), Some(why)) => Some(format!("{told}. Not all is linked: {why}")),
+                (Some(told), None) => Some(told.into()),
+                (None, why) => why.map(|why| format!("Not linked: {why}")),
+            };
         }
         marks
     }
 }
 
 /// False while the positions are being read.
-fn follow_now(source: &Content, target: &mut Content, changed: Changed) -> bool {
+fn follow_now(source: &Content, target: &mut Content, changed: Changed, by: SyncBy) -> bool {
     if !source.is_placed() || !target.is_placed() {
         return false;
     }
     let (from, to) = (source.geometry(), target.geometry());
+    let mut changed = changed;
+    // All phases of one series are side by side and show the same place.
+    if by != SyncBy::Position && !(source.held && target.held) {
+        // One that plays by itself goes on.
+        if std::mem::take(&mut changed.frame) && !target.playing() {
+            let [at, now] = [&source.viewport, &target.viewport].map(|v| v.state().frame);
+            let mode = by.mode([source.linked_at, target.linked_at]);
+            if let Ok(frame) = sync_frame(mode, &COUNTED, &from, at, &to, now) {
+                target.go_to(frame);
+            }
+        }
+    }
     // Without a header there is nothing to compare.
     if let (Some(from_header), Some(to_header)) = (source.header(), target.header()) {
         let settings = SyncSettings {

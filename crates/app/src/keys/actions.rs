@@ -229,6 +229,16 @@ const IMAGES: &[Line] = &[
     ),
     ("series.next", "Next series", &[(COMMAND, Key::ArrowRight)]),
     (
+        "series.before.all",
+        "Previous series in all tiles",
+        &[(SHIFT, Key::ArrowLeft)],
+    ),
+    (
+        "series.next.all",
+        "Next series in all tiles",
+        &[(SHIFT, Key::ArrowRight)],
+    ),
+    (
         "image.before",
         "Image before",
         &[(NONE, Key::ArrowUp), (NONE, Key::ArrowLeft)],
@@ -269,11 +279,39 @@ const IMAGES: &[Line] = &[
     ("key_image", "Mark as key image, or not", &[(NONE, Key::K)]),
     ("key_image.before", "Key image before", &[(NONE, Key::P)]),
     ("key_image.next", "Next key image", &[(NONE, Key::N)]),
+    (
+        "key_image.all",
+        "All images of the series are key images",
+        &[],
+    ),
+    (
+        "key_image.none",
+        "No image of the series is a key image",
+        &[],
+    ),
+    ("key_image.rois", "Images with ROIs are key images", &[]),
+    ("wheel.reversed", "Wheel the other way round, or not", &[]),
+    (
+        "wheel.round",
+        "After the last image the first one, or not",
+        &[],
+    ),
+    (
+        "wheel.next_series",
+        "After the last image the next series, or not",
+        &[],
+    ),
+    ("status.none", "Study: no status", &[]),
+    ("status.unread", "Study: unread", &[]),
+    ("status.reviewed", "Study: reviewed", &[]),
+    ("status.dictated", "Study: dictated", &[]),
+    ("status.validated", "Study: validated", &[]),
+    ("comments", "Comments\u{2026}", &[(SHIFT, Key::C)]),
 ];
 
 const VIEW: &[Line] = &[
     ("fit", "Fit", &[(NONE, Key::F)]),
-    ("actual", "One screen pixel per image pixel", &[]),
+    ("actual", "100 % (pixel by pixel)", &[]),
     (
         "true_size",
         "True size in millimetres on the monitor",
@@ -290,6 +328,7 @@ const VIEW: &[Line] = &[
     ("smooth", "Smooth pixels", &[(NONE, Key::S)]),
     ("overlays", "Overlays", &[(NONE, Key::O)]),
     ("annotations", "Text on the images", &[]),
+    ("annotations.next", "Next kind of text on the images", &[]),
     (
         "redo",
         "Redo; of ROIs while a tool is active",
@@ -306,6 +345,23 @@ const VIEW: &[Line] = &[
         &[(COMMAND, Key::G)],
     ),
     ("sync", "Series scroll together, or not", &[]),
+    (
+        "sync.position",
+        "Series scroll together by position in the patient",
+        &[],
+    ),
+    ("sync.number", "Series scroll together by image number", &[]),
+    ("sync.ratio", "Series scroll together by ratio", &[]),
+    (
+        "sync.relative",
+        "Series scroll together from the images shown now",
+        &[],
+    ),
+    (
+        "zoom.pointer",
+        "Zoom about the pointer, or about the middle",
+        &[],
+    ),
     ("enlarge", "One tile alone, or all again", &[]),
     ("layout.1", "One tile", &[]),
     ("layout.2", "Two tiles side by side", &[]),

@@ -9,10 +9,10 @@ use super::flat::Shades;
 use super::fusion::{Mark, Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
-use super::link::{Changed, Follow, Marks};
+use super::link::{Changed, FOLLOWS, Follow, Marks};
 use super::made::Recipe;
 use super::magnifier::Lens;
-use super::mouse::{Buttons, Drag};
+use super::mouse::{Buttons, Drag, Scrolling};
 use super::order::{By, SavedOrder};
 use super::phases::{InTile, KeptPhase};
 use super::remade::Joined;
@@ -123,6 +123,10 @@ pub struct Content {
     pub changed: Changed,
     /// To be done when all positions are known.
     pub follow: Option<Follow>,
+    /// The image from which the tiles that scroll together are counted, see [`super::SyncBy`].
+    pub(super) linked_at: Option<i64>,
+    /// Steps of the wheel, for the view.
+    pub(super) steps: i64,
     /// Drawn on top.
     pub marks: Marks,
     pub player: Option<Player>,
@@ -219,9 +223,10 @@ impl Tile {
         response: &Response,
         main_button: bool,
         buttons: Buttons,
+        scrolling: Scrolling,
     ) {
         if let Self::Open(content) = self {
-            content.input(ui, rect, response, main_button, buttons);
+            content.input(ui, rect, response, main_button, buttons, scrolling);
         }
     }
 
@@ -285,6 +290,8 @@ impl Content {
             told: None,
             direction: 0,
             wheel: 0.0,
+            linked_at: None,
+            steps: 0,
             lens: None,
             lens_turn: 0.0,
             dragging: None,
@@ -467,6 +474,11 @@ impl Content {
         let before = self.viewport.state().clone();
         self.apply_alone(command);
         self.note(&before);
+    }
+
+    /// The current image, from 0.
+    pub(super) fn frame(&self) -> i64 {
+        self.viewport.state().frame as i64
     }
 
     pub fn undo(&mut self) {
@@ -863,6 +875,7 @@ impl Content {
         response: &Response,
         main_button: bool,
         buttons: Buttons,
+        scrolling: Scrolling,
     ) {
         let scale = f64::from(ui.pixels_per_point());
         self.scale = scale;
@@ -891,7 +904,7 @@ impl Content {
             self.stop_phases();
         }
         let cell = cell.unwrap_or(rect);
-        self.mouse(ui, cell, response, main_button, buttons);
+        self.mouse(ui, cell, response, main_button, buttons, scrolling);
     }
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
@@ -915,7 +928,11 @@ impl Content {
         // In a very small tile all of it would lie on the texts.
         let short = told || refused.is_some_and(|(_, at)| text::is_tiny(at));
         let chip = refused.map(|(text, rect)| {
-            let shown = if short { "Not linked" } else { text };
+            let shown = match text.split_once(',') {
+                _ if !short => text,
+                Some((words, _)) if text.starts_with(FOLLOWS) => words,
+                _ => "Not linked",
+            };
             (text, refusal_place(ui, rect, shown, theme::WARN, 0.0))
         });
         // How far down the next one goes, for each cell.
@@ -1160,18 +1177,24 @@ impl Content {
         response: &Response,
         main_button: bool,
         buttons: Buttons,
+        scrolling: Scrolling,
     ) {
         let scale = f64::from(ui.pixels_per_point());
-        self.drag(ui, cell, response, main_button, buttons);
+        self.drag(ui, cell, response, main_button, buttons, scrolling);
         let Some(pointer) = response.hover_pos() else {
             return;
         };
         let zoom = ui.input(|i| i.zoom_delta());
         if zoom != 1.0 {
-            let anchor = (pointer - cell.min) * scale as f32;
+            let anchor = if scrolling.at_pointer {
+                let at = (pointer - cell.min) * scale as f32;
+                [at.x, at.y].map(f64::from)
+            } else {
+                self.viewport.middle()
+            };
             self.apply(Command::ZoomAbout {
                 factor: zoom.into(),
-                anchor: [anchor.x, anchor.y].map(f64::from),
+                anchor,
             });
         }
         // Raw events, because egui smooths scrolling over several frames and one notch of a
@@ -1188,11 +1211,12 @@ impl Content {
                     && !modifiers.ctrl
                     && !self.turns_lens(modifiers.shift, delta.x + delta.y)
                 {
-                    self.wheel -= match unit {
+                    let turned = match unit {
                         egui::MouseWheelUnit::Point => delta.y / POINTS_PER_SLICE,
                         egui::MouseWheelUnit::Line => delta.y,
                         egui::MouseWheelUnit::Page => delta.y * 10.0,
                     };
+                    self.wheel -= if scrolling.reversed { -turned } else { turned };
                 }
             }
         });
@@ -1202,7 +1226,7 @@ impl Content {
         let whole = self.wheel.trunc();
         if whole != 0.0 {
             self.wheel -= whole;
-            self.apply(Command::Scroll(whole as i64));
+            self.steps = whole as i64;
         }
     }
 

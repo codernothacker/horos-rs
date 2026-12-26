@@ -1,10 +1,12 @@
 //! The menus "2D Viewer" and "ROI" of the menu bar, in the order and with the words of Horos.
 //! They do the same as the toolbar and the keys.
 
+use super::key_images::Many;
 use super::own::own_names;
 use super::settings::Annotations;
 use super::toolbar::VIEWS;
-use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
+use super::true_size::PIXEL_BY_PIXEL;
+use super::{Content, KeyImages, Settings, StudyView, SyncBy, ViewContext, ViewRequest};
 use crate::feature::{self, Kind};
 use crate::keys;
 use crate::look::search;
@@ -40,6 +42,14 @@ impl StudyView {
                 self.show_series(self.active, next, cx.services);
             }
         }
+        for (text, id, forward) in [
+            ("Next Series in All Tiles", "series.next.all", true),
+            ("Previous Series in All Tiles", "series.before.all", false),
+        ] {
+            if self.tiles.len() > 1 && entry(ui, text, id) {
+                self.show_next_series(forward, cx.services);
+            }
+        }
         for (text, forward) in [("Next Patient", true), ("Previous Patient", false)] {
             let id = if forward {
                 "menu.patient.next"
@@ -57,7 +67,7 @@ impl StudyView {
                 self.apply(Command::Reset);
             }
             search::sub(ui, "Scale", |ui| {
-                if entry(ui, "No Rescale Size (100%)", "actual") {
+                if entry(ui, PIXEL_BY_PIXEL, "actual") {
                     self.apply(Command::SetZoom(Zoom::Scale(1.0)));
                 }
                 if entry(ui, "True Size (mm)", "true_size") {
@@ -115,11 +125,21 @@ impl StudyView {
         ui.separator();
         search::sub(ui, "Sync Series (Same Study)", |ui| {
             ui.checkbox(&mut cx.settings.sync_position, "Position");
+            self.sync_entries(ui, cx.settings);
             ui.checkbox(&mut cx.settings.sync_window, "Window Width & Level");
             ui.checkbox(&mut cx.settings.sync_zoom, "Zoom and Pan");
         });
         ui.separator();
+        search::sub(ui, "Wheel and Zoom", |ui| {
+            let s = &mut cx.settings.scrolling;
+            ui.checkbox(&mut s.reversed, "Wheel the Other Way Round");
+            ui.checkbox(&mut s.round, "First Image after the Last One");
+            ui.checkbox(&mut s.next_series, "Next Series after the Last Image");
+            ui.checkbox(&mut s.at_pointer, "Zoom about the Pointer");
+        });
+        ui.separator();
         self.key_entries(ui, active, cx);
+        self.note_entries(ui, cx);
         ui.separator();
         self.annotation_menu(ui, cx);
         ui.add_enabled_ui(active, |ui| {
@@ -203,6 +223,27 @@ impl StudyView {
             if ui.add(mark).clicked() {
                 self.toggle_key(cx.services);
             }
+            for (text, id, which) in [
+                (
+                    "Set All Images as Key Images\u{2026}",
+                    "key_image.all",
+                    Many::All,
+                ),
+                (
+                    "Set No Image as Key Image\u{2026}",
+                    "key_image.none",
+                    Many::None,
+                ),
+                (
+                    "Set Images with ROIs as Key Images",
+                    "key_image.rois",
+                    Many::WithRois,
+                ),
+            ] {
+                if entry(ui, text, id) {
+                    self.mark_many(which, cx.services);
+                }
+            }
             let images = self.active().map(|c| &c.key_images);
             let any = images.is_some_and(KeyImages::any);
             let mut only = images.is_some_and(KeyImages::only);
@@ -218,6 +259,18 @@ impl StudyView {
                 }
             });
         });
+    }
+
+    /// By what the images are linked.
+    pub(super) fn sync_entries(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        ui.add_enabled_ui(settings.sync_position, |ui| {
+            for by in SyncBy::ALL {
+                if ui.radio(settings.sync_by == by, by.name()).clicked() {
+                    self.sync_by(by, settings);
+                }
+            }
+        });
+        ui.separator();
     }
 
     fn annotation_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {

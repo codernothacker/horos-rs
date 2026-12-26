@@ -4,6 +4,7 @@
 
 use super::mouse::MouseTool;
 use super::toolbar::{DOCK, InDock};
+use super::true_size::PIXEL_BY_PIXEL;
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
 use crate::browser::series_thumbnail;
 use crate::keys;
@@ -824,11 +825,7 @@ impl StudyView {
             ],
             _ => &[
                 ("Fit", "Fit (F)", Command::SetZoom(Zoom::Fit)),
-                (
-                    "Actual size",
-                    "One screen pixel per image pixel",
-                    Command::SetZoom(Zoom::Scale(1.0)),
-                ),
+                ("100 %", PIXEL_BY_PIXEL, Command::SetZoom(Zoom::Scale(1.0))),
                 ("Reset", "Reset (R)", Command::Reset),
             ],
         };

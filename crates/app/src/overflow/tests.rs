@@ -82,7 +82,7 @@ const VIEWER: Bar = Bar {
         "Key images",
         "Reset (R)",
         "Fit (F)",
-        "One screen pixel per image pixel",
+        "100 % (pixel by pixel)",
         "Flip left to right (H)",
         "Flip top to bottom (V)",
         "Rotate clockwise",

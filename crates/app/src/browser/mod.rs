@@ -55,7 +55,9 @@ pub use side::{Activity, Source};
 pub use table::more_columns;
 pub use thumbnails::Thumbnails;
 pub use tools::TOOLBAR;
-pub use words::{count, series as series_title, size, study as study_name, time};
+pub use words::{
+    count, series as series_title, size, status as study_status, study as study_name, time,
+};
 
 use crate::hero::Heroes;
 use crate::pacs::on_demand::Distant;

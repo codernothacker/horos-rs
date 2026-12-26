@@ -164,6 +164,24 @@ fn mpr_fuses_no_series_of_another_patient() {
     assert!(window.scene().is_none_or(|s| s.over.is_none()));
 }
 
+#[test]
+fn the_wheel_does_not_go_on_to_another_patient() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = merged(folder.path());
+    open(&mut p, "EX-4002");
+    let rows = study(&mut p).series_rows().to_vec();
+    let other = |r: &viewer_library::SeriesRow| {
+        let from = r.merged_from.as_ref();
+        from.is_some_and(|m| m.other_patient)
+    };
+    // The last one before those of the other patient.
+    let at = rows.iter().position(other).unwrap();
+    show(&mut p, rows[at - 1].id);
+    let v = study(&mut p);
+    assert_eq!(v.series_after(0, true, false), Some(rows[at].id));
+    assert_eq!(v.series_after(0, true, true), None);
+}
+
 /// Whatever the view has let through.
 #[test]
 fn a_new_file_is_never_made_of_two_patients() {

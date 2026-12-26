@@ -16,13 +16,14 @@ use eframe::egui::{
     self, Color32, ColorImage, DragValue, FontDefinitions, Frame, Margin, Rect, ScrollArea, Slider,
     TextureHandle, TextureOptions, Ui, ViewportId, WidgetInfo, pos2, vec2,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{CancelToken, Identity};
 use viewer_film::{Error, Film, Layout, Picture};
 use viewer_library::{FilesHeld, SeriesId, StudyId, StudyRow};
+use viewer_types::FrameRef;
 use viewer_video::encode::{RATES, SIDES};
 
 const JPEG_LOSES: &str = "JPEG loses quality: the files are smaller, but the pixels are not \
@@ -52,11 +53,15 @@ pub struct Shown {
     pub view: SavedView,
     /// Images in a second, as it plays them.
     pub rate: f64,
+    /// The image in front in all phases of a series in time, one after the other.
+    pub slice: Vec<FrameRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pictures {
     Range,
+    /// One slice in all phases.
+    Slice,
     KeyImages,
 }
 
@@ -490,6 +495,26 @@ impl MoviePage {
         out
     }
 
+    /// Of the pictures that the film has.
+    #[cfg(test)]
+    pub fn sources(&self) -> Vec<FrameRef> {
+        let all = self.collected().expect("they have been read");
+        let of = |c: (Place, Option<usize>)| Some(all.pictures[c.1?].source.clone());
+        self.chosen(all).into_iter().filter_map(of).collect()
+    }
+
+    /// The images of the slice in the order of time.
+    fn of_slice(&self, collected: &Collected) -> Vec<(Place, Option<usize>)> {
+        let slice = self.shown.iter().flat_map(|s| &s.slice);
+        let read = collected.pictures.iter().zip(&collected.places);
+        let read = read
+            .enumerate()
+            .map(|(i, (p, at))| (&p.source, (*at, Some(i))));
+        let lost = collected.lost.iter().map(|(at, of)| (of, (*at, None)));
+        let all: HashMap<_, _> = read.chain(lost).collect();
+        slice.filter_map(|of| all.get(of).copied()).collect()
+    }
+
     /// The places in the series that are wanted, each with its picture if it can be read.
     fn chosen(&self, collected: &Collected) -> Vec<(Place, Option<usize>)> {
         let read = collected.places.iter().enumerate();
@@ -498,10 +523,14 @@ impl MoviePage {
         let mut all: Vec<_> = read.chain(lost).collect();
         all.sort_by_key(|p| (p.0.part, p.0.place));
         let form = &self.form;
+        if form.pictures == Pictures::Slice && form.extent == Extent::Series {
+            return self.of_slice(collected);
+        }
         let from = form.first.saturating_sub(1);
         let wanted = |(place, _): &(Place, Option<usize>)| match form.pictures {
             _ if form.extent == Extent::Image => true,
             Pictures::KeyImages => place.key_image,
+            Pictures::Slice => true,
             Pictures::Range if form.extent == Extent::Study => true,
             Pictures::Range => {
                 (from..form.last).contains(&place.place)
@@ -953,6 +982,11 @@ impl MoviePage {
             Some(film) => self.sizes().of(film, self.at),
             None => self.size(),
         };
+        let phases = self.shown.as_ref().map_or(0, |s| s.slice.len());
+        // Phases can also be series of their own, and this film is of one.
+        let slice = self
+            .collected()
+            .is_some_and(|c| self.of_slice(c).len() == phases);
         let form = &mut self.form;
         title(ui, "Images");
         if !is_movie {
@@ -972,6 +1006,10 @@ impl MoviePage {
         };
         if form.extent != Extent::Image {
             ui.radio_value(&mut form.pictures, Pictures::Range, text);
+        }
+        if phases > 1 && slice && form.extent == Extent::Series {
+            let text = format!("This slice in all phases ({phases})");
+            ui.radio_value(&mut form.pictures, Pictures::Slice, text);
         }
         let range = form.pictures == Pictures::Range && form.extent == Extent::Series;
         ui.add_enabled_ui(range, |ui| {

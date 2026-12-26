@@ -353,6 +353,12 @@ impl Viewport {
         self.margins = if usable { margins } else { [0.0; 4] };
     }
 
+    /// The middle of what is free, in screen pixels.
+    pub fn middle(&self) -> [f64; 2] {
+        let free = self.free();
+        [0, 1].map(|i| self.margins[i] + free[i] / 2.0)
+    }
+
     fn free(&self) -> [f64; 2] {
         let [left, top, right, bottom] = self.margins;
         [self.size[0] - left - right, self.size[1] - top - bottom]

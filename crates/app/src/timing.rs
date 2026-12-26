@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Time between consecutive frames of one window.
 #[derive(Default)]
@@ -57,6 +58,86 @@ pub fn timed<T>(what: &'static str, work: impl FnOnce() -> T) -> T {
 /// What was recorded since the last call.
 pub fn take_longest() -> Vec<(&'static str, f64)> {
     std::mem::take(&mut *LONGEST.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// For how long this thread has really run on a processor, in milliseconds. Windows counts in
+/// steps of 16 ms.
+#[cfg(windows)]
+fn ran() -> Option<f64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let mut times = [FILETIME::default(); 4];
+    let [made, ended, system, user] = &mut times;
+    // SAFETY: the handle is always that of this thread, and the four places outlive the call.
+    let known = unsafe { GetThreadTimes(GetCurrentThread(), made, ended, system, user) };
+    let ms = |t: FILETIME| {
+        ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 1e4
+    };
+    (known != 0).then(|| ms(times[2]) + ms(times[3]))
+}
+
+#[cfg(target_os = "macos")]
+fn ran() -> Option<f64> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Time {
+        seconds: i64,
+        nanoseconds: i64,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, time: *mut Time) -> i32;
+    }
+    /// `CLOCK_THREAD_CPUTIME_ID`
+    const OF_THREAD: i32 = 16;
+    let mut time = Time::default();
+    // SAFETY: a call of the C library with its own type, which outlives it.
+    let known = unsafe { clock_gettime(OF_THREAD, &raw mut time) };
+    (known == 0).then(|| time.seconds as f64 * 1e3 + time.nanoseconds as f64 / 1e6)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn ran() -> Option<f64> {
+    None
+}
+
+/// Finds out what a late frame waited for.
+pub struct Witness {
+    /// The longest time that a thread that only sleeps was late, in microseconds, since the
+    /// last frame.
+    late: Arc<AtomicU64>,
+    ran: Option<f64>,
+}
+
+impl Witness {
+    /// Of the calling thread. The other one ends with it.
+    pub fn begin() -> Self {
+        let late = Arc::new(AtomicU64::new(0));
+        let shared = Arc::downgrade(&late);
+        let sleeping = std::thread::Builder::new().name("flow-witness".into());
+        // Without it there is nothing to say about the machine.
+        let _ = sleeping.spawn(move || {
+            const NAP: Duration = Duration::from_millis(5);
+            loop {
+                let began = Instant::now();
+                std::thread::sleep(NAP);
+                let late = began.elapsed().saturating_sub(NAP).as_micros() as u64;
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                shared.fetch_max(late, Ordering::Relaxed);
+            }
+        });
+        Self { late, ran: ran() }
+    }
+
+    /// Call once for each frame. How long this thread ran since the last call, and how late
+    /// the sleeping thread was, in milliseconds.
+    pub fn frame(&mut self) -> (Option<f64>, f64) {
+        let now = ran();
+        let before = std::mem::replace(&mut self.ran, now);
+        let late = self.late.swap(0, Ordering::Relaxed) as f64 / 1e3;
+        (now.zip(before).map(|(now, before)| now - before), late)
+    }
 }
 
 /// Since the user closed the program.
@@ -184,6 +265,20 @@ impl std::fmt::Display for Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame that computes and one that waits for something are told apart.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn a_thread_that_runs_differs_from_one_that_waits() {
+        let mut witness = Witness::begin();
+        std::thread::sleep(Duration::from_millis(200));
+        let waited = witness.frame().0.unwrap();
+        while witness.ran.zip(ran()).is_some_and(|(a, b)| b - a < 200.0) {
+            std::hint::black_box(0);
+        }
+        let worked = witness.frame().0.unwrap();
+        assert!(waited < 100.0 && worked >= 200.0, "{waited} {worked}");
+    }
 
     /// Inputs at a steady pace, as when a wheel is turned, on an adapter that needs `frame`
     /// milliseconds for each picture, with at most `queue` pictures waiting.

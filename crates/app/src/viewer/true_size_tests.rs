@@ -162,3 +162,56 @@ fn each_monitor_and_resolution_has_its_own_calibration() {
     assert!(!kept.is_of(&monitor("right", hd)));
     assert!(!kept.is_of(&monitor("left", [1280, 720])));
 }
+
+/// The system may wait for a monitor for ever.
+#[test]
+fn a_monitor_that_does_not_answer_is_measured_and_may_still_answer() {
+    use super::monitor::Monitor;
+    use super::true_size::Report;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use viewer_engine::{Cable, Reported};
+    static ANSWERS: AtomicBool = AtomicBool::new(false);
+    fn report(monitor: &Monitor) -> Option<Reported> {
+        while !ANSWERS.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // 0.25 mm for each pixel.
+        Some(Reported {
+            mm: monitor.pixels.map(|p| f64::from(p) * 0.25),
+            native: monitor.pixels,
+            cable: Cable::Direct,
+            copies: 1,
+        })
+    }
+
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, id) = start(folder.path());
+    let window = p.ctx.input(|i| i.viewport().inner_rect);
+    let monitor = Monitor {
+        id: "slow".into(),
+        pixels: [1920, 1080],
+        copies: 1,
+    };
+    app(&mut p).with_view(id, |v, _| {
+        v.true_size.report = Report(report);
+        v.true_size.here = Some((f64::INFINITY, window, monitor));
+    });
+    ask(&mut p);
+    assert!(!measuring(&mut p));
+    // Everything else goes on: this asks the library.
+    show(&mut p, "Millimetres");
+    let start = p.ctx.input(|i| i.time);
+    while !measuring(&mut p) {
+        p.run_steps(1);
+        assert!(p.ctx.input(|i| i.time) < start + 4.0, "it still waits");
+    }
+    assert_eq!(text(&mut p), None);
+
+    ANSWERS.store(true, Ordering::Release);
+    until(&mut p, "answer", |a| {
+        view(a).is_some_and(|v| !v.is_measuring())
+    });
+    // A millimetre is four pixels.
+    assert_eq!(zoom(&mut p), Zoom::Scale(4.0));
+    assert_eq!(text(&mut p), Some("True size"));
+}

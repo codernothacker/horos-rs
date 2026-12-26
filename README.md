@@ -18,8 +18,14 @@ Arm64 are attached to the runs of `installer.yml`.
   panels; changed images saved as derived DICOM series; magnifying glass
 - Series in time: phases by trigger time, temporal position or repeated places, with a slider, as a
   film, all phases side by side, and with other series that follow the phase
+- Series scroll together by position in the patient, by image number, by ratio, or from the images
+  that are shown now. The wheel can turn the other way, go round at the end of a series or on into
+  the next one; all tiles go to the next series at once
+- All, no or all images with ROIs as key images at once; status and comments of a study without going
+  back to the list
 - True size in mm on the monitor, from what Windows knows about it or after you have measured it
-  with a ruler. Projections and images without a pixel size say that they have none
+  with a ruler. Projections and images without a pixel size say that they have none.
+  "100 % (pixel by pixel)" is another size: one pixel of the monitor for each of the image
 - How it looks is up to you: hanging protocols, workspaces that bring back what was open for a
   patient, keys, colour and opacity tables, windows, and the places of the texts on the images
 - ROIs: groups, locking, filling in those that are missing between slices, volumes; calibration of

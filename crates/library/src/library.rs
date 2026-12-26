@@ -626,21 +626,30 @@ impl Library {
     }
 
     pub fn set_key_image(&self, image: ImageId, frame: u32, key: bool) -> Result<()> {
+        self.set_key_images([(image, frame)], key)
+    }
+
+    /// All of them, or none when one is not there.
+    pub fn set_key_images(
+        &self,
+        images: impl IntoIterator<Item = (ImageId, u32)>,
+        key: bool,
+    ) -> Result<()> {
         self.inner.write(|tx| {
-            let known: bool = tx.query_row(
+            let mut known = tx.prepare_cached(
                 "SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1 AND frames > ?2)",
-                params![image, frame],
-                |r| r.get(0),
             )?;
-            if !known {
-                return Err(Error::NotFound("frame"));
-            }
-            let sql = if key {
+            let mut set = tx.prepare_cached(if key {
                 "INSERT OR IGNORE INTO key_image (image, frame) VALUES (?1, ?2)"
             } else {
                 "DELETE FROM key_image WHERE image = ?1 AND frame = ?2"
-            };
-            tx.execute(sql, params![image, frame])?;
+            })?;
+            for (image, frame) in images {
+                if !known.query_row(params![image, frame], |r| r.get(0))? {
+                    return Err(Error::NotFound("frame"));
+                }
+                set.execute(params![image, frame])?;
+            }
             Ok(())
         })
     }

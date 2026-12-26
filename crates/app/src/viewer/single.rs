@@ -39,8 +39,10 @@ impl Single {
         gfx: Option<&Arc<Gfx>>,
         settings: &Settings,
     ) {
-        self.0.input(ui, rect, response, true, Buttons::default());
+        let (buttons, scrolling) = (Buttons::default(), settings.scrolling);
+        self.0.input(ui, rect, response, true, buttons, scrolling);
         if let Some(content) = self.0.content_mut() {
+            content.take_steps(scrolling.round);
             content.set_smooth(settings.smooth);
             if let Some(next) = content.tick(clock(ui.ctx())) {
                 ui.ctx().request_repaint_after(next);

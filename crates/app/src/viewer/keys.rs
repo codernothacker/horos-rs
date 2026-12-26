@@ -1,7 +1,8 @@
 //! What the keys and the mouse do, and the list of it.
 
+use super::key_images::Many;
 use super::mouse::MouseTool;
-use super::{StudyView, ViewContext, ViewRequest};
+use super::{StudyView, SyncBy, ViewContext, ViewRequest};
 use crate::feature::{FeatureTab, Kind, Request};
 use crate::keys::{self, PRESETS, Scope, roi_tool};
 use crate::theme;
@@ -10,6 +11,7 @@ use std::f64::consts::FRAC_PI_2;
 use viewer_engine::{
     Command, DisplayUnit, WindowChoice, WindowPreset, Zoom, own_windows, usual_presets,
 };
+use viewer_library::StudyStatus;
 use viewer_roi_tools::Tool;
 
 /// What stays a while after the key.
@@ -18,8 +20,13 @@ enum Switch {
     Smooth,
     Overlays,
     Annotations,
+    NextAnnotations,
     Propagate,
     Sync,
+    Reversed,
+    Round,
+    NextSeries,
+    AtPointer,
     FullScreen,
     Controls,
     Help,
@@ -27,6 +34,8 @@ enum Switch {
 
 #[derive(Clone, Debug)]
 enum Act {
+    /// Images on, or back.
+    Step(i64),
     Image(Command),
     Cine,
     TrueSize,
@@ -46,6 +55,12 @@ enum Act {
     Undo(bool),
     /// The series after the one of the active tile, or the one before.
     OtherSeries(bool),
+    /// The same for all tiles.
+    AllSeries(bool),
+    SyncBy(SyncBy),
+    MarkMany(Many),
+    Status(StudyStatus),
+    Comments,
     Switch(Switch),
     /// Forwards or not.
     OtherPhase(bool),
@@ -59,10 +74,12 @@ enum Act {
 
 /// What a function of [`keys::actions`] does in a view. None for those of others.
 fn act_of(id: &str) -> Option<Act> {
-    let scroll = |by| Act::Image(Command::Scroll(by));
+    let scroll = Act::Step;
     Some(match id {
         "series.before" => Act::OtherSeries(false),
         "series.next" => Act::OtherSeries(true),
+        "series.before.all" => Act::AllSeries(false),
+        "series.next.all" => Act::AllSeries(true),
         "image.before" => scroll(-1),
         "image.next" => scroll(1),
         "image.before_10" => scroll(-10),
@@ -78,6 +95,15 @@ fn act_of(id: &str) -> Option<Act> {
         "phase.all" => Act::AllPhases,
         "phase.row" => Act::PhasesOrRow,
         "key_image" => Act::KeyImage,
+        "key_image.all" => Act::MarkMany(Many::All),
+        "key_image.none" => Act::MarkMany(Many::None),
+        "key_image.rois" => Act::MarkMany(Many::WithRois),
+        "status.none" => Act::Status(StudyStatus::Empty),
+        "status.unread" => Act::Status(StudyStatus::Unread),
+        "status.reviewed" => Act::Status(StudyStatus::Reviewed),
+        "status.dictated" => Act::Status(StudyStatus::Dictated),
+        "status.validated" => Act::Status(StudyStatus::Validated),
+        "comments" => Act::Comments,
         "key_image.before" => Act::NextKey(false),
         "key_image.next" => Act::NextKey(true),
         "fit" => Act::Image(Command::SetZoom(Zoom::Fit)),
@@ -94,10 +120,19 @@ fn act_of(id: &str) -> Option<Act> {
         "smooth" => Act::Switch(Switch::Smooth),
         "overlays" => Act::Switch(Switch::Overlays),
         "annotations" => Act::Switch(Switch::Annotations),
+        "annotations.next" => Act::Switch(Switch::NextAnnotations),
         "redo" => Act::Undo(false),
         "undo" => Act::Undo(true),
         "propagate" => Act::Switch(Switch::Propagate),
         "sync" => Act::Switch(Switch::Sync),
+        "sync.position" => Act::SyncBy(SyncBy::Position),
+        "sync.number" => Act::SyncBy(SyncBy::Number),
+        "sync.ratio" => Act::SyncBy(SyncBy::Ratio),
+        "sync.relative" => Act::SyncBy(SyncBy::Relative),
+        "wheel.reversed" => Act::Switch(Switch::Reversed),
+        "wheel.round" => Act::Switch(Switch::Round),
+        "wheel.next_series" => Act::Switch(Switch::NextSeries),
+        "zoom.pointer" => Act::Switch(Switch::AtPointer),
         "enlarge" => Act::Enlarge,
         "layout.1" => Act::Layout(1, 1),
         "layout.2" => Act::Layout(1, 2),
@@ -224,6 +259,15 @@ impl StudyView {
     fn act(&mut self, act: &Act, ui: &Ui, cx: &mut ViewContext) {
         match act {
             Act::Image(command) => self.apply(command.clone()),
+            Act::Step(by) => self.step(self.active, *by, cx.settings.scrolling, cx.services),
+            Act::AllSeries(forward) => self.show_next_series(*forward, cx.services),
+            Act::SyncBy(by) => {
+                self.sync_by(*by, cx.settings);
+                cx.requests.push(ViewRequest::SaveSettings);
+            }
+            Act::MarkMany(which) => self.mark_many(*which, cx.services),
+            Act::Status(status) => self.set_status(*status, cx.services),
+            Act::Comments => self.edit_comments(cx.services),
             Act::Cine => self.toggle_cine(ui.ctx(), cx.settings.cine_rate),
             Act::Speed(factor) => self.change_speed(ui.ctx(), *factor, cx),
             Act::KeyImage => self.toggle_key(cx.services),
@@ -281,7 +325,12 @@ impl StudyView {
             }
             Switch::Overlays => s.overlays = !s.overlays,
             Switch::Annotations => s.annotations = !s.annotations,
+            Switch::NextAnnotations => s.set_level(s.level().next()),
             Switch::Sync => s.sync_position = !s.sync_position,
+            Switch::Reversed => s.scrolling.reversed = !s.scrolling.reversed,
+            Switch::Round => s.scrolling.round = !s.scrolling.round,
+            Switch::NextSeries => s.scrolling.next_series = !s.scrolling.next_series,
+            Switch::AtPointer => s.scrolling.at_pointer = !s.scrolling.at_pointer,
         }
         cx.requests.push(ViewRequest::SaveSettings);
     }

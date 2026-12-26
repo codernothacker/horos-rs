@@ -338,6 +338,13 @@ fn frames_are_in_display_order() {
     assert_eq!(t.only_study().key_image_count, 1);
     t.library.set_key_image(entries[0].image, 0, false).unwrap();
     assert!(t.library.key_images(study).unwrap().is_empty());
+    // All or none.
+    let mut all: Vec<_> = entries.iter().map(|e| (e.image, 0)).collect();
+    t.library.set_key_images(all.clone(), true).unwrap();
+    assert_eq!(t.library.key_images(study).unwrap().len(), 3);
+    all.push((entries[0].image, 1));
+    assert!(t.library.set_key_images(all, false).is_err());
+    assert_eq!(t.library.key_images(study).unwrap().len(), 3);
 }
 
 #[test]

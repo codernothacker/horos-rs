@@ -8,6 +8,7 @@ use crate::tasks::{Bus, Message};
 use crate::theme;
 use eframe::egui::{self, Key, RichText, Sense, TextEdit, Ui, vec2};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use viewer_engine::{
     Command, FrameHeader, MonitorDoubt, Reported, Zoom, pixel_by_ruler, pixel_of_monitor,
     true_scale,
@@ -63,24 +64,48 @@ struct Sheet {
     lengths: [String; 2],
 }
 
+struct Question {
+    request: u64,
+    monitor: Monitor,
+    /// When, in seconds.
+    since: f64,
+}
+
+/// Asks a monitor. It may wait for the system for as long as it likes.
+pub(super) struct Report(pub fn(&Monitor) -> Option<Reported>);
+
+impl Default for Report {
+    fn default() -> Self {
+        Self(monitor::report)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TrueSize {
     /// The active image is to get its true size as soon as the monitor is known.
     wanted: bool,
     /// The monitor below the window, when that was asked, and where the window was.
-    here: Option<(f64, Option<egui::Rect>, Monitor)>,
+    pub(super) here: Option<(f64, Option<egui::Rect>, Monitor)>,
     /// What monitors have reported.
     reports: Vec<(Monitor, Option<Reported>)>,
-    asked: Option<(u64, Monitor)>,
+    asked: Option<Question>,
+    pub(super) report: Report,
     /// Those that will not be recognised after the next start.
     measured: Vec<Measured>,
     sheet: Option<Sheet>,
 }
 
+/// The other size without a fit: one pixel of the screen for each of the image. Not to be mistaken
+/// for the true one.
+pub(super) const PIXEL_BY_PIXEL: &str = "100 % (pixel by pixel)";
+
 /// The beginning of the reason why an image has no true size.
 const REFUSED: &str = "No true size:";
 /// For how long the monitor counts as the same, in seconds, while the window stays.
 const AGAIN: f64 = 1.0;
+/// After so many seconds without an answer the user measures the monitor. An answer that comes
+/// later still counts.
+const PATIENCE: f64 = 3.0;
 /// The square of the sheet, in pixels of the monitor.
 const SIDES: [u32; 2] = [200, 1600];
 
@@ -126,8 +151,8 @@ impl StudyView {
     }
 
     pub(super) fn monitor_reported(&mut self, request: u64, report: Option<Reported>) {
-        let asked = self.true_size.asked.take_if(|(r, _)| *r == request);
-        if let Some((_, monitor)) = asked {
+        let asked = self.true_size.asked.take_if(|q| q.request == request);
+        if let Some(Question { monitor, .. }) = asked {
             self.true_size.reports.push((monitor, report));
         }
     }
@@ -145,9 +170,10 @@ impl StudyView {
         monitor
     }
 
-    /// None while the monitor is asked.
+    /// None while the monitor is asked, but not for ever.
     fn pixel_of(
         &mut self,
+        ctx: &egui::Context,
         monitor: &Monitor,
         cx: &ViewContext,
     ) -> Option<Result<Pixel, MonitorDoubt>> {
@@ -165,15 +191,32 @@ impl StudyView {
             let by_ruler = false;
             return Some(mm.map(|mm| Pixel { mm, by_ruler }));
         }
-        if state.asked.as_ref().is_none_or(|(_, m)| m != monitor) {
-            self.requests += 1;
-            let (view, request) = (self.id, self.requests);
-            state.asked = Some((request, monitor.clone()));
-            let monitor = monitor.clone();
-            cx.services.tasks.query(move |bus: &Bus| {
-                let answer = super::Answer::Monitor(request, monitor::report(&monitor));
-                bus.send(Message::View(view, answer));
-            });
+        let now = ctx.input(|i| i.time);
+        if let Some(asked) = state.asked.as_ref().filter(|q| q.monitor == *monitor) {
+            let left = asked.since + PATIENCE - now;
+            if left <= 0.0 {
+                return Some(Err(MonitorDoubt::Silent));
+            }
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+            return None;
+        }
+        self.requests += 1;
+        let (view, request) = (self.id, self.requests);
+        state.asked = Some(Question {
+            request,
+            monitor: monitor.clone(),
+            since: now,
+        });
+        ctx.request_repaint_after(Duration::from_secs_f64(PATIENCE));
+        let (of, report) = (monitor.clone(), state.report.0);
+        // Not with the questions to the library, which would wait for it.
+        let asking = cx.services.tasks.detached("monitor", move |bus: &Bus| {
+            let answer = super::Answer::Monitor(request, report(&of));
+            bus.send(Message::View(view, answer));
+        });
+        if asking.is_err() {
+            state.reports.push((monitor.clone(), None));
+            return Some(Err(MonitorDoubt::Silent));
         }
         None
     }
@@ -191,7 +234,7 @@ impl StudyView {
             return;
         }
         let monitor = self.monitor_here(ui.ctx());
-        let Some(pixel) = self.pixel_of(&monitor, cx) else {
+        let Some(pixel) = self.pixel_of(ui.ctx(), &monitor, cx) else {
             return;
         };
         if std::mem::take(&mut self.true_size.wanted) {
@@ -242,6 +285,10 @@ impl StudyView {
             (Ok(new), Ok(_)) => {
                 content.apply(Command::SetZoom(Zoom::Scale(new.scale)));
                 content.true_size = Some(new);
+                // The monitor has answered after all.
+                let empty =
+                    |s: &mut Sheet| s.why.is_some() && s.lengths.iter().all(String::is_empty);
+                self.true_size.sheet.take_if(empty);
                 ui.ctx().request_repaint();
             }
         }
@@ -263,7 +310,7 @@ impl StudyView {
         }
         let ctx = ui.ctx();
         let monitor = self.monitor_here(ctx);
-        let known = self.pixel_of(&monitor, cx);
+        let known = self.pixel_of(ctx, &monitor, cx);
         let Some(mut sheet) = self.true_size.sheet.take() else {
             return;
         };

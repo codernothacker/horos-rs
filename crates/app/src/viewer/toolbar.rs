@@ -10,6 +10,7 @@ use super::mouse::MouseTool;
 use super::own::own_names;
 use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
+use super::true_size::PIXEL_BY_PIXEL;
 use super::{Content, LAYOUTS, Settings, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
 use crate::keys;
@@ -137,7 +138,7 @@ const DOCKED: [Item<InDock>; 29] = {
         docked(D::Navigator, "navigator", "Navigator Panel", 0),
         docked(D::Do(Tool::Reset), "reset", "Reset", 0),
         docked(D::Do(Tool::Fit), "fit", "Scale to Fit", 0),
-        docked(D::Do(Tool::Actual), "actual", "Actual Size", 0),
+        docked(D::Do(Tool::Actual), "actual", PIXEL_BY_PIXEL, 0),
         docked(D::Do(Tool::Invert), "invert", "Invert", 0),
         docked(
             D::Do(Tool::FlipHorizontal),
@@ -196,7 +197,7 @@ const ENTRIES: [Entry<Tool>; 33] = {
         item(T::KeyImages, "key-images", "Key Images", 12),
         item(T::Reset, "reset", "Reset", 14),
         item(T::Fit, "fit", "Scale to Fit", 11),
-        item(T::Actual, "actual", "Actual Size", 5),
+        item(T::Actual, "actual", PIXEL_BY_PIXEL, 5),
         item(T::FlipHorizontal, "flip-horizontal", "Flip Horizontal", 8),
         item(T::FlipVertical, "flip-vertical", "Flip Vertical", 7),
         item(T::Rotate, "rotate", "Rotate 90", 6),
@@ -494,7 +495,7 @@ impl StudyView {
         let state = self.active().map(|c| c.viewport.state());
         let (glyph, hint, on) = match tool {
             Tool::Fit => (Glyph::Fit, "Fit (F)", false),
-            Tool::Actual => (Glyph::Box, "One screen pixel per image pixel", false),
+            Tool::Actual => (Glyph::Box, PIXEL_BY_PIXEL, false),
             Tool::Invert => {
                 let on = state.is_some_and(|s| s.invert);
                 (Glyph::Contrast, "Invert (I)", on)
@@ -713,9 +714,9 @@ impl StudyView {
                 Command::SetZoom(Zoom::Fit),
             ),
             Tool::Actual => (
-                "Actual Size",
+                "100 %",
                 Icon::Actual,
-                "One screen pixel per image pixel",
+                PIXEL_BY_PIXEL,
                 Command::SetZoom(Zoom::Scale(1.0)),
             ),
             Tool::Reset => ("Reset", Icon::Reset, "Reset (R)", Command::Reset),
@@ -1092,6 +1093,7 @@ impl StudyView {
         let open = bar::menu(ui, "Link", Icon::Link, "Link", true, |ui| {
             let s = &mut *cx.settings;
             ui.checkbox(&mut s.sync_position, "Position");
+            self.sync_entries(ui, s);
             ui.checkbox(&mut s.sync_window, "Window");
             ui.checkbox(&mut s.sync_zoom, "Zoom and pan");
             ui.separator();

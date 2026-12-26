@@ -7,12 +7,15 @@
 //!   more series with pixels of 1 mm, the same in a projection with its size at the detector, and
 //!   in an image without any size.
 //!
+//! - 3702 "Side by side": five series that scroll together in other ways than by place, of 12, 6, 4,
+//!   3 and 2 images. The second one is coronal and lies in another frame of reference.
+//!
 //! The large number is the slice, the small one below it the phase, both from 1.
 
 use super::dicom::{CT_CLASS, Canvas, DX_CLASS, Dicom, EXPLICIT, Files, MR_CLASS};
 use std::path::Path;
 
-pub const STUDIES: u32 = 2;
+pub const STUDIES: u32 = 3;
 /// Millimetres of the square of 3701.
 pub const SQUARE: f64 = 100.0;
 pub const SLICES: u32 = 6;
@@ -102,6 +105,7 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
         }
     }
     true_size(&mut files)?;
+    side_by_side(&mut files)?;
     Ok(files.count)
 }
 
@@ -112,6 +116,40 @@ fn known_square(pixels: usize, side: usize) -> Canvas {
     c.square(from, from, side, 800.0);
     c.text("100", from + side / 5, pixels / 2, side / 50, 200.0);
     c
+}
+
+/// The numbers of the images in the series of 3702.
+pub const COUNTS: [u32; 5] = [12, 6, 4, 3, 2];
+
+fn side_by_side(files: &mut Files) -> std::io::Result<()> {
+    let names = ["Twelve", "Six coronal", "Four", "Three", "Two"];
+    for (k, (name, count)) in names.into_iter().zip(COUNTS).enumerate() {
+        let series = k as u32 + 1;
+        for i in 1..=count {
+            let half = (SIDE as f64 - 1.0) / 2.0 * SPACING;
+            let place = f64::from(i) * GAP;
+            let (origin, plane) = match series {
+                2 => ([-half, place, half], "1\\0\\0\\0\\0\\-1"),
+                _ => ([-half, -half, place], AXIAL),
+            };
+            let mut c = Canvas::new(SIDE, SIDE, 0.0);
+            c.paint(|x, y| {
+                let from = ((x - 64.0) / 60.0).powi(2) + ((y - 64.0) / 48.0).powi(2);
+                (from < 1.0).then_some(180.0 + (x * 0.35) as f32)
+            });
+            c.text(&i.to_string(), 64, 64, 8, 1000.0);
+            let mut image = Dicom::new(3702, series, i, CT_CLASS, "CT", name)
+                .patient("Example^Together", "EX-3702", "19800808", "F")
+                .study("20260602", "Side by side")
+                .plane(origin, plane, [SPACING; 2], GAP);
+            if series == 2 {
+                image = image.set(0x0020, 0x0052, "UI", "2.25.301794261948172.3702.2");
+            }
+            let bytes = image.signed(&c, 0.0, 1.0).bytes(EXPLICIT);
+            files.write(&format!("side-{series}/{i:02}.dcm"), bytes)?;
+        }
+    }
+    Ok(())
 }
 
 fn true_size(files: &mut Files) -> std::io::Result<()> {

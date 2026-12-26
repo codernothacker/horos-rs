@@ -1,15 +1,17 @@
 //! Series in time: one phase, playing, all of them side by side, and linked series. Then images
-//! in true size, on a monitor that is said to have pixels of a certain size.
+//! in true size, on a monitor that is said to have pixels of a certain size. Then series that
+//! scroll together by number and ratio, other series, key images, status and comments.
 
 use super::base::{CloseStudy, OpenStudy, Pixels};
 use super::tools::{content, series, widths};
 use super::viewer::{Act, expect};
 use super::{Picture, Stage, Step};
 use crate::app::App;
-use crate::viewer::{Content, StudyView};
+use crate::viewer::{Content, Many, StudyView, SyncBy, ViewId};
 use eframe::egui;
 use std::collections::BTreeSet;
 use viewer_engine::{Command, Zoom};
+use viewer_library::StudyStatus;
 
 /// As in `make_test_data`.
 const PHASES: usize = 12;
@@ -147,14 +149,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Act {
             name: "calibrated",
             begin: |_, _, ctx| {
-                let key = egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                super::send_events(ctx, vec![key]);
+                super::send_events(ctx, vec![press(egui::Key::Enter)]);
                 Ok(())
             },
             check: |stage, app| {
@@ -179,7 +174,153 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Refused("no-size", "Without a size", "does not say")),
         Box::new(CloseStudy { then_all: false }),
     ]);
+    steps.extend(side_by_side());
     steps
+}
+
+/// Series that scroll together without a common place, other series, and what is kept of a study.
+fn side_by_side() -> Vec<Box<dyn Step>> {
+    let mut steps: Vec<Box<dyn Step>> = vec![
+        Box::new(OpenStudy {
+            place: 2,
+            layout: Some((1, 2)),
+            name: "side-by-side".into(),
+        }),
+        Box::new(Until(
+            "by-number",
+            |v, app, _| {
+                sync_by(app, v, SyncBy::Number);
+                app.with_view(v, |v, _| v.apply(Command::GoTo(3)));
+            },
+            |v| images(v) == [3, 3],
+        )),
+        Box::new(Until(
+            "by-ratio",
+            |v, app, _| {
+                sync_by(app, v, SyncBy::Ratio);
+                app.with_view(v, |v, _| v.apply(Command::GoTo(11)));
+            },
+            |v| images(v) == [11, 5],
+        )),
+    ];
+    steps.extend(widths(false));
+    steps.extend([
+        Box::new(Until(
+            "next-series-in-all-tiles",
+            |v, app, _| app.with_view(v, |v, s| v.show_next_series(true, s)),
+            |v| images(v) == [0, 0] && counts(v) == [4, 3],
+        )) as Box<dyn Step>,
+        Box::new(Until(
+            "one-tile",
+            |v, app, _| app.set_layout(v, 1, 1),
+            |v| counts(v) == [4],
+        )),
+        // Up from the first image.
+        Box::new(Until(
+            "the-series-before",
+            |_, app, ctx| {
+                app.settings_mut().viewer.scrolling.next_series = true;
+                super::send_events(ctx, vec![press(egui::Key::ArrowUp)]);
+            },
+            |v| counts(v) == [6] && images(v) == [5],
+        )),
+        Box::new(Until(
+            "key-image",
+            |v, app, _| app.with_view(v, |v, s| v.toggle_key(s)),
+            |v| v.key_count() == 1,
+        )),
+        Box::new(Until(
+            "all-key-images-question",
+            |v, app, _| app.with_view(v, |v, s| v.mark_many(Many::All, s)),
+            StudyView::asks_about_keys,
+        )),
+        Box::new(Until(
+            "all-key-images",
+            |v, app, _| app.with_view(v, |v, s| v.answer_about_keys(true, s)),
+            |v| v.key_count() == 6 && !v.asks_about_keys(),
+        )),
+        Box::new(Until(
+            "dictated",
+            |v, app, _| app.with_view(v, |v, s| v.set_status(StudyStatus::Dictated, s)),
+            |v| v.study_status() == Some(StudyStatus::Dictated),
+        )),
+        Box::new(Until(
+            "comments",
+            |v, app, _| app.with_view(v, |v, s| v.edit_comments(s)),
+            StudyView::edits_comments,
+        )),
+        Box::new(Until(
+            "comments-closed",
+            |_, app, ctx| {
+                app.settings_mut().viewer.scrolling = Default::default();
+                app.settings_mut().viewer.sync_by = SyncBy::default();
+                super::send_events(ctx, vec![press(egui::Key::Escape)]);
+            },
+            |v| !v.edits_comments(),
+        )),
+        Box::new(CloseStudy { then_all: false }),
+    ]);
+    steps
+}
+
+fn sync_by(app: &mut App, view: ViewId, by: SyncBy) {
+    let mut settings = app.settings_mut().viewer.clone();
+    app.with_view(view, |v, _| v.sync_by(by, &mut settings));
+    app.settings_mut().viewer = settings;
+}
+
+fn press(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// The number of the image that each tile really shows, from 0.
+fn images(view: &StudyView) -> Vec<usize> {
+    let tiles = view.tiles().iter().filter_map(|t| t.content());
+    tiles.filter_map(|c| Some(c.shown()?.0)).collect()
+}
+
+fn counts(view: &StudyView) -> Vec<usize> {
+    let tiles = view.tiles().iter().filter_map(|t| t.content());
+    tiles.map(|c| c.viewport.frame_count()).collect()
+}
+
+/// Does something in the study and waits for what comes of it.
+struct Until(
+    &'static str,
+    fn(ViewId, &mut App, &egui::Context),
+    fn(&StudyView) -> bool,
+);
+
+impl Step for Until {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn begin(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        (self.1)(stage.view.ok_or("no open study")?, app, ctx);
+        ctx.request_repaint();
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app) && stage.view(app).is_some_and(self.2))
+    }
 }
 
 fn with(

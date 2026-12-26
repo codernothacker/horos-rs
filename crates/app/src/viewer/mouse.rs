@@ -77,6 +77,31 @@ impl Buttons {
     }
 }
 
+/// What the wheel does, and a drag that zooms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scrolling {
+    /// Turning the wheel towards the user goes back.
+    pub reversed: bool,
+    /// After the last image comes the first one again.
+    pub round: bool,
+    /// After the last image comes the next series.
+    pub next_series: bool,
+    /// Zoom about the place under the pointer, or about the middle of the image.
+    pub at_pointer: bool,
+}
+
+impl Default for Scrolling {
+    fn default() -> Self {
+        Self {
+            reversed: false,
+            round: false,
+            next_series: false,
+            at_pointer: true,
+        }
+    }
+}
+
 /// A drag that goes on. The keys count at its start only.
 #[derive(Clone, Copy, Debug)]
 pub struct Drag {
@@ -121,6 +146,7 @@ impl Content {
         response: &Response,
         main_button: bool,
         buttons: Buttons,
+        scrolling: Scrolling,
     ) {
         if response.drag_started() {
             let pressed = [
@@ -161,10 +187,15 @@ impl Content {
                     dy: f64::from(by.y) * scale,
                 }),
                 MouseTool::Zoom => {
-                    let anchor = drag.from - cell.min;
+                    let anchor = if scrolling.at_pointer {
+                        let at = drag.from - cell.min;
+                        [at.x, at.y].map(|v| f64::from(v) * scale)
+                    } else {
+                        self.viewport.middle()
+                    };
                     Some(Command::ZoomAbout {
                         factor: f64::from((-by.y / ZOOM).exp()),
-                        anchor: [anchor.x, anchor.y].map(|v| f64::from(v) * scale),
+                        anchor,
                     })
                 }
                 MouseTool::Rotate => {

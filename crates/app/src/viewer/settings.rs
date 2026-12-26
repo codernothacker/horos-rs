@@ -1,6 +1,7 @@
 use super::hanging::Protocols;
+use super::link::SyncBy;
 use super::magnifier::Magnifier;
-use super::mouse::Buttons;
+use super::mouse::{Buttons, Scrolling};
 use super::true_size::Measured;
 use crate::toolbar::Look;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,8 @@ pub struct Settings {
     pub graphic_only: bool,
     /// Which changes of one tile the others of the study follow.
     pub sync_position: bool,
+    /// By what the images are linked with [`Self::sync_position`].
+    pub sync_by: SyncBy,
     pub sync_window: bool,
     /// Zoom and pan.
     pub sync_zoom: bool,
@@ -40,6 +43,7 @@ pub struct Settings {
     /// Images per second of a loop when the files do not say.
     pub cine_rate: f64,
     pub mouse: Buttons,
+    pub scrolling: Scrolling,
     /// The place of the image in the body, in small, when a volume is loaded.
     pub scout: bool,
     /// Off: the window of the file instead.
@@ -68,6 +72,7 @@ impl Default for Settings {
             simple: true,
             graphic_only: false,
             sync_position: true,
+            sync_by: SyncBy::default(),
             sync_window: false,
             sync_zoom: false,
             pair_scroll: true,
@@ -80,6 +85,7 @@ impl Default for Settings {
             rois: Default::default(),
             cine_rate: Cine::DEFAULT_RATE,
             mouse: Buttons::default(),
+            scrolling: Scrolling::default(),
             scout: true,
             use_voi_lut: true,
             filters: Vec::new(),
@@ -104,6 +110,19 @@ pub enum Annotations {
     /// Everything, without the name and ids of the patient.
     Basic,
     Full,
+}
+
+impl Annotations {
+    /// As the menu lists them, and round.
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::Graphic,
+            Self::Graphic => Self::Basic,
+            Self::Basic => Self::Simple,
+            Self::Simple => Self::Full,
+            Self::Full => Self::None,
+        }
+    }
 }
 
 impl Settings {
@@ -157,6 +176,13 @@ mod tests {
             s.set_level(level);
             assert_eq!(s.level(), level);
         }
+        let mut level = s.level();
+        for _ in 0..5 {
+            s.set_level(level.next());
+            assert_eq!(s.level(), level.next());
+            level = level.next();
+        }
+        assert_eq!(level, Annotations::Full);
         s.set_level(Annotations::Basic);
         s.set_level(Annotations::Graphic);
         // A name that was hidden stays hidden in the other windows.

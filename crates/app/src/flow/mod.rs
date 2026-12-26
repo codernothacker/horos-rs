@@ -265,6 +265,10 @@ struct StepRecord {
     own_windows: usize,
     /// Milliseconds between frames, all of them, without the time spent on saving pictures.
     gaps_ms: Vec<f64>,
+    /// Of each late frame: the gap, how long the thread of the windows ran on a processor in
+    /// it, and how late another thread was that only sleeps. When the first ran little and the
+    /// other was late too, there was no processor for them.
+    late_frames: Vec<[f64; 3]>,
     /// Milliseconds from each input to the moment the adapter had finished its picture. The
     /// display adds up to one refresh.
     input_to_picture_ms: Vec<f64>,
@@ -362,6 +366,8 @@ enum Phase {
     Screen(Instant),
 }
 
+/// Frames that come later than this after the one before are looked at.
+const LATE_MS: f64 = 250.0;
 /// The longest time without a picture when the window gets another size. As for opening one.
 const RESIZED_MS: f64 = 1000.0;
 
@@ -387,6 +393,7 @@ pub struct Flow {
     last_tick: Option<Instant>,
     /// Since the last frame, in milliseconds.
     gap: f64,
+    witness: timing::Witness,
     drawn: bool,
     /// Of the whole run, for the limits.
     gaps: Vec<f64>,
@@ -540,6 +547,7 @@ impl Flow {
             wanted: Vec::new(),
             last_tick: None,
             gap: 0.0,
+            witness: timing::Witness::begin(),
             drawn: false,
             gaps: Vec::new(),
             times: Vec::new(),
@@ -600,6 +608,14 @@ impl Flow {
         if std::mem::take(&mut self.drawn) {
             let ms = std::mem::take(&mut self.gap);
             self.record.gaps_ms.push((ms * 10.0).round() / 10.0);
+            let (ran, late) = self.witness.frame();
+            if ms >= LATE_MS
+                && let Some(ran) = ran
+            {
+                self.record
+                    .late_frames
+                    .push([ms, ran, late].map(f64::round));
+            }
             self.stage.inputs.sent(app);
         }
         if self.failed.is_some() {
@@ -895,6 +911,11 @@ impl Flow {
         say(format!("   gaps: {}", Summary::of(gaps.iter().copied())));
         if !long.is_empty() {
             say(format!("   gaps of 100 ms and more: {long:.0?}"));
+        }
+        for [gap, ran, late] in &record.late_frames {
+            say(format!(
+                "   {gap} ms: the thread ran for {ran} ms, one that sleeps woke {late} ms late"
+            ));
         }
         // What is much longer than this was waiting for the adapter.
         let own = record.longest_ms.get("frame").copied();

@@ -3,9 +3,11 @@
 use super::order::{Order, SavedOrder};
 use super::phases::InTime;
 use super::{Answer, Content, StudyView, Tile, ViewId};
+use crate::browser::dialog::{Asked, choose};
 use crate::films;
 use crate::tasks::{Bus, Message, Services};
-use std::collections::HashMap;
+use eframe::egui::{self, Ui};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use viewer_engine::{Command, FilmFacts, FrameLoader};
 use viewer_library::{FrameEntry, ImageId};
@@ -39,12 +41,28 @@ pub struct KeyImages {
     films: HashMap<ImageId, Arc<FilmFacts>>,
 }
 
-/// A mark that was set or removed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Marks that were set or removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyChange {
-    pub image: ImageId,
-    pub frame: u32,
-    pub key: bool,
+    /// Files and their frames.
+    images: HashSet<(ImageId, u32)>,
+    key: bool,
+}
+
+/// Which images of a series are to be the key images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Many {
+    All,
+    None,
+    /// Those with ROIs too. The others stay as they are.
+    WithRois,
+}
+
+/// Asked before marks are lost among others, or removed.
+pub(super) struct Question {
+    change: KeyChange,
+    text: String,
+    focused: bool,
 }
 
 impl KeyImages {
@@ -300,16 +318,24 @@ impl KeyImages {
         self.all.iter_mut().filter(same)
     }
 
-    fn begin(&mut self, change: KeyChange) {
-        for image in self.of(change.image, change.frame) {
+    fn changed(&mut self, change: &KeyChange) -> impl Iterator<Item = &mut Image> {
+        let in_it = |i: &&mut Image| {
+            let place = (i.entry.image, i.entry.source.frame);
+            change.images.contains(&place)
+        };
+        self.all.iter_mut().filter(in_it)
+    }
+
+    fn begin(&mut self, change: &KeyChange) {
+        for image in self.changed(change) {
             image.entry.key_image = change.key;
             image.writing += 1;
         }
     }
 
     /// The mark goes back to what the library has when the last of several changes failed.
-    fn end(&mut self, change: KeyChange, written: bool) {
-        for image in self.of(change.image, change.frame) {
+    fn end(&mut self, change: &KeyChange, written: bool) {
+        for image in self.changed(change) {
             image.writing = image.writing.saturating_sub(1);
             if written {
                 image.saved = change.key;
@@ -331,8 +357,7 @@ impl Content {
         let index = self.viewport.state().frame;
         let image = &self.key_images.all[*self.key_images.shown.get(index)?];
         Some(KeyChange {
-            image: image.entry.image,
-            frame: image.entry.source.frame,
+            images: HashSet::from([(image.entry.image, image.entry.source.frame)]),
             key: !image.entry.key_image,
         })
     }
@@ -376,30 +401,139 @@ impl StudyView {
     /// Marks the current image, or removes its mark. It is shown at once and written on
     /// another thread.
     pub fn toggle_key(&mut self, services: Services) {
-        let Some(change) = self.active().and_then(Content::key_change) else {
+        if let Some(change) = self.active().and_then(Content::key_change) {
+            self.change_keys(change, services);
+        }
+    }
+
+    /// Of all images of the active series, also of its phases that are not shown. Asks before
+    /// other marks are lost by it.
+    pub fn mark_many(&mut self, which: Many, services: Services) {
+        self.problem = None;
+        let drawn = self.rois.drawn_on();
+        let Some(content) = self.active() else {
             return;
         };
+        let all = &content.key_images.all;
+        let place = |i: &Image| (i.entry.image, i.entry.source.frame);
+        let marked = content.key_images.count();
+        let key = which != Many::None;
+        let others = all.iter().filter(|i| i.entry.key_image != key).map(place);
+        let images: HashSet<_> = match (which, drawn) {
+            (Many::WithRois, Some(drawn)) => others.filter(|p| drawn.contains(p)).collect(),
+            (Many::WithRois, None) => {
+                self.problem = Some("The ROIs of the study have not been read yet.".into());
+                return;
+            }
+            _ => others.collect(),
+        };
+        if images.is_empty() {
+            let why = match which {
+                Many::All => "All images of the series are key images already.",
+                Many::None => "The series has no key images.",
+                Many::WithRois => "No other image of the series has ROIs.",
+            };
+            self.problem = Some(why.into());
+            return;
+        }
+        let text = match which {
+            Many::All if marked > 0 => format!(
+                "This series has {} among its {} images. When all are marked, what is marked now \
+                 cannot be told from the rest any more.",
+                crate::pacs::widgets::count(marked, "key image", "key images"),
+                all.len()
+            ),
+            Many::None if marked > 1 => {
+                format!("The marks of {marked} key images are removed.")
+            }
+            _ => String::new(),
+        };
+        let change = KeyChange { images, key };
+        if text.is_empty() {
+            self.change_keys(change, services);
+        } else {
+            self.marking = Some(Question {
+                change,
+                text,
+                focused: false,
+            });
+        }
+    }
+
+    pub(super) fn marking_question(&mut self, ui: &Ui, services: Services) {
+        let Some(question) = &mut self.marking else {
+            return;
+        };
+        let id = ui.scope_id().with("key-images");
+        let modal = egui::Modal::new(id).show(ui.ctx(), |ui| {
+            ui.set_width(400.0);
+            let (title, yes) = if question.change.key {
+                ("Mark all images as key images?", "Mark All")
+            } else {
+                ("Remove the marks of all key images?", "Remove")
+            };
+            ui.heading(title);
+            ui.label(&question.text);
+            ui.add_space(8.0);
+            choose(ui, yes, true, !question.change.key, &mut question.focused)
+        });
+        let asked = match modal.inner {
+            Asked::Open if modal.should_close() => Asked::Cancel,
+            asked => asked,
+        };
+        if asked != Asked::Open {
+            self.answer_about_keys(asked == Asked::Yes, services);
+        }
+    }
+
+    pub fn answer_about_keys(&mut self, yes: bool, services: Services) {
+        if let Some(question) = self.marking.take().filter(|_| yes) {
+            self.change_keys(question.change, services);
+        }
+    }
+
+    pub fn asks_about_keys(&self) -> bool {
+        self.marking.is_some()
+    }
+
+    /// Key images of the active series.
+    pub fn key_count(&self) -> usize {
+        self.active().map_or(0, |c| c.key_images.count())
+    }
+
+    fn change_keys(&mut self, change: KeyChange, services: Services) {
         // The series can be in several tiles.
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
-            content.key_images.begin(change);
+            content.key_images.begin(&change);
+            if change.images.len() > 1 && content.key_images.only() && !content.key_images.any() {
+                content.show_only_keys(false, services.loader);
+            }
         }
         self.problem = None;
         let (view, library): (ViewId, _) = (self.id, services.library.clone());
         services.tasks.query(move |bus: &Bus| {
-            let KeyChange { image, frame, key } = change;
-            let result = library.set_key_image(image, frame, key);
+            let result = library.set_key_images(change.images.iter().copied(), change.key);
             let result = result.map_err(|e| e.to_string());
-            bus.send(Message::View(view, Answer::KeyImage(change, result)));
+            bus.send(Message::View(
+                view,
+                Answer::KeyImages(Arc::new(change), result),
+            ));
         });
     }
 
-    pub(super) fn key_written(&mut self, change: KeyChange, result: Result<(), String>) {
+    pub(super) fn key_written(&mut self, change: &KeyChange, result: Result<(), String>) {
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
             content.key_images.end(change, result.is_ok());
         }
         match result {
             Ok(()) => self.library_changed = true,
-            Err(e) => self.problem = Some(format!("The key image was not saved: {e}")),
+            Err(e) => {
+                let what = match change.images.len() {
+                    1 => "The key image was",
+                    _ => "The key images were",
+                };
+                self.problem = Some(format!("{what} not saved: {e}"));
+            }
         }
     }
 

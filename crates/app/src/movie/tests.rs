@@ -60,6 +60,52 @@ fn save(p: &mut Program, format: Format, to: &Path) -> Result<Saved, Trouble> {
     page.report.clone().expect("a report")
 }
 
+/// The images of the cine are stored slice by slice, 12 phases of each.
+#[test]
+fn one_slice_in_all_phases_is_a_film() {
+    use crate::testing::make_test_data::phases as data;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), data::STUDIES, data::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-3700");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 1);
+    let mut wanted = Vec::new();
+    for (name, joined) in [("Cine", true), ("Named phases", false)] {
+        // Behind the tab with the movie nothing is loaded.
+        let study = view(app(&mut p)).unwrap().study;
+        app(&mut p).request(Request::OpenStudy(study, None));
+        p.run_steps(2);
+        let rows = view(app(&mut p)).unwrap().series_rows();
+        let series = rows.iter().find(|r| r.description == name).unwrap().id;
+        app(&mut p).with_view(id, |v, s| v.show_series(0, series, s));
+        until(&mut p, "phases", |a| {
+            let content = view(a).unwrap().active();
+            view(a).unwrap().settled() && content.is_some_and(|c| c.phase().is_some())
+        });
+        app(&mut p).with_view(id, |v, _| v.apply(Change::GoTo(2)));
+        p.run_steps(3);
+        if joined {
+            let content = view(app(&mut p)).unwrap().active().unwrap();
+            wanted = content.key_images.entries();
+            wanted.sort_by_key(|e| e.instance_number);
+        }
+        let command = app(&mut p).view_mut(id).unwrap().movie(10.0).unwrap();
+        app(&mut p).request(Request::To(Kind::Movie, command));
+        settle(&mut p);
+        let text = format!("This slice in all phases ({})", data::PHASES);
+        assert_eq!(p.query_by_label(&text).is_some(), joined);
+        if joined {
+            p.get_by_label(&text).click();
+            settle(&mut p);
+            let places = wanted[2 * data::PHASES as usize..].iter().take(12);
+            let places: Vec<_> = places.map(|e| e.source.clone()).collect();
+            assert_eq!(page(app(&mut p)).sources(), places);
+            assert!(page(app(&mut p)).film().is_some());
+        }
+    }
+}
+
 fn png(path: &Path) -> (Vec<u8>, [u32; 2]) {
     let file = std::io::BufReader::new(fs::File::open(path).unwrap());
     let mut reader = png::Decoder::new(file).read_info().unwrap();

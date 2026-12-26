@@ -26,6 +26,7 @@ mod menu;
 mod monitor;
 mod mouse;
 mod navigator;
+mod notes;
 pub mod order;
 mod own;
 #[cfg(test)]
@@ -41,6 +42,9 @@ mod phases_tests;
 mod preview;
 pub mod remade;
 mod scout;
+mod scrolling;
+#[cfg(test)]
+mod scrolling_tests;
 mod session;
 mod settings;
 mod single;
@@ -85,7 +89,9 @@ use crate::tasks::{Bus, Message, Services};
 use crate::theme;
 use controls::Stage;
 use eframe::egui::{self, Key, Sense, Stroke, Ui, pos2, vec2};
+pub use key_images::Many;
 use key_images::{KeyChange, KeyImages};
+pub use link::SyncBy;
 use std::sync::Arc;
 use text::Title;
 use tile::TileInput;
@@ -131,8 +137,11 @@ pub enum Answer {
     /// Images for a tile.
     Frames(u64, Result<Vec<FrameEntry>, String>),
     Arrived(u64, Result<Box<arrivals::Arrived>, String>),
-    /// A mark was written, or not.
-    KeyImage(KeyChange, Result<(), String>),
+    /// Marks were written, or not.
+    KeyImages(Arc<KeyChange>, Result<(), String>),
+    /// Status or comments were written, or not.
+    Noted(notes::Noted, Result<(), String>),
+    Comments(u64, Result<Box<notes::Texts>, String>),
     /// Studies that can be compared with this one.
     Earlier(u64, Result<Vec<StudyRow>, String>),
     /// The earlier study that a protocol wants beside this one.
@@ -195,6 +204,11 @@ pub struct StudyView {
     /// What was there before all phases of a series were laid out.
     before_phases: Option<SavedView>,
     true_size: true_size::TrueSize,
+    comments: Option<notes::Sheet>,
+    /// Many key images are to be marked or not.
+    marking: Option<key_images::Question>,
+    /// The series that this request is for begins with its last image.
+    from_the_end: Option<u64>,
     /// The small picture of the body.
     scout: Option<scout::Scout>,
     /// The last one of [`Self::panel`].
@@ -318,6 +332,9 @@ impl StudyView {
             extra: None,
             before_phases: None,
             true_size: Default::default(),
+            comments: None,
+            marking: None,
+            from_the_end: None,
             scout: None,
             last_panel: None,
             begins_alone: false,
@@ -407,7 +424,9 @@ impl StudyView {
             Answer::Study(..) => {}
             Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
             Answer::Arrived(request, result) => self.arrived(request, result, services),
-            Answer::KeyImage(change, result) => self.key_written(change, result),
+            Answer::KeyImages(change, result) => self.key_written(&change, result),
+            Answer::Noted(what, result) => self.noted(what, result),
+            Answer::Comments(request, texts) => self.comments_arrived(request, texts),
             Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
             Answer::Previous(request, study) => self.previous_found(request, study, services),
             Answer::Rois(answer) => self.rois.receive(answer),
@@ -501,6 +520,7 @@ impl StudyView {
         let before = self.before.iter().position(|b| b.0 == request);
         let before = before.map(|i| self.before.swap_remove(i));
         let jump = self.jump.take_if(|j| j.0 == request).map(|j| j.1);
+        let from_the_end = self.from_the_end.take_if(|r| *r == request).is_some();
         let mut again = None;
         let mut new = None;
         for (i, tile) in self.tiles.iter_mut().enumerate() {
@@ -537,6 +557,9 @@ impl StudyView {
                         }
                         if let Some(at) = jump.and_then(|p| content.index_of(&p)) {
                             content.go_to(at);
+                        }
+                        if from_the_end {
+                            content.go_to(usize::MAX);
                         }
                         Tile::Open(Box::new(content))
                     }
@@ -614,13 +637,8 @@ impl StudyView {
         self.fill_tiles(services);
     }
 
-    /// The series after or before that of the active tile, in the order of the list.
     fn series_beside(&self, forward: bool) -> Option<SeriesId> {
-        let shown: Vec<_> = self.series.iter().filter(|s| is_shown(s)).collect();
-        let now = self.tile_series(self.active)?;
-        let at = shown.iter().position(|s| s.id == now)?;
-        let next = if forward { at + 1 } else { at.checked_sub(1)? };
-        shown.get(next).map(|s| s.id)
+        self.series_after(self.active, forward, false)
     }
 
     /// Puts series that are not visible yet into empty tiles.
@@ -732,6 +750,10 @@ impl StudyView {
         let shown = crate::movie::Shown {
             view: self.save(),
             rate,
+            slice: self
+                .active()
+                .map(Content::slice_in_time)
+                .unwrap_or_default(),
         };
         Some(feature::Command::Movie {
             study: self.study,
@@ -918,6 +940,8 @@ impl StudyView {
         self.fusion_question(ui);
         self.help_window(ui, cx);
         self.measuring(ui, cx);
+        self.comment_sheet(ui, cx);
+        self.marking_question(ui, cx.services);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
         }
@@ -1098,8 +1122,16 @@ impl StudyView {
         self.dragging = drawn.iter().any(|(_, _, r)| r.dragged());
         let taken = self.rois.input(ui, &under.collect::<Vec<_>>());
         for (i, rect, response) in &drawn {
-            self.tiles[*i].input(ui, *rect, response, !taken, cx.settings.mouse);
+            self.tiles[*i].input(
+                ui,
+                *rect,
+                response,
+                !taken,
+                cx.settings.mouse,
+                cx.settings.scrolling,
+            );
         }
+        self.take_steps(cx.settings.scrolling, cx.services);
         let no_tool = self.rois.tool().is_none();
         if no_tool
             && drawn

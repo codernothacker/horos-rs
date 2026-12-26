@@ -24,7 +24,7 @@ use viewer_engine::{
     Cine, CineMode, CineTiming, Command, Direction, Focus, FrameHeader, FrameLoader, Grid,
     PhaseError, Phases, Series, WindowChoice,
 };
-use viewer_library::{FrameEntry, ImageId, SeriesRow};
+use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow};
 use viewer_types::FrameRef;
 
 /// Most tiles for all phases side by side. The others come by moving on.
@@ -68,6 +68,10 @@ impl InTime {
     /// The library has a series for each phase.
     pub fn joined(&self) -> bool {
         !self.rows.is_empty()
+    }
+
+    pub fn has_series(&self, id: SeriesId) -> bool {
+        self.rows.iter().any(|r| r.id == id)
     }
 
     pub fn row(&self, phase: usize) -> Option<&SeriesRow> {
@@ -360,6 +364,14 @@ impl Content {
 
     pub fn plays_phases(&self) -> bool {
         self.phases.player.as_ref().is_some_and(Player::playing)
+    }
+
+    /// The current image in all phases. Empty without phases.
+    pub fn slice_in_time(&self) -> Vec<FrameRef> {
+        let entry = self.key_images.entry(self.viewport.state().frame);
+        let time = self.key_images.time().zip(entry);
+        let film = time.and_then(|(time, entry)| Some(time.film(time.place(entry)?[1])));
+        film.unwrap_or_default()
     }
 
     /// The images of the other phases are read ahead instead of those beside this one.
