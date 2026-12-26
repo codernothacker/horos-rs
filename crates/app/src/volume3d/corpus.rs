@@ -304,7 +304,7 @@ fn how_smooth_turning_is() {
         width: 400.0,
     };
     let small = Pace {
-        piece: 8 << 20,
+        large: 8 << 20,
         ..Pace::HARDWARE
     };
     for (name, preset, light, pace) in [

@@ -35,8 +35,10 @@ use viewer_types::{Vec3, Volume};
 /// How much work the adapter gets, in samples as `viewer-render` counts them.
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
-    /// In one submission, at most.
+    /// In one submission of the exports, at most.
     pub piece: u64,
+    /// In one of a window, at most, where [`Speed::piece`] says that it is not too long.
+    pub large: u64,
     /// In a frame of a full picture, until it is known how long that takes.
     pub frame: u64,
     /// Never less than this part of it. Frames can be slow for other reasons, and with less
@@ -54,7 +56,8 @@ pub struct Pace {
 
 impl Pace {
     pub const HARDWARE: Self = Self {
-        piece: 64 << 20,
+        piece: 8 << 20,
+        large: 64 << 20,
         frame: 32 << 20,
         least: 0.125,
         work: Duration::from_millis(12),
@@ -65,6 +68,7 @@ impl Pace {
     /// takes 90 ms.
     pub const SOFTWARE: Self = Self {
         piece: 1 << 20,
+        large: 1 << 20,
         frame: 1 << 20,
         least: 0.125,
         work: Duration::from_millis(120),
@@ -178,6 +182,20 @@ impl Speed {
         low: [f64::INFINITY; 2],
         trial: 0.0,
     };
+
+    /// Samples of one submission, at most: twice [`Pace::work`] for the heaviest rays, so that it
+    /// takes little more than a second even on an adapter that is fifty times slower than its
+    /// trial. Windows resets it after two. Submissions of the software adapter have one size.
+    fn piece(&self, pace: &Pace) -> u64 {
+        if pace.large <= pace.piece {
+            return pace.large;
+        }
+        let safe = match self.trial > 0.0 {
+            true => 2.0 * self.trial * pace.frame as f64,
+            false => 1e6,
+        };
+        (safe as u64).clamp(1 << 16, pace.large)
+    }
 
     /// The adapter did `samples` in `took`. `whole` when that was all a frame may have.
     fn learn(&mut self, samples: u64, took: Duration, whole: bool, pace: &Pace) {
@@ -1224,6 +1242,7 @@ impl Picture {
             lock(&gfx.trials)[kind] = Some(speed);
         }
         let budget = gfx.budget(&work.wanted, work.quality != FULL);
+        let piece = lock(&gfx.speeds)[kind].piece(&gfx.pace);
         let waiting = Arc::clone(&self.waiting);
         gfx.queue.on_submitted_work_done(move || {
             lock(&waiting).began = Some(Instant::now());
@@ -1244,7 +1263,7 @@ impl Picture {
                 break;
             };
             // As much at once as is left, because every submission costs time of its own.
-            let left = budget.saturating_sub(handed).max(1);
+            let left = budget.saturating_sub(handed).clamp(1, piece);
             if part
                 .passes
                 .submit_part(&gfx.device, &gfx.queue, left)?
@@ -1652,6 +1671,36 @@ mod tests {
             assert!(all < Duration::from_secs(1000), "it does not end");
         }
         (all, longest)
+    }
+
+    /// Windows resets a graphics card that is busy with one submission for two seconds.
+    #[test]
+    fn no_submission_takes_long_on_an_adapter_that_is_fifty_times_slower() {
+        let pace = Pace::HARDWARE;
+        // Not even a trial.
+        assert!(Speed::START.piece(&pace) <= 1 << 20);
+        // Of samples in a second: from weak to the best.
+        for trial in [30e6, 100e6, 1.2e9, 30e9] {
+            let slow = trial / 50.0;
+            let one = |speed: &Speed, part: f64| {
+                let budget = (pace.frame as f64 * speed.now * part) as u64;
+                budget.min(speed.piece(&pace))
+            };
+            let mut speed = Speed::START;
+            speed.measured(trial, &pace);
+            // The first draft, on one that has never been as fast as its trial.
+            let first = one(&speed, pace.draft);
+            let took = first as f64 / slow;
+            assert!(took < 1.3, "{trial}: {took}");
+            // Empty rows let a frame have much, and then the adapter becomes slow.
+            for _ in 0..200 {
+                let samples = pace.frame as f64 * speed.now;
+                speed.learn(samples as u64, Duration::from_micros(100), true, &pace);
+            }
+            assert!(speed.now > 3.0 * speed.trial, "{trial}: {}", speed.now);
+            let took = one(&speed, 1.0) as f64 / slow;
+            assert!(took < 1.3, "after empty rows: {trial}: {took}");
+        }
     }
 
     #[test]

@@ -465,6 +465,7 @@ pub fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
 /// Everything is a draft first, and full pictures come in many pieces, on every adapter.
 pub const SLOW: Pace = Pace {
     piece: 1 << 20,
+    large: 1 << 20,
     frame: 2 << 20,
     least: 1.0,
     work: Duration::ZERO,
@@ -1095,6 +1096,7 @@ fn a_window_that_changes_keeps_its_picture() {
     // Not even a draft fits into a frame.
     let slower = Pace {
         piece: 1 << 19,
+        large: 1 << 19,
         frame: 1 << 18,
         ..SLOW
     };

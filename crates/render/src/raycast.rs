@@ -52,6 +52,10 @@ pub const VISIBLE_OPACITY: f32 = 0.5;
 /// How long one submission should take. Windows allows two seconds.
 const PASS_TIME: Duration = Duration::from_millis(250);
 
+/// The first ones of a picture take this part of it, by the speed of the trial. So they end in
+/// time even if the adapter has become fifty times slower since then.
+const CAREFUL: f64 = 8.0;
+
 /// Picking takes so many samples for one of the picture. Odd, so that those are among them.
 const PICK_REFINE: u32 = 5;
 
@@ -960,6 +964,15 @@ impl Limit {
     }
 }
 
+/// Samples of the first submissions of a picture, with `most` in any. Nothing is known of the
+/// speed for picking, which is small.
+fn careful(speed: f64, most: u64) -> u64 {
+    match speed > 0.0 {
+        true => fitting(speed / CAREFUL, most),
+        false => most,
+    }
+}
+
 /// Samples that take [`PASS_TIME`].
 fn fitting(speed: f64, most: u64) -> u64 {
     ((speed * PASS_TIME.as_secs_f64()) as u64).clamp(1, most.max(1))
@@ -1034,6 +1047,8 @@ pub struct Raycaster {
     /// Of projections, if the adapter can do them.
     format: Result<ScalarFormat, RenderError>,
     pass_samples: u64,
+    /// For [`RaycastPasses::submit_part`].
+    part_samples: u64,
     /// By kind, then masked, then the logarithm of the places for bricks.
     slots: [Slot; 4 * 2 * PLACES],
     /// Of volume rendering with another volume: by its places, then as those.
@@ -1059,12 +1074,14 @@ impl Raycaster {
     }
 
     fn with(device: &wgpu::Device, format: Result<ScalarFormat, RenderError>) -> Self {
+        let most = match device.adapter_info().device_type {
+            wgpu::DeviceType::Cpu => SOFTWARE_PASS_SAMPLES,
+            _ => PASS_SAMPLES,
+        };
         Self {
             format,
-            pass_samples: match device.adapter_info().device_type {
-                wgpu::DeviceType::Cpu => SOFTWARE_PASS_SAMPLES,
-                _ => PASS_SAMPLES,
-            },
+            pass_samples: most,
+            part_samples: most,
             slots: std::array::from_fn(|_| Slot::default()),
             with_top: std::array::from_fn(|_| Slot::default()),
             with_solids: std::array::from_fn(|_| Slot::default()),
@@ -1130,7 +1147,8 @@ impl Raycaster {
         let (params, table) = job.params(size, None)?;
         let kind = self.kind_of(&job.mode)?;
         let (made, group) = self.bind(device, queue, kind, job, &params, &table)?;
-        let pass_samples = lock(&made.limit).pass_samples;
+        let limit = *lock(&made.limit);
+        let pass_samples = limit.pass_samples;
         Ok(RaycastPasses {
             attachment: target.attachment.clone(),
             pipeline: made.pipeline.clone(),
@@ -1139,7 +1157,9 @@ impl Raycaster {
             size,
             next: [0, 0],
             pixel_samples: u64::from(params.max_count as u32 * job.cost()),
-            now: pass_samples,
+            now: careful(limit.speed, pass_samples),
+            part: careful(limit.speed, self.part_samples),
+            part_samples: self.part_samples,
             limit: Arc::clone(&made.limit),
             early: 0,
             // Not beside drafts: somebody turns the volume, and the next one would wait for it.
@@ -2055,6 +2075,9 @@ pub struct RaycastPasses {
     pixel_samples: u64,
     /// Samples of a pass.
     now: u64,
+    /// The same for [`Self::submit_part`], and at most.
+    part: u64,
+    part_samples: u64,
     /// At most, and with the heaviest rays.
     limit: Arc<Mutex<Limit>>,
     /// Passes in a row that took much less time than the limit allows.
@@ -2089,24 +2112,39 @@ impl RaycastPasses {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
-        self.submit_part(device, queue, u64::MAX)
+        self.submit(device, queue, None)
     }
 
-    /// The same with at most `samples`, counted as in [`Raycaster::with_pass_limit`], but at least
+    /// The same with at most `samples`, whatever [`Raycaster::with_pass_limit`] says, and at least
     /// a pixel. A submission also costs time of its own, so a few large ones are faster than many.
+    /// It is less when the ones before took too long.
     pub fn submit_part(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         samples: u64,
     ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
+        self.submit(device, queue, Some(samples))
+    }
+
+    fn submit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        part: Option<u64>,
+    ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
         if self.next[1] == self.size[1] {
             return Ok(None);
         }
         let last = lock(&self.clock).last.take();
         if let Some(last) = last {
-            let most = lock(&self.limit).pass_samples;
+            let Limit {
+                speed,
+                pass_samples: most,
+                ..
+            } = *lock(&self.limit);
             self.now = adapted(self.now, most, last);
+            self.part = adapted(self.part, fitting(speed, self.part_samples), last);
             self.early = if is_early(most, last) {
                 self.early + 1
             } else {
@@ -2120,11 +2158,8 @@ impl RaycastPasses {
                 retrial.start(device, queue);
             }
         }
-        let area = next_area(
-            self.size,
-            self.next,
-            self.now.min(samples) / self.pixel_samples,
-        );
+        let most = part.map_or(self.now, |samples| samples.min(self.part));
+        let area = next_area(self.size, self.next, most / self.pixel_samples);
         let [x, y, width, height] = area;
         let samples = u64::from(width) * u64::from(height) * self.pixel_samples;
         let clock = self.clock.clone();
@@ -2409,6 +2444,26 @@ mod tests {
         assert_eq!(adapted(2000, 8000, (2000, ms(10))), 4000);
         assert_eq!(adapted(6000, 8000, (6000, ms(1))), 8000);
         assert_eq!(adapted(1, 8000, (1, ms(9000))), 1);
+    }
+
+    #[test]
+    fn an_adapter_that_became_fifty_times_slower_is_not_reset() {
+        // From one without a graphics card to the fastest ones.
+        for speed in [1e5, 26e6, 1e8, 1.2e9, 1e11] {
+            for most in [8 << 20, PASS_SAMPLES] {
+                let seconds = |samples: u64| samples as f64 / (speed / 50.0);
+                let first = careful(speed, most);
+                assert!(seconds(first) < 1.6, "{speed}: {}", seconds(first));
+                // What comes after the first one that was seen to be slow.
+                let took = Duration::from_secs_f64(seconds(first));
+                let next = adapted(first, fitting(speed, most), (first, took));
+                assert!(seconds(next) < 0.4, "{speed}: {}", seconds(next));
+                // One that is as fast as it was gets more, but never more than it may have.
+                let took = Duration::from_secs_f64(first as f64 / speed);
+                let next = adapted(first, fitting(speed, most), (first, took));
+                assert_eq!(next, (2 * first).min(fitting(speed, most)), "{speed}");
+            }
+        }
     }
 
     #[test]
