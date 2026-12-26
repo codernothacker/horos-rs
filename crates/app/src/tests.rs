@@ -139,6 +139,10 @@ fn an_older_library_is_only_upgraded_with_a_copy_or_an_answer() {
              ALTER TABLE study DROP COLUMN performing;
              ALTER TABLE study DROP COLUMN study_id;
              DROP TABLE space_measure;
+             DROP INDEX patient_person;
+             ALTER TABLE patient DROP COLUMN person;
+             ALTER TABLE study DROP COLUMN comment_by;
+             ALTER TABLE series DROP COLUMN comment_by;
              PRAGMA user_version = 4;",
         )
         .unwrap();

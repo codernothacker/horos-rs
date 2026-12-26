@@ -216,7 +216,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     steps.push(Box::new(RoisOf {
         name: "rois-of-every-kind",
         image: 3,
-        count: 12,
+        count: 14,
     }));
     steps.push(Box::new(RoisOf {
         name: "rois-of-two-files",
