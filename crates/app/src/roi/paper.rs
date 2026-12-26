@@ -5,7 +5,6 @@ use super::images::{Facts, Place};
 use super::store::{Loaded, Store, count};
 use super::values::{self, Pixels};
 use super::{Reading, Rois, Settings, paint};
-use crate::theme;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -225,19 +224,14 @@ impl Drawing {
             }
             _ => {}
         }
-        let dark = roi.color.iter().sum::<f32>() < 0.6;
-        let usual = theme::ANNOTATION;
+        let of_values = paint::color_of_values(roi);
         Self {
             outline,
             around: around(roi),
             name: Some(roi.name.clone()).filter(|n| !n.is_empty()),
             instead: None,
             values,
-            color: if dark {
-                [usual.r(), usual.g(), usual.b()]
-            } else {
-                color
-            },
+            color: [of_values.r(), of_values.g(), of_values.b()],
             moved: entry.moved.and_then(to_image),
             is_text: matches!(roi.shape, Shape::Text { .. }),
         }

@@ -109,7 +109,7 @@ use key_images::{KeyChange, KeyImages};
 pub use link::SyncBy;
 use std::sync::Arc;
 use text::Title;
-use tile::TileInput;
+use tile::{ActiveMark, TileInput};
 use toolbar::settings_menu;
 use viewer_engine::person_name;
 use viewer_engine::{Command, CursorHit, Grid, Rect as Area, Refusal, Zoom};
@@ -261,6 +261,8 @@ pub struct StudyView {
     begins_alone: bool,
     /// The mouse is used on an image.
     dragging: bool,
+    /// What is chosen with a text of an image, and where that is.
+    choosing: Option<(usize, text::Choice, egui::Rect)>,
     /// Filters, subtraction and the panels for them.
     tools: tools::Tools,
     /// See `preview.rs`.
@@ -283,6 +285,8 @@ pub struct ViewContext<'a> {
     pub pair: Option<Partner<'a>>,
     /// The other open studies and their titles.
     pub others: Vec<(ViewId, String)>,
+    /// Other tabs are in sight beside this one.
+    pub beside: bool,
     /// Where the controls are, when that is not above this view alone.
     pub stage: Option<egui::Rect>,
     /// This one has the tools of the stage.
@@ -384,6 +388,7 @@ impl StudyView {
             own: egui::Rect::ZERO,
             title_needs: 0.0,
             dragging: false,
+            choosing: None,
             tools: tools::Tools::default(),
             saving: roi::derived::Saving::default(),
             dropped: None,
@@ -1122,6 +1127,10 @@ impl StudyView {
             color: look::of_study(cx.place),
             other: 0.0,
             by_image: self.row.as_ref().is_some_and(|r| r.merged_count > 0),
+            series_first: self.tiles.len() > 1
+                && self.enlarged.is_none()
+                && cx.pair.is_none()
+                && self.row.as_ref().is_none_or(|r| r.merged_count == 0),
         }
     }
 
@@ -1176,7 +1185,7 @@ impl StudyView {
             height: px(images.bottom()) - px(images.top()),
         };
         let mut dropped = None;
-        let mark_active = self.tiles.len() > 1 && self.enlarged.is_none();
+        let several = self.tiles.len() > 1 && self.enlarged.is_none();
         let places: Vec<(usize, Area)> = match self.enlarged {
             Some(tile) => vec![(tile, area)],
             None => {
@@ -1184,7 +1193,7 @@ impl StudyView {
                 cells.into_iter().enumerate().collect()
             }
         };
-        if mark_active {
+        if several {
             self.gaps(ui, images);
         }
         for i in (0..self.tiles.len()).filter(|i| !places.iter().any(|p| p.0 == *i)) {
@@ -1216,13 +1225,32 @@ impl StudyView {
                 continue;
             }
             let id = ui.scope_id().with(("tile", self.id, i));
-            let response = ui.interact(rect, id, Sense::click_and_drag());
+            let mut response = ui.interact(rect, id, Sense::click_and_drag());
+            let edge = id.with("place");
+            // ROIs come first, and every place of the image can be drawn on.
+            let free_edge = ui.ctx().is_being_dragged(edge)
+                || (!self.rois.draws_with_tool() && !self.rois.is_any_under_pointer(ui, i));
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.slider = None;
+                if free_edge && content.viewport.frame_count() > 1 {
+                    content.slide(ui, edge, rect, &mut response);
+                }
+                if content.slider == Some(true) {
+                    self.active = i;
+                    self.pairing.touched = true;
+                }
+            }
             if let Some(content) = self.tiles[i].content_mut() {
                 let free = free.intersect(rect);
                 // One image beside one of the other study has the same area as that.
                 let fit = match narrower.filter(|_| places_count == 1) {
                     Some(width) => free.shrink2(vec2((free.width() - width).max(0.0) / 2.0, 0.0)),
-                    None => free,
+                    None => match content.shape_on_screen() {
+                        Some(ratio) if places_count == 1 => {
+                            stage.beside_header(free, ratio, &controls::taken(ui.ctx()))
+                        }
+                        _ => free,
+                    },
                 };
                 content.leave_free(rect, free, fit, scale);
                 content.text_line = line;
@@ -1291,7 +1319,6 @@ impl StudyView {
         }
         self.look_for_phases(cx);
         self.rois.active = self.active;
-        self.rois.accent = look::of_study(cx.place);
         self.rois.plain = stage.hidden;
         self.rois.faded = self.dragging && !taken;
         let with_rois: Vec<usize> = drawn.iter().map(|d| d.0).collect();
@@ -1328,7 +1355,15 @@ impl StudyView {
                 gfx: cx.gfx,
                 settings: cx.settings,
                 active: i == self.active,
-                mark_active,
+                mark: match i == self.active && (several || cx.beside) {
+                    false => ActiveMark::None,
+                    // Keys and the controls are for one image in the whole window.
+                    true if cx.beside && !cx.keys => match several {
+                        true => ActiveMark::OfOther,
+                        false => ActiveMark::None,
+                    },
+                    true => ActiveMark::Here,
+                },
                 title: Some(&title),
             };
             let tile = &mut self.tiles[i];
@@ -1344,6 +1379,7 @@ impl StudyView {
                 self.rois.prepare(&mut canvases);
                 self.rois.paint(ui, i, canvases, &cx.settings.rois);
             }
+            self.choice_on_image(ui, i, &response);
             turned += self.magnifier(ui, i, rect, &response, &input);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.draw_above(ui.painter());

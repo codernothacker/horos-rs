@@ -254,7 +254,7 @@ impl Browser {
             return;
         };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        if packing.begun {
+        if packing.begun || cx.merges_asked {
             return;
         }
         // Windows does not remove a file that is open, and a window would miss its images.
@@ -284,9 +284,8 @@ impl Browser {
             Ok(report) => summary(packing.how, &report),
             Err(e) => (vec![format!("It was stopped by an error: {e}")], true),
         };
-        for study in &packing.studies {
-            self.outbox.push(Request::StudyChanged(*study));
-        }
+        let studies = packing.studies.clone();
+        self.outbox.push(Request::StudiesChanged(studies));
         self.forget_pictures = true;
         match &mut self.dialog {
             Some(Dialog::Pack(dialog)) if matches!(dialog.state, State::Running) => {

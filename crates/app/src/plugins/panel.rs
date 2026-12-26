@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use viewer_engine::LoadedFrame;
-use viewer_library::{Library, SeriesId, StudyId};
+use viewer_library::{SeriesId, StudyId};
 use viewer_plugin::{
     Control, Ended, Gives, Manifest, Module, Output, Package, Parameter, ParameterKind, Table,
     Value, Values, WorksOn,
@@ -313,12 +313,13 @@ impl Panel {
     }
 
     /// These studies have other images now, or are merged with other ones.
-    pub fn images_changed(&mut self, studies: &[StudyId], library: &Library) {
-        let shown = library.shown_in(self.study);
-        let is_it = |s: &StudyId| *s == self.study || library.shown_in(*s) == shown;
-        if studies.iter().any(is_it) {
-            self.about = None;
+    /// Returns the study of this panel when it is none of them.
+    pub fn images_changed(&mut self, studies: &[StudyId]) -> Option<StudyId> {
+        if !studies.contains(&self.study) {
+            return Some(self.study);
         }
+        self.about = None;
+        None
     }
 
     /// The images of what the plug-in works on, once.
