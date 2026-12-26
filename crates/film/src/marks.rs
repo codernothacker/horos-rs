@@ -349,6 +349,15 @@ impl Place<'_> {
         let sum = |at: &Rect, of: &[Rect]| of.iter().map(|b| covered(at, b)).sum::<f64>();
         let is_free = |at: &Rect| taken.iter().all(|b| covered(at, b) < 1e-9);
         let base = [of.right() + gap, of.bottom() + near];
+        // Inside a larger ROI there is often no place outside of that.
+        let around = |b: &Rect| {
+            let holds = b.x <= of.x && b.y <= of.y;
+            let holds = holds && b.right() >= of.right() && b.bottom() >= of.bottom();
+            holds && b.width * b.height > of.width * of.height
+        };
+        let boxes: Vec<Rect> = boxes.iter().filter(|b| !around(b)).copied().collect();
+        let boxes = &boxes[..];
+        let mut near_but_covers = None;
         let wanted = match moved {
             Some(moved) => {
                 let by = self.to_paper.vector(moved);
@@ -372,10 +381,14 @@ impl Place<'_> {
                 let places = places.map(inside).into_iter().filter(is_free);
                 let cost = |r: &Rect| sum(r, boxes);
                 let best = places.reduce(|a, b| if cost(&b) < cost(&a) { b } else { a });
-                if let Some(best) = best {
-                    return Some((best, true));
+                match best {
+                    Some(best) if cost(&best) > 0.0 => {
+                        near_but_covers = Some(best);
+                        best
+                    }
+                    Some(best) => return Some((best, true)),
+                    None => inside(base),
                 }
-                inside(base)
             }
         };
         // Anywhere, as near as can be. Text over text cannot be read.
@@ -390,8 +403,11 @@ impl Place<'_> {
         });
         let far = |r: &Rect| (r.x - wanted.x).hypot(r.y - wanted.y);
         let free = all.filter(is_free);
+        let free = free.filter(|r| near_but_covers.is_none() || sum(r, boxes) == 0.0);
         let best = free.reduce(|a, b| if far(&b) < far(&a) { b } else { a });
+        // Over another ROI only where nothing else is left.
         best.map(|best| (best, false))
+            .or(near_but_covers.map(|near| (near, true)))
     }
 
     /// Everything but the text of [`Self::plan`].

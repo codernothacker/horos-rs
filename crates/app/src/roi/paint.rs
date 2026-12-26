@@ -1,7 +1,7 @@
 //! ROIs on the image: outlines, handles, brushes and the values beside them.
 
 use super::images::Facts;
-use super::places::{CHOSEN, IN_A_FRAME, MANY, Scene, Wanted};
+use super::places::{CHOSEN, IN_A_FRAME, Lines, MANY, Scene, Wanted};
 use super::settings::LETTERS;
 use super::sheet::{Kept, Sheet};
 use super::values::{self, Pixels};
@@ -359,6 +359,8 @@ pub(super) struct Pen<'a> {
     pub painter: &'a Painter,
     /// All lines of an image with very many ROIs.
     sheet: Option<Sheet>,
+    /// Where it has drawn, for the values that are written beside the ROIs.
+    lines: Option<Lines>,
 }
 
 impl<'a> Pen<'a> {
@@ -366,11 +368,33 @@ impl<'a> Pen<'a> {
         let place = painter.clip_rect();
         let sheet = (rois > PLAIN).then(|| Sheet::new(painter.ctx(), place));
         let sheet = sheet.flatten();
-        Pen { painter, sheet }
+        Pen {
+            painter,
+            sheet,
+            lines: None,
+        }
+    }
+
+    /// Something that is not a line, and is not to be covered either.
+    fn mark(&mut self, place: Rect) {
+        if let Some(lines) = &mut self.lines {
+            let mut y = place.top();
+            while y < place.bottom() {
+                lines.line(pos2(place.left(), y), pos2(place.right(), y));
+                y += 4.0;
+            }
+        }
     }
 
     pub fn stroke(&mut self, points: Vec<Pos2>, closed: bool, width: f32, color: Color32) {
         let edge = Color32::from_black_alpha(color.a() / 2);
+        if let Some(lines) = &mut self.lines {
+            let last = closed.then(|| Some([*points.last()?, *points.first()?]));
+            let pieces = points.windows(2).map(|w| [w[0], w[1]]);
+            for [a, b] in pieces.chain(last.flatten()) {
+                lines.line(a, b);
+            }
+        }
         if let Some(sheet) = &mut self.sheet {
             let clip = self.painter.clip_rect().expand(width + 1.5);
             if !Rect::from_points(&points).intersects(clip) {
@@ -407,6 +431,7 @@ impl<'a> Pen<'a> {
             self.stroke(vec![at, at], false, 3.0, color);
             return;
         }
+        self.mark(Rect::from_center_size(at, Vec2::splat(2.0 * r)));
         let edge = Stroke::new(width + 1.5, Color32::from_black_alpha(120));
         self.painter.circle_stroke(at, r, edge);
         self.painter.circle_stroke(at, r, Stroke::new(width, color));
@@ -470,10 +495,13 @@ impl Rois {
             if contours > 0 {
                 self.paint_contours(&mut pen, canvas, settings, true);
             }
+            // Not the contours: there can be so many that nothing else is left.
+            pen.lines = (!many).then(|| Lines::new(room_of(canvas)));
             for now in &shown {
                 self.outline(ui, &mut pen, canvas, now, many);
             }
             self.handles(&mut pen, canvas, &shown);
+            let lines = pen.lines.take();
             let mut kept = sheets.remove(&(tile, n));
             pen.finish(&mut kept);
             if let Some(kept) = kept {
@@ -492,7 +520,7 @@ impl Rois {
             if self.faded {
                 painter.set_opacity(0.25);
             }
-            self.labels_of(ui, &painter, tile, canvas, &shown, settings);
+            self.labels_of(ui, &painter, tile, canvas, &shown, lines, settings);
             painter.set_opacity(1.0);
             self.graph_mark(&painter, canvas);
             if let Some([a, b]) = self.editor.selection_frame(canvas.key) {
@@ -633,7 +661,7 @@ impl Rois {
                 let size = 12.0 + width;
                 for (i, line) in text.lines().enumerate() {
                     let at = at + vec2(0.0, i as f32 * size * 1.25);
-                    image_text(painter, at, Align2::LEFT_TOP, line, size, color);
+                    pen.mark(image_text(painter, at, Align2::LEFT_TOP, line, size, color));
                 }
             }
             Shape::Brush(mask) => {
@@ -677,7 +705,14 @@ impl Rois {
         }
         for (at, letter) in letters(&roi.shape) {
             let at = canvas.to_screen(at) + vec2(7.0, -5.0);
-            image_text(painter, at, Align2::LEFT_BOTTOM, letter, 13.0, color);
+            pen.mark(image_text(
+                painter,
+                at,
+                Align2::LEFT_BOTTOM,
+                letter,
+                13.0,
+                color,
+            ));
         }
     }
 
@@ -708,6 +743,7 @@ impl Rois {
     }
 
     /// The values beside the ROIs of an image. Of many ROIs only those that the user looks at.
+    #[allow(clippy::too_many_arguments)]
     fn labels_of(
         &mut self,
         ui: &Ui,
@@ -715,6 +751,7 @@ impl Rois {
         tile: usize,
         canvas: &Canvas,
         shown: &[Now],
+        lines: Option<Lines>,
         settings: &Settings,
     ) {
         let has_text = |now: &&Now| settings.values || !now.roi.name.is_empty();
@@ -744,14 +781,17 @@ impl Rois {
             .collect();
         let of = chosen.iter().map(|now| extent(&now.roi, canvas));
         let boxes = if shown.len() <= MANY {
-            shown.iter().map(|now| extent(&now.roi, canvas)).collect()
+            // Of the others the lines are enough: the box of a slanting one is nearly empty.
+            let with_area = shown.iter().filter(|now| has_area(&now.roi.shape));
+            with_area.map(|now| extent(&now.roi, canvas)).collect()
         } else {
             of.collect()
         };
         let scene = Scene {
-            room: canvas.room.intersect(canvas.rect).shrink(4.0),
+            room: room_of(canvas),
             texts: canvas.texts.clone(),
             boxes,
+            lines: lines.unwrap_or_else(|| Lines::new(room_of(canvas))),
             wanted: cards.iter().map(|c| c.wanted.clone()).collect(),
         };
         let places = self.places.of(tile, canvas.key, scene);
@@ -1142,6 +1182,24 @@ fn shift(before: &Roi, now: &Roi) -> Option<[f64; 2]> {
     };
     let all = from.len() == to.len() && from.iter().zip(&to).all(is_moved);
     all.then_some(by)
+}
+
+/// Where the values can be.
+fn room_of(canvas: &Canvas) -> Rect {
+    canvas.room.intersect(canvas.rect).shrink(4.0)
+}
+
+/// Whether there is something inside its outline.
+fn has_area(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::Rect { .. }
+            | Shape::Oval { .. }
+            | Shape::ClosedPolygon(_)
+            | Shape::Pencil(_)
+            | Shape::Brush(_)
+            | Shape::Layer(_)
+    )
 }
 
 /// The part of the screen that an ROI takes. Not finite when it has no points.

@@ -211,8 +211,9 @@ fn brushes_become_one_and_the_repulsor_pushes() {
         p.input_mut().time = Some(p.ctx.input(|i| i.time) + 1.0);
         p.hover_at(pos);
         p.step();
-        button(&mut p, pos, true, Modifiers::NONE);
-        button(&mut p, pos, false, Modifiers::NONE);
+        // With Shift it begins on the values of another ROI too.
+        button(&mut p, pos, true, Modifiers::SHIFT);
+        button(&mut p, pos, false, Modifiers::SHIFT);
     }
     p.key_press(Key::Enter);
     p.step();

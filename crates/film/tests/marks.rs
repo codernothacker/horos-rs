@@ -278,6 +278,42 @@ fn text_of_drawings_covers_neither_other_text_nor_the_side_letters() {
     assert!(six.1 == none.1, "{none:?} {six:?}");
 }
 
+/// The values are not beside their ROI when all places there belong to others.
+#[test]
+fn text_of_drawings_covers_no_other_drawing_while_there_is_room() {
+    let mut source = Source::default();
+    let picture = source.add(&image(|_, _| 0.0));
+    let block = |at: [i32; 2], size: [u32; 2]| Mark::Area {
+        at,
+        size,
+        inside: vec![1; (size[0] * size[1]) as usize].into(),
+        color: [0, 255, 0],
+        alpha: 1.0,
+    };
+    let others = [
+        block([90, 0], [55, 100]),
+        block([195, 0], [55, 100]),
+        block([90, 0], [160, 34]),
+        block([90, 66], [160, 34]),
+    ];
+    let marks = |own: Mark| {
+        let others = others.iter().cloned().map(|m| vec![m]);
+        others.chain([vec![own]]).collect::<Vec<_>>()
+    };
+    let surface = Paper::new([210.0, 297.0]).surface([100.0; 2]);
+    let inks = |own| {
+        let film = page(Layout::default(), &picture, marks(own));
+        let dots = draw(&film, 0, surface, &source, 300);
+        let green = dots.rgb.chunks(3).filter(|c| c[1] > 200 && c[0] < 60);
+        (green.count(), red(&dots).1)
+    };
+    // Only the line to the value crosses one of them.
+    let without = inks(edge(&CORNERS, true, 0.0));
+    let with = inks(label("Area 3.20 cm\u{b2}", &CORNERS));
+    assert!(with.1 > without.1 + 5.0, "{without:?} {with:?}");
+    assert!(with.0 * 100 > without.0 * 97, "{without:?} {with:?}");
+}
+
 #[test]
 fn the_page_says_that_names_are_left_out() {
     let mut source = Source::default();

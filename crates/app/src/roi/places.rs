@@ -1,5 +1,5 @@
 //! Where the values of ROIs are written: beside each of them, never over the texts of the
-//! image, and with a bounded amount of work, however many there are.
+//! image, nor over the lines of an ROI as long as there is another place, and with a bounded amount of work, however many there are.
 
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 use std::collections::HashMap;
@@ -58,19 +58,119 @@ impl Wanted {
     }
 }
 
+/// Where the lines of ROIs are, in small squares. However many lines there are, a place is
+/// compared with all of them at once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lines {
+    room: Rect,
+    columns: usize,
+    taken: Vec<bool>,
+}
+
+/// Width of a square.
+const SQUARE: f32 = 8.0;
+/// From the middle of a line, for its width and the ends that can be taken with the mouse.
+const AWAY: f32 = 4.0;
+
+impl Lines {
+    pub fn new(room: Rect) -> Self {
+        let squares = |v: f32| (v.max(0.0) / SQUARE).ceil() as usize + 1;
+        let [columns, rows] = [room.width(), room.height()].map(squares);
+        Self {
+            room,
+            columns,
+            taken: vec![false; columns * rows],
+        }
+    }
+
+    pub fn line(&mut self, a: Pos2, b: Pos2) {
+        // Only what can be seen of it, however far it goes.
+        let (near, by) = (self.room.expand(SQUARE), b - a);
+        let (mut from, mut to) = (0.0_f32, 1.0_f32);
+        for (start, way, least, most) in [
+            (a.x, by.x, near.left(), near.right()),
+            (a.y, by.y, near.top(), near.bottom()),
+        ] {
+            if way == 0.0 {
+                if !(least..=most).contains(&start) {
+                    return;
+                }
+                continue;
+            }
+            let ends = [(least - start) / way, (most - start) / way];
+            from = from.max(ends[0].min(ends[1]));
+            to = to.min(ends[0].max(ends[1]));
+        }
+        let length = by.length() * (to - from);
+        if !length.is_finite() || to < from {
+            return;
+        }
+        let steps = (length / (SQUARE / 2.0)).ceil().max(1.0) as u16;
+        for i in 0..=steps {
+            let along = from + (to - from) * f32::from(i) / f32::from(steps);
+            self.point(a + by * along);
+        }
+    }
+
+    fn point(&mut self, at: Pos2) {
+        let at = (at - self.room.min) / SQUARE;
+        if at.x < 0.0 || at.y < 0.0 {
+            return;
+        }
+        let (x, y) = (at.x as usize, at.y as usize);
+        if x < self.columns
+            && let Some(square) = self.taken.get_mut(y * self.columns + x)
+        {
+            *square = true;
+        }
+    }
+
+    /// For each corner, how many squares are taken above and left of it.
+    fn sums(&self) -> Vec<u32> {
+        let wide = self.columns + 1;
+        let rows = self.taken.len() / self.columns;
+        let mut sums = vec![0; wide * (rows + 1)];
+        for (y, row) in self.taken.chunks(self.columns).enumerate() {
+            let mut here = 0;
+            for (x, taken) in row.iter().enumerate() {
+                here += u32::from(*taken);
+                sums[(y + 1) * wide + x + 1] = sums[y * wide + x + 1] + here;
+            }
+        }
+        sums
+    }
+
+    /// Squares with a line at this place.
+    fn below(&self, sums: &[u32], at: Rect) -> u32 {
+        let wide = self.columns + 1;
+        let rows = self.taken.len() / self.columns;
+        let at = at.expand(AWAY).translate(-self.room.min.to_vec2());
+        let low = |v: f32, most: usize| ((v.max(0.0) / SQUARE) as usize).min(most);
+        let high = |v: f32, most: usize| ((v.max(0.0) / SQUARE).ceil() as usize).min(most);
+        let (left, right) = (low(at.left(), self.columns), high(at.right(), self.columns));
+        let (top, bottom) = (low(at.top(), rows), high(at.bottom(), rows));
+        let sum = |x: usize, y: usize| sums[y * wide + x];
+        (sum(right, bottom) + sum(left, top)).saturating_sub(sum(left, bottom) + sum(right, top))
+    }
+}
+
 /// All that the places on one image follow from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub room: Rect,
     /// Written on the image, and never covered.
     pub texts: Vec<Rect>,
-    /// ROIs. It is better not to cover them.
+    /// ROIs with an area. It is better not to cover them.
     pub boxes: Vec<Rect>,
+    /// Outlines and lines of all ROIs. They are covered only where nothing else is left.
+    pub lines: Lines,
     pub wanted: Vec<Wanted>,
 }
 
 struct Kept {
     scene: Scene,
+    /// Of its lines.
+    sums: Vec<u32>,
     places: Vec<Rect>,
     /// They cover a text, and the image was not searched for them yet.
     open: Vec<usize>,
@@ -135,6 +235,7 @@ impl Places {
             .flat_map(|k| k.scene.wanted.iter().zip(&k.places))
             .filter_map(|(w, at)| Some((w.id?, at.min - w.base())))
             .collect();
+        let sums = scene.lines.sums();
         let mut places: Vec<Rect> = Vec::with_capacity(scene.wanted.len());
         let mut open = Vec::new();
         for (i, wanted) in scene.wanted.iter().enumerate() {
@@ -142,16 +243,18 @@ impl Places {
                 scene.inside(wanted, wanted.base() + moved)
             } else {
                 let all = wanted.beside().into_iter();
-                let near = self.best(&scene, wanted, &places, all, false);
+                let near = self.best(&scene, &sums, wanted, &places, all, false).0;
                 let is_free = |at: Rect| {
                     !scene.covers_text(at)
+                        && scene.lines.below(&sums, at) == 0
+                        && !scene.covers_box(wanted, at)
                         && (scene.wanted.len() > APART
                             || places.iter().all(|other| covered(at, *other) == 0.0))
                 };
                 if is_free(near) {
                     near
                 } else if self.searched < COMPARED {
-                    self.search(&scene, wanted, &places)
+                    self.search(&scene, &sums, wanted, &places)
                 } else {
                     open.push(i);
                     let old = wanted.id.and_then(|id| before.get(&id));
@@ -163,6 +266,7 @@ impl Places {
         }
         Kept {
             scene,
+            sums,
             places,
             open,
         }
@@ -173,33 +277,58 @@ impl Places {
             let i = kept.open.remove(0);
             // Not in its own way.
             kept.places[i] = Rect::NOTHING;
-            kept.places[i] = self.search(&kept.scene, &kept.scene.wanted[i], &kept.places);
+            let wanted = &kept.scene.wanted[i];
+            kept.places[i] = self.search(&kept.scene, &kept.sums, wanted, &kept.places);
         }
         kept
     }
 
     /// Anywhere on the image, but not far.
-    fn search(&mut self, scene: &Scene, wanted: &Wanted, labels: &[Rect]) -> Rect {
+    fn search(&mut self, scene: &Scene, sums: &[u32], wanted: &Wanted, labels: &[Rect]) -> Rect {
         let (room, size) = (scene.room, wanted.size);
         let step = (room.width() * room.height() / SEARCHED).sqrt().max(16.0);
-        let steps = |from: f32, to: f32| {
-            (0..=((to - from) / step).max(0.0) as u16).map(move |i| from + f32::from(i) * step)
-        };
-        let all = steps(room.top(), room.bottom() - size.y)
-            .flat_map(|y| steps(room.left(), room.right() - size.x).map(move |x| pos2(x, y)));
-        self.best(scene, wanted, labels, all, true)
+        let mut found = (Rect::NOTHING, f32::INFINITY);
+        // Small gaps are looked for only where that is little work.
+        let few = scene.wanted.len() <= APART;
+        for step in [Some(step), few.then_some(step / 3.0)]
+            .into_iter()
+            .flatten()
+        {
+            let steps = |from: f32, to: f32| {
+                (0..=((to - from) / step).max(0.0) as u16).map(move |i| from + f32::from(i) * step)
+            };
+            let all = steps(room.top(), room.bottom() - size.y)
+                .flat_map(|y| steps(room.left(), room.right() - size.x).map(move |x| pos2(x, y)));
+            let best = self.best(scene, sums, wanted, labels, all, true);
+            if best.1 < found.1 {
+                found = best;
+            }
+            let at = found.0;
+            let is_free = !scene.covers_text(at)
+                && scene.lines.below(sums, at) == 0
+                && labels.iter().all(|other| covered(at, *other) == 0.0);
+            if is_free {
+                break;
+            }
+        }
+        found.0
     }
 
-    /// The first of the best. Text over text cannot be read, text over an ROI only hides it.
+    /// The first of the best, and what it costs. Text over text cannot be read. The line of an
+    /// ROI is hidden only for that, and what lies in one for another label.
     fn best(
         &mut self,
         scene: &Scene,
+        sums: &[u32],
         wanted: &Wanted,
         labels: &[Rect],
         all: impl Iterator<Item = Pos2>,
         far: bool,
-    ) -> Rect {
+    ) -> (Rect, f32) {
         const NEVER: f32 = 1e9;
+        /// For each square of a line.
+        const LINE: f32 = 2e4;
+        let boxes: Vec<Rect> = scene.boxes_for(wanted).collect();
         let mut work = 0;
         let mut best = (scene.inside(wanted, wanted.base()), f32::INFINITY);
         for at in all {
@@ -215,7 +344,9 @@ impl Places {
                     cost += NEVER;
                 }
             }
-            for (others, weight) in [(labels, 100.0), (&scene.boxes[..], 1.0)] {
+            work += 1;
+            cost += scene.lines.below(sums, at) as f32 * LINE;
+            for (others, weight) in [(labels, 100.0), (&boxes[..], 1.0)] {
                 for other in others {
                     // It cannot become the best any more.
                     if cost >= best.1 {
@@ -236,7 +367,7 @@ impl Places {
         if far {
             self.searched += work;
         }
-        best.0
+        best
     }
 }
 
@@ -250,6 +381,18 @@ impl Scene {
 
     fn covers_text(&self, at: Rect) -> bool {
         self.texts.iter().any(|t| covered(at, *t) > 0.0)
+    }
+
+    /// Those that a label of this ROI should not cover. Inside a larger ROI there is often no
+    /// place outside of that.
+    fn boxes_for(&self, wanted: &Wanted) -> impl Iterator<Item = Rect> {
+        let of = wanted.of;
+        let around = move |b: &Rect| b.contains_rect(of) && !of.contains_rect(*b);
+        self.boxes.iter().copied().filter(move |b| !around(b))
+    }
+
+    fn covers_box(&self, wanted: &Wanted, at: Rect) -> bool {
+        self.boxes_for(wanted).any(|b| covered(at, b) > 0.0)
     }
 }
 
@@ -304,6 +447,7 @@ mod tests {
             room: ROOM,
             texts,
             boxes: vec![of; labels],
+            lines: Lines::new(ROOM),
             wanted: vec![wanted(of); labels],
         }
     }
@@ -329,6 +473,72 @@ mod tests {
         places.end_frame();
         let all = places.of(0, ImageKey(0), scene(1, of, full()));
         assert!(all[0].left() >= 1300.0 && all[0].top() >= 700.0, "{all:?}");
+    }
+
+    /// As on a narrow window: the place beside a line has another line in it, and what is free
+    /// is further away.
+    #[test]
+    fn labels_do_not_cover_the_line_of_another_roi() {
+        let mut places = Places::default();
+        let of = Rect::from_min_max(pos2(300.0, 200.0), pos2(500.0, 260.0));
+        let mut two = scene(1, of, vec![]);
+        two.boxes.clear();
+        let usual = places.of(0, ImageKey(0), two.clone())[0];
+        // Right through where it would be, and through all other places at the right.
+        let line = [pos2(700.0, 100.0), pos2(506.0, 420.0)];
+        two.lines.line(line[0], line[1]);
+        let on_line = |at: Rect| {
+            let steps = (0..=1000_u16).map(|i| line[0].lerp(line[1], f32::from(i) / 1000.0));
+            steps.filter(|p| at.contains(*p)).count()
+        };
+        assert!(on_line(usual) > 0);
+        let at = places.of(0, ImageKey(0), two.clone())[0];
+        assert_eq!(on_line(at), 0, "{at:?}");
+        assert!(ROOM.contains_rect(at));
+        // One gap is left in the whole image, which is not much larger than the label.
+        for i in 0..200_u16 {
+            let y = f32::from(i) * 5.0;
+            let gap = (610.0..690.0).contains(&y);
+            let end = if gap { 1200.0 } else { 1600.0 };
+            two.lines.line(pos2(0.0, y), pos2(end, y));
+            two.lines.line(pos2(end.max(1380.0), y), pos2(1600.0, y));
+        }
+        let at = places.of(0, ImageKey(0), two.clone())[0];
+        let gap = Rect::from_min_max(pos2(1200.0, 605.0), pos2(1380.0, 690.0));
+        assert!(gap.contains_rect(at), "{at:?}");
+    }
+
+    #[test]
+    fn a_label_stays_inside_a_larger_roi_but_not_over_a_smaller_one() {
+        let mut places = Places::default();
+        let of = square(800.0, 500.0);
+        let mut nested = scene(1, of, vec![]);
+        // Around it, the whole anatomy.
+        nested.boxes.push(ROOM.shrink(20.0));
+        let at = places.of(0, ImageKey(0), nested.clone())[0];
+        assert_eq!(at.min, pos2(826.0, 524.0));
+        // Its neighbour is where the label would be.
+        let neighbour = square(900.0, 540.0);
+        nested.boxes.push(neighbour);
+        let at = places.of(0, ImageKey(0), nested)[0];
+        assert_eq!(covered(at, neighbour), 0.0);
+        assert!(at.distance_to_pos(of.center()) < 40.0, "{at:?}");
+    }
+
+    #[test]
+    fn a_line_far_outside_is_little_work() {
+        let mut lines = Lines::new(ROOM);
+        lines.line(pos2(-1e7, 500.0), pos2(1e7, 500.0));
+        let sums = lines.sums();
+        let at = |y: f32| {
+            lines.below(
+                &sums,
+                Rect::from_min_size(pos2(1500.0, y), vec2(50.0, 40.0)),
+            )
+        };
+        assert!(at(480.0) > 0);
+        assert_eq!((at(400.0), at(520.0)), (0, 0));
+        lines.line(pos2(f32::NAN, 0.0), pos2(1.0, 1.0));
     }
 
     #[test]

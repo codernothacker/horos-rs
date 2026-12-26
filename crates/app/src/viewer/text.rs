@@ -293,6 +293,11 @@ impl ImageText<'_> {
 
         if !self.repeated {
             let (label, places) = self.rulers(&out, rect, size, raised);
+            // The rulers have no words, but nothing may cover them either.
+            let bare = places
+                .iter()
+                .filter(|p| label.as_ref().is_none_or(|l| l.1 != **p));
+            written.extend(bare.map(|p| (String::new(), *p)));
             taken.extend(places);
             written.extend(label);
         }
@@ -757,6 +762,10 @@ impl ImageText<'_> {
             }
         }
         out.put(place.left_bottom(), Align2::LEFT_BOTTOM, label, color);
+        if let Some((_, text)) = out.written.last_mut() {
+            // Its line is as important as its length.
+            *text = text.union(Rect::from_points(&[a - vec2(0.0, 6.0), b]));
+        }
     }
 
     /// Below the middle of the image and at its left. Returns the text and the places.
