@@ -2,10 +2,10 @@
 
 use super::places::{CHOSEN, MANY, left_out};
 use super::tests::{at, button, program, rois, settle, study, take};
-use crate::testing::{Program, texts};
+use crate::testing::{Program, open, texts, with_data};
 use eframe::egui::{self, Key, Modifiers, Pos2};
 use viewer_roi::{Mask, Point, Roi, Shape};
-use viewer_roi_tools::{Event, ImageKey, Pointer, View};
+use viewer_roi_tools::{Change, Event, ImageKey, Pointer, View};
 
 const ALL: usize = 5000;
 
@@ -206,5 +206,64 @@ fn thousands_of_rois_do_not_stop_the_window() {
         p.key_press(Key::Delete);
         p.run_steps(2);
         assert_eq!(rois(&mut p).document.rois(key).count(), 0);
+    }
+}
+
+/// A radiograph of 2000 by 2000 pixels.
+fn large(folder: &std::path::Path) -> std::io::Result<usize> {
+    use crate::testing::make_test_data::dicom::{Canvas, DX_CLASS, Dicom, EXPLICIT, Files};
+    let mut files = Files::new(folder);
+    let image = Dicom::new(900, 1, 1, DX_CLASS, "DX", "Large")
+        .patient("Example^Large", "EX-0900", "19700101", "O")
+        .study("20260401", "Large")
+        .set(0x0028, 0x0030, "DS", "0.2\\0.2")
+        .signed(&Canvas::new(2000, 2000, 60.0), 0.0, 1.0);
+    files.write("large.dcm", image.bytes(EXPLICIT))?;
+    Ok(1)
+}
+
+/// Whoever paints sees it in the frame of the same movement, however much is painted already.
+/// The values of the pixels come later, and until then those of before are not there.
+#[test]
+fn paint_on_a_large_roi_follows_the_hand() {
+    use super::tests::until_described;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, large);
+    open(&mut p, "Large");
+    take(&mut p, Key::B);
+    until_described(&mut p);
+    let image = rois(&mut p).active_canvas().unwrap().key;
+    // 1800 by 1800 with teeth, so that it is a texture and not a few rectangles.
+    let teeth = (0..1800 * 1800).map(|i| u8::from(i % 1800 < 1500 || i / 1800 % 7 < 4) * 255);
+    let mask = Mask::new(50, 50, 1800, 1800, teeth.collect()).unwrap();
+    let roi = viewer_roi::Roi::new(Shape::Brush(mask));
+    let added = rois(&mut p).document.apply([Change::Add { image, roi }]);
+    let id = added.unwrap().added[0];
+    rois(&mut p).editor.select([id]);
+    settle(&mut p);
+    let shown = |p: &mut Program| {
+        let r = rois(p);
+        let mut all = r.editor.shown(&r.document, image);
+        let Shape::Brush(mask) = &all.next().unwrap().roi.shape else {
+            panic!()
+        };
+        mask.clone()
+    };
+    let painted = shown(&mut p);
+    let from = at(&mut p, 1900.0, 300.0);
+    p.hover_at(from);
+    p.step();
+    button(&mut p, from, true, egui::Modifiers::NONE);
+    for y in (320..1500).step_by(40) {
+        let to = at(&mut p, 1900.0, f64::from(y));
+        p.hover_at(to);
+        p.step();
+        let now = shown(&mut p);
+        assert!(now.contains(1900, i64::from(y)) && !painted.contains(1900, i64::from(y)));
+        let lines = rois(&mut p).labels()[0].lines.clone();
+        assert!(lines.iter().any(|l| l.ends_with('\u{2026}')), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("Mean")), "{lines:?}");
+        // The flow takes this for the picture of the input, and still waits for the values.
+        assert!(study(&mut p).answered() && !study(&mut p).settled());
     }
 }

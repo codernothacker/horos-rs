@@ -966,6 +966,12 @@ impl StudyView {
 
     /// Everything that can be shown is on screen.
     pub fn settled(&self) -> bool {
+        self.answered() && !self.rois.counts_pixels()
+    }
+
+    /// The images and ROIs are as the last input made them. Values of pixels may still be
+    /// counted, which is said in their place.
+    pub fn answered(&self) -> bool {
         let read = self.row.is_some() && self.reading.or(self.following).is_none();
         let read = read && self.parts_asked.is_none();
         let mut visible = self.tiles.iter().enumerate();
@@ -975,7 +981,7 @@ impl StudyView {
         let done = done && !shown.any(Content::gets_window) && self.true_size.settled();
         let tools = self.tools.settled();
         self.error.is_some()
-            || (read && done && tools && self.pair_settled() && self.rois.settled())
+            || (read && done && tools && self.pair_settled() && self.rois.answered())
     }
 
     /// Call after all windows are drawn. A view behind another tab gives its memory back.

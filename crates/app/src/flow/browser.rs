@@ -481,6 +481,27 @@ impl Step for Press {
 }
 
 const TYPED: &str = "Written in the list";
+/// The line that the typed name leads to.
+static NAMED: AtomicU32 = AtomicU32::new(0);
+
+/// A line below the first one and the whole name in it. Many patients of the test data share the
+/// first word, which rightly leads to the first of them.
+pub(crate) fn name_to_type(browser: &crate::browser::Browser) -> Option<(u32, String)> {
+    let last = browser.total()?.saturating_sub(1);
+    let (at, row) = [last, 1]
+        .into_iter()
+        .filter(|at| *at > 0)
+        .find_map(|at| Some((at, browser.row(at)?)))?;
+    Some((at, viewer_library::display_name(&row.patient_name)))
+}
+
+/// At the width of these steps the comments are not among the usual columns.
+fn comment_column(app: &mut App) -> Result<(), String> {
+    use crate::browser::{Column, Shown};
+    let columns = [Column::Name, Column::Id, Column::Comment];
+    app.settings_mut().browser.columns = columns.map(Shown::from).to_vec();
+    Ok(())
+}
 
 /// What the keys do in the list.
 fn keys() -> Vec<Box<dyn Step>> {
@@ -488,23 +509,23 @@ fn keys() -> Vec<Box<dyn Step>> {
         Box::new(Press(
             "type-a-name",
             |app| {
-                let last = app.browser.total().unwrap_or(0).saturating_sub(1);
-                let row = app.browser.row(last).or_else(|| app.browser.row(1));
-                let name = row.ok_or("too few studies")?.patient_name.clone();
-                let start: String = name.chars().take_while(|c| c.is_alphanumeric()).collect();
-                Ok(start.chars().map(|c| egui::Event::Text(c.into())).collect())
+                let (at, name) = name_to_type(&app.browser).ok_or("too few studies")?;
+                NAMED.store(at, Ordering::Relaxed);
+                Ok(name.chars().map(|c| egui::Event::Text(c.into())).collect())
             },
             |app, _| {
                 if app.browser.nobody_named() {
                     return Err("no name begins with these letters".into());
                 }
-                Ok(app.browser.idle() && app.browser.focus_place().is_some_and(|i| i > 0))
+                let there = app.browser.focus_place() == Some(NAMED.load(Ordering::Relaxed));
+                Ok(app.browser.idle() && there)
             },
         )),
+        Box::new(Do("comment-column", comment_column, idle)),
         Box::new(Press(
             "comment-field",
             |_| Ok(pressed(egui::Key::F2)),
-            |_, ctx| Ok(ctx.text_edit_focused()),
+            |app, ctx| Ok(app.browser.is_writing() && ctx.text_edit_focused()),
         )),
         Box::new(Press(
             "comment-typed",
@@ -520,6 +541,7 @@ fn keys() -> Vec<Box<dyn Step>> {
                 Ok(kept && !ctx.text_edit_focused())
             },
         )),
+        Box::new(Do("usual-columns", usual_columns, idle)),
     ]
 }
 

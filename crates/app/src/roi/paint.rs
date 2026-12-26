@@ -119,7 +119,7 @@ impl Drawings {
     fn load(&mut self, ctx: &Context, id: Option<RoiId>, mask: &Mask) -> bool {
         self.drawn.insert(id);
         let parts = self.brushes.entry(id).or_default();
-        let new = split(mask);
+        let new = split(mask, |at| parts.get(&at).map(|p| &p.pixels[..]));
         parts.retain(|at, _| new.iter().any(|n| n.0 == *at));
         // For all of it at once, or a part of a brush would look like the whole.
         let missing = new.iter().filter(|n| !parts.contains_key(&n.0)).count();
@@ -129,9 +129,9 @@ impl Drawings {
             return false;
         };
         for (at, pixels) in new {
-            if parts.get(&at).is_some_and(|p| p.pixels == pixels) {
+            let Some(pixels) = pixels else {
                 continue;
-            }
+            };
             let side = PART as usize;
             let white = |v: &u8| {
                 if *v == 0 {
@@ -269,9 +269,12 @@ fn blocks(mask: &Mask) -> Option<Vec<Block>> {
     Some(done)
 }
 
+/// Column and row of a part in the grid, and its pixels where they are new.
+type Split = ((i32, i32), Option<Vec<u8>>);
+
 /// Parts of a mask that are not empty. They lie on a fixed grid of the image, so that a stroke
-/// changes few of them.
-fn split(mask: &Mask) -> Vec<((i32, i32), Vec<u8>)> {
+/// changes few of them. Without the pixels where they are the same as those of `known`.
+fn split<'a>(mask: &Mask, known: impl Fn((i32, i32)) -> Option<&'a [u8]>) -> Vec<Split> {
     let (x, y, w, h) = mask.bounds();
     if w == 0 || h == 0 {
         return Vec::new();
@@ -282,6 +285,10 @@ fn split(mask: &Mask) -> Vec<((i32, i32), Vec<u8>)> {
         for px in x.div_euclid(PART)..=(right - 1).div_euclid(PART) {
             let (left, top) = (px * PART, py * PART);
             let (from, to) = (left.max(x), (left + PART).min(right));
+            if known((px, py)).is_some_and(|known| is_part(mask, [px, py], known)) {
+                out.push(((px, py), None));
+                continue;
+            }
             let mut pixels = vec![0; (PART * PART) as usize];
             let mut any = false;
             for row in top.max(y)..(top + PART).min(bottom) {
@@ -292,11 +299,34 @@ fn split(mask: &Mask) -> Vec<((i32, i32), Vec<u8>)> {
                 pixels[target..][..source.len()].copy_from_slice(source);
             }
             if any {
-                out.push(((px, py), pixels));
+                out.push(((px, py), Some(pixels)));
             }
         }
     }
     out
+}
+
+/// Whether a part of the mask has these pixels. Parts that are kept are never empty.
+fn is_part(mask: &Mask, [px, py]: [i32; 2], known: &[u8]) -> bool {
+    let (x, y, w, h) = mask.bounds();
+    let (left, top) = (px * PART, py * PART);
+    let (from, to) = (left.max(x), (left + PART).min(x + w as i32));
+    let empty = |pixels: &[u8]| pixels.iter().all(|v| *v == 0);
+    known
+        .as_chunks::<{ PART as usize }>()
+        .0
+        .iter()
+        .zip(top..)
+        .all(|(line, row)| {
+            if row < y || row >= y + h as i32 {
+                return empty(line);
+            }
+            let source = (row - y) as usize * w as usize;
+            let source = &mask.data()[source..][(from - x) as usize..(to - x) as usize];
+            let (before, rest) = line.split_at((from - left) as usize);
+            let (inside, after) = rest.split_at(source.len());
+            inside == source && empty(before) && empty(after)
+        })
 }
 
 pub(super) fn paths(roi: &Roi) -> Vec<Path> {
@@ -1427,17 +1457,34 @@ mod tests {
         let (w, h) = (300_u32, 20_u32);
         let data: Vec<u8> = (0..w * h).map(|i| u8::from(i % 3 == 0)).collect();
         let mask = Mask::new(-10, 250, w, h, data).unwrap();
-        let parts = split(&mask);
+        let parts = split(&mask, |_| None);
         assert_eq!(parts.len(), 6);
         let mut count = 0;
-        for ((px, py), pixels) in parts {
-            for (i, v) in pixels.iter().enumerate() {
+        for ((px, py), pixels) in &parts {
+            for (i, v) in pixels.as_ref().unwrap().iter().enumerate() {
                 let (x, y) = (i as i32 % PART + px * PART, i as i32 / PART + py * PART);
                 assert_eq!(*v != 0, mask.contains(x.into(), y.into()), "{x} {y}");
                 count += usize::from(*v != 0);
             }
         }
         assert_eq!(count, mask.count());
+        // Of a small change only the part with it, and nothing of one that is empty now.
+        let known = |at| parts.iter().find(|p| p.0 == at)?.1.as_deref();
+        let new = |mask: &Mask| -> Vec<bool> {
+            let new = split(mask, known).into_iter();
+            new.map(|(_, pixels)| pixels.is_some()).collect()
+        };
+        assert_eq!(new(&mask), [false; 6]);
+        let other = |on: fn(usize) -> bool| {
+            let data = mask.data().iter().zip(0..);
+            let data = data.map(|(v, i)| u8::from(*v != 0 && on(i))).collect();
+            Mask::new(-10, 250, w, h, data).unwrap()
+        };
+        // Column 90 of row 252.
+        let changed = new(&other(|i| i != 2 * 300 + 99 + 1 && i != 2 * 300 + 99));
+        assert_eq!(changed.iter().filter(|c| **c).count(), 1);
+        // All above row 256.
+        assert_eq!(new(&other(|i| i >= 6 * 300)), [false; 3]);
 
         // Every part counts in the budget, for as long as the brush is shown.
         let ctx = Context::default();
