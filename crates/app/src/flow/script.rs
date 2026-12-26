@@ -119,6 +119,9 @@ enum Do {
         /// `front`, `left` or `feet`.
         from: String,
         window: Option<[f64; 2]>,
+        /// The window that the user has set in the 2D viewer, from which it is opened.
+        #[serde(default)]
+        images: Option<[f64; 2]>,
         /// Clicks here with the tool that removes what is connected, for example bone, and
         /// has at least this value.
         remove: Option<([f64; 3], f64)>,
@@ -300,9 +303,29 @@ impl Step for Work {
                 };
                 self.open_tab(stage, app, Kind::Mpr, command);
             }
-            Do::Volume { series, .. } => {
+            Do::Volume {
+                series,
+                images,
+                mode,
+                ..
+            } => {
                 let series = find_series(app, series)?.id;
-                self.open_tab(stage, app, Kind::Volume3d, Ask::OpenSeries(series));
+                let command = match images {
+                    None => Ask::OpenSeries(series),
+                    Some([center, width]) => {
+                        let mut planes = crate::feature::Planes::of(series);
+                        planes.window = Some(viewer_engine::Windowing {
+                            window: Window {
+                                center: *center,
+                                width: *width,
+                            },
+                            function: viewer_types::VoiFunction::Linear,
+                        });
+                        planes.set = true;
+                        Ask::OpenVolume(planes, mode == "volume")
+                    }
+                };
+                self.open_tab(stage, app, Kind::Volume3d, command);
             }
             Do::Close => leave(stage, app),
             Do::Hand { tile, hold, moves } => {
