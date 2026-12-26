@@ -315,6 +315,8 @@ struct Report {
     seconds: f64,
     adapter: String,
     software: bool,
+    /// How fast the adapter is. The limits follow from it.
+    plain_area_ms: f64,
     scale: f32,
     limits: Option<Limits>,
     image_input_to_picture: Summary,
@@ -606,12 +608,15 @@ impl Flow {
         Outcome(Arc::clone(&self.shared))
     }
 
-    pub fn set_adapter(&self, name: String, software: bool) {
-        self.shared
-            .say(&format!("adapter: {name}, software: {software}"));
+    pub fn set_adapter(&self, name: String, software: bool, plain_area_ms: f64) {
+        self.shared.say(&format!(
+            "adapter: {name}, software: {software}, one plain area over a window: \
+             {plain_area_ms:.1} ms"
+        ));
         let mut report = lock(&self.shared.report);
         (report.adapter, report.software) = (name, software);
-        report.limits = Some(Limits::of(software));
+        report.plain_area_ms = plain_area_ms;
+        report.limits = Some(Limits::of(software, plain_area_ms));
     }
 
     /// All windows were drawn, but not sent to the adapter yet.
@@ -982,19 +987,23 @@ impl Flow {
         // a window is judged as part of the time until that window has its picture.
         if !step.hidden() && !step.slow_by_nature() {
             let mut gaps = gaps.clone();
-            let software = lock(&self.shared.report).software;
+            let report = lock(&self.shared.report);
+            let software = report.software;
+            let resized_in_software =
+                RESIZED_IN_SOFTWARE_MS * Limits::allowance(report.plain_area_ms);
+            drop(report);
             for _ in &record.windows_made_ms {
                 without_longest(&mut gaps, f64::INFINITY);
             }
             if software {
                 // The first picture of a volume in a new window makes its shaders as well.
                 for _ in &record.windows_made_ms {
-                    without_longest(&mut gaps, RESIZED_IN_SOFTWARE_MS);
+                    without_longest(&mut gaps, resized_in_software);
                 }
             }
             if step.resizes() {
                 let most = match software {
-                    true => RESIZED_IN_SOFTWARE_MS,
+                    true => resized_in_software,
                     false => RESIZED_MS,
                 };
                 without_longest(&mut gaps, most);
@@ -1014,7 +1023,7 @@ impl Flow {
         };
         report.image_input_to_picture = of(Action::Image);
         report.open_input_to_picture = of(Action::Open);
-        let limits = Limits::of(report.software);
+        let limits = Limits::of(report.software, report.plain_area_ms);
         drop(report);
         limits.check(&self.times, &self.gaps)?;
         self.phase = Phase::Begin;
