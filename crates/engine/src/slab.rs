@@ -91,6 +91,25 @@ impl SlabFacts {
         }
     }
 
+    /// Which images of the series are in it when it begins with this one, from 0, and how thick
+    /// it is. `None` when the series has not so many.
+    pub fn place(&self, first: usize, count: usize) -> Option<(String, String)> {
+        let last = first + self.images;
+        let images = match self.images {
+            _ if last > count => return None,
+            0 | 1 => format!("{}", first + 1),
+            _ => format!("{}-{last}", first + 1),
+        };
+        let thickness = self.thickness.map(|mm| format!(" {mm:.2} mm"));
+        let kind = self.kind.name();
+        Some((images, format!("{kind}{}", thickness.unwrap_or_default())))
+    }
+
+    /// There is more to know than [`Self::place`] says.
+    pub fn is_unusual(&self) -> bool {
+        self.is_short() || self.gap.is_some() || self.slant.is_some() || self.thickness.is_none()
+    }
+
     /// For behind a value.
     pub fn short_text(&self) -> String {
         format!("{} of {}", self.kind.name(), self.images)

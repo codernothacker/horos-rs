@@ -173,6 +173,19 @@ pub struct AnnotationLayout {
     pub bottom_right: Vec<Vec<AnnotationField>>,
 }
 
+impl AnnotationLayout {
+    /// In one of the corners.
+    pub fn has(&self, field: AnnotationField) -> bool {
+        let corners = [
+            &self.top_left,
+            &self.top_right,
+            &self.bottom_left,
+            &self.bottom_right,
+        ];
+        corners.into_iter().flatten().flatten().any(|f| *f == field)
+    }
+}
+
 impl Default for AnnotationLayout {
     /// As in Horos: sizes and window at the top left, patient, study and series at the top
     /// right, zoom, image and position at the bottom left, its time at the bottom right.
@@ -302,11 +315,13 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
         AnnotationField::Modality => file.modality.clone()?,
         AnnotationField::SeriesDescription => file.series_description.clone()?,
         AnnotationField::SeriesNumber => format!("Se: {}", file.series_number?),
-        AnnotationField::Image => format!(
-            "Im: {}/{}",
-            viewport.state().frame + 1,
-            viewport.frame_count()
-        ),
+        AnnotationField::Image => {
+            let (frame, count) = (viewport.state().frame, viewport.frame_count());
+            match header.slab.as_ref().and_then(|s| s.place(frame, count)) {
+                Some((images, thick)) => format!("Im: {images}/{count} {thick}"),
+                None => format!("Im: {}/{count}", frame + 1),
+            }
+        }
         AnnotationField::Instance => instance(header, viewport)?,
         AnnotationField::ImageSize => {
             format!("Image size: {} x {}", header.width, header.height)

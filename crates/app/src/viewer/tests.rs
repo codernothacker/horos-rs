@@ -574,6 +574,7 @@ fn corner_text_never_meets() {
                         phase: None,
                         covered: true,
                         probe: Some("(3, 4)  1234.5 HU".into()),
+                        pointed: Some("L 3.0  P 4.0  H 5.0".into()),
                         preset: None,
                         clut: Some("CLUT: Hot Iron".into()),
                         more: vec![no_suv.clone()],
@@ -589,7 +590,9 @@ fn corner_text_never_meets() {
             let written = p.state();
             for (i, (text, a)) in written.iter().enumerate() {
                 assert!(area.contains_rect(*a), "{side}: {text}");
-                for (other, b) in &written[i + 1..] {
+                // The rulers have no words, and may lie at the letter of a side.
+                let words = |w: &&(String, Rect)| !text.is_empty() && !w.0.is_empty();
+                for (other, b) in written[i + 1..].iter().filter(words) {
                     let both = a.intersect(*b);
                     let apart = both.width() < 0.01 || both.height() < 0.01;
                     assert!(apart, "{side}: {text} and {other}");
@@ -1473,6 +1476,12 @@ fn the_place_in_the_series_is_a_slider_near_the_edge() {
     assert!(p.query_by_label(PLACE).is_none());
 }
 
+fn content(p: &mut Program) -> &mut super::Content {
+    let a = app(p);
+    let id = view(a).unwrap().id;
+    a.view_mut(id).unwrap().active_mut().unwrap()
+}
+
 /// The window by its name and the table of colours stand at WL/WW, and a click there has others.
 #[test]
 fn a_window_and_colours_with_names_are_told_and_chosen_on_the_image() {
@@ -1482,11 +1491,6 @@ fn a_window_and_colours_with_names_are_told_and_chosen_on_the_image() {
     app(&mut p).report = None;
     open(&mut p, "EX-0001");
     p.run_steps(3);
-    let content = |p: &mut Program| {
-        let a = app(p);
-        let id = view(a).unwrap().id;
-        a.view_mut(id).unwrap().active_mut().unwrap()
-    };
     let texts = |p: &mut Program| -> Vec<(String, egui::Rect)> {
         p.run_steps(3);
         let cells = view(app(p)).unwrap().active().unwrap().cells();

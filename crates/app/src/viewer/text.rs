@@ -1,6 +1,7 @@
 //! Text on images.
 
 use super::Settings;
+use super::settings::Annotations;
 use crate::look::{self, Weight};
 use crate::theme::{self, font};
 use eframe::egui::text::{LayoutJob, TextWrapping};
@@ -218,6 +219,8 @@ pub struct ImageText<'a> {
     pub covered: bool,
     /// The value under the pointer.
     pub probe: Option<String>,
+    /// Its place in the patient, where the short texts have room for it.
+    pub pointed: Option<String>,
     /// The name of its window and of its table of colours, when they are not the plain ones.
     pub preset: Option<String>,
     pub clut: Option<String>,
@@ -240,6 +243,34 @@ pub enum Choice {
     Window,
     Clut,
     Slab,
+}
+
+/// Which image of how many, or which of them are in a thick slab.
+pub fn image_number(header: &FrameHeader, viewport: &Viewport) -> String {
+    let (frame, count) = (viewport.state().frame, viewport.frame_count());
+    match header.slab.as_ref().and_then(|s| s.place(frame, count)) {
+        Some((images, thick)) => format!("{images} of {count}, {thick}"),
+        None => format!("{} of {count}", frame + 1),
+    }
+}
+
+/// Whether the texts say all about the thick slab, so that no notice is needed.
+pub fn tells_slab(header: &FrameHeader, settings: &Settings) -> bool {
+    if header.slab.as_ref().is_none_or(|s| s.is_unusual()) {
+        return false;
+    }
+    match settings.level() {
+        Annotations::Simple => true,
+        Annotations::Full => {
+            let modality = header.file.modality.as_deref();
+            settings
+                .own
+                .texts
+                .layout(modality)
+                .has(AnnotationField::Image)
+        }
+        _ => false,
+    }
 }
 
 impl ImageText<'_> {
@@ -567,15 +598,14 @@ impl ImageText<'_> {
                     galley.size().x
                 };
                 // Not as far as the letter of the side in the middle, which would go up for it.
-                let most = whole / 2.0 - self.right - 14.0;
+                let most = whole / 2.0 - self.right - 40.0;
                 while !words.is_empty() && wide(&words) > most {
                     words.pop();
                 }
                 lines.extend((!words.is_empty()).then(|| (words.join(", "), Weight::Medium, dim)));
             }
         }
-        let state = self.viewport.state();
-        let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
+        let number = image_number(self.header, self.viewport);
         lines.push((number, Weight::Semi, white));
         lines.extend(self.phase.clone().map(|words| (words, Weight::Semi, white)));
         // A mammogram of the left breast has an "R" at one edge too, so this is on every image.
@@ -620,7 +650,11 @@ impl ImageText<'_> {
                 // Beside the bar with the colours.
                 *inner.right_mut() -= self.right;
             }
-            let place = align.anchor_size(align.pos_in_rect(&inner), galley.size());
+            let mut place = align.anchor_size(align.pos_in_rect(&inner), galley.size());
+            if matches!(align, Align2::CENTER_BOTTOM | Align2::CENTER_TOP) {
+                // Not so near to a text that it reads as its first word.
+                place = place.expand2(vec2(14.0, 0.0));
+            }
             let mut free = out.make_room(place, step, inner);
             if !out.is_free(free) {
                 free = out.make_room(place, -step, inner);
@@ -649,6 +683,7 @@ impl ImageText<'_> {
         more.extend(self.more.iter().map(|l| l.text.clone()));
         let last = more.len();
         more.extend(self.probe.clone().filter(|p| !p.trim().is_empty()));
+        more.extend(self.pointed.clone());
         for (i, words) in more.into_iter().enumerate() {
             let mut galley = line(&words, body, Weight::Medium, dim, room);
             if (first..last).contains(&i) && galley.elided {
@@ -706,8 +741,7 @@ impl ImageText<'_> {
             viewport: self.viewport,
             identity: Identity::Hide,
         };
-        let state = self.viewport.state();
-        let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
+        let number = image_number(self.header, self.viewport);
         let at = inner.right_bottom() - vec2(self.right, 0.0);
         out.put(at, Align2::RIGHT_BOTTOM, line(&number, BODY, white), white);
         let covered = self.covered.then_some(COVERED_BY_FILE);
@@ -903,18 +937,29 @@ impl Out<'_> {
         place
     }
 
-    /// Up, until nothing else is there.
-    fn dodge(&self, mut place: Rect) -> Rect {
-        for _ in 0..8 {
-            let near = place.expand(4.0);
-            let mut there = self.obstacles.iter().filter(|o| o.intersects(near));
-            let Some(top) = there.next().map(|o| o.top()) else {
-                break;
-            };
-            place = place.translate(vec2(0.0, top - 6.0 - place.bottom()));
-        }
-        place
+    fn dodge(&self, place: Rect) -> Rect {
+        aside(place, self.obstacles)
     }
+}
+
+/// Up, until nothing else is there. A little lower, when that is enough: between a wide bar and
+/// the edge of the window a few points decide.
+fn aside(mut place: Rect, obstacles: &[Rect]) -> Rect {
+    let hit = |at: Rect| obstacles.iter().find(|o| o.intersects(at));
+    if hit(place.expand(4.0)).is_none() {
+        return place;
+    }
+    let lower = [0.0, 2.0, 4.0, 6.0, 8.0].map(|by| place.translate(vec2(0.0, by)));
+    if let Some(lower) = lower.into_iter().find(|p| hit(p.expand(1.0)).is_none()) {
+        return lower;
+    }
+    for _ in 0..8 {
+        let Some(top) = hit(place.expand(4.0)).map(|o| o.top()) else {
+            break;
+        };
+        place = place.translate(vec2(0.0, top - 6.0 - place.bottom()));
+    }
+    place
 }
 
 /// A line with eleven marks, the first, middle and last of them longer.
@@ -933,7 +978,21 @@ fn ruler(painter: &Painter, from: Pos2, to: Pos2) {
 
 #[cfg(test)]
 mod tests {
-    use super::without_middle;
+    use super::{aside, without_middle};
+    use eframe::egui::{Rect, pos2};
+
+    #[test]
+    fn a_block_goes_a_little_down_before_it_goes_far_up() {
+        let at = |x: [f32; 2], y: [f32; 2]| Rect::from_min_max(pos2(x[0], y[0]), pos2(x[1], y[1]));
+        let bar = at([60.0, 940.0], [480.0, 556.0]);
+        let block = at([820.0, 986.0], [554.0, 622.0]);
+        assert_eq!(aside(block, &[]), block);
+        let moved = aside(block, &[bar]);
+        assert!(moved.top() > bar.bottom() && moved.top() < bar.bottom() + 4.0);
+        // Not when that is in the way in earnest.
+        let dock = at([200.0, 900.0], [570.0, 630.0]);
+        assert_eq!(aside(block, &[bar, dock]).bottom(), bar.top() - 6.0);
+    }
 
     #[test]
     fn a_long_description_loses_its_middle() {

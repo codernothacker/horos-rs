@@ -270,7 +270,7 @@ fn rois_measure_the_values_before_a_filter() {
     let kernel = [[0.0, -1.0, 0.0], [-1.0, 4.0, -1.0], [0.0, -1.0, 0.0]];
     same(&values(&mut p), &by_hand(&thick, 128, kernel, 1.0), 1e-3);
     assert_eq!(label(&mut p), of_slab);
-    says(&mut p, "MIP of 3 images");
+    says(&mut p, ", MIP ");
     says(&mut p, "Filter: Second");
 }
 

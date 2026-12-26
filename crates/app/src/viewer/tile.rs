@@ -1005,7 +1005,7 @@ impl Content {
         let faults = self.faults(ui, &spots, chip.as_ref().map(|c| c.1.0.height()));
         faults.iter().for_each(|f| placed(f.0, &f.2));
         self.compare_spaces();
-        let more = self.kinds(ui, &spots, &down);
+        let more = self.kinds(ui, &spots, &down, input.settings);
         // Once it is in the pixels, it is not drawn again.
         let is_flat = self.changes.flat.is_some() || self.changes.less.is_some();
         for (i, (rect, place)) in places.iter().enumerate() {
@@ -1161,7 +1161,13 @@ impl Content {
 
     /// Images that are made of several ones say so all the time, also without annotations: a
     /// thick slab, and then a fusion. `down` is how much of the top is taken in each cell.
-    fn kinds(&self, ui: &Ui, places: &[(Rect, Area)], down: &[f32]) -> Vec<(usize, Mark, Notice)> {
+    fn kinds(
+        &self,
+        ui: &Ui,
+        places: &[(Rect, Area)],
+        down: &[f32],
+        settings: &Settings,
+    ) -> Vec<(usize, Mark, Notice)> {
         let mut all = Vec::new();
         for ((cell, (rect, _)), down) in places.iter().enumerate().zip(down) {
             let Some(cell_shown) = self.cells.get(cell) else {
@@ -1169,6 +1175,8 @@ impl Content {
             };
             let shown = cell_shown.on_screen();
             let slab = shown.and_then(|o| o.frame.header.slab.as_ref());
+            let told = |f: &FrameHeader| text::tells_slab(f, settings);
+            let slab = slab.filter(|_| !shown.is_some_and(|o| told(&o.frame.header)));
             let slab = slab.map(|facts| {
                 // Where less is in it than the user may think.
                 let less = facts.is_short() || facts.gap.is_some();
@@ -1409,6 +1417,12 @@ impl Content {
             return;
         };
         let pointer = response.hover_pos().filter(|p| rect.contains(*p));
+        let pointed = pointer.and_then(|p| {
+            let at = (p - rect.min) * scale as f32;
+            let pixel = viewport.screen_to_pixel([at.x, at.y].map(f64::from))?;
+            let place = probe(&o.frame, pixel)?.position?;
+            Some(crate::mpr::position(place))
+        });
         let probe = pointer.map(|p| {
             let at = (p - rect.min) * scale as f32;
             let pixel = viewport.screen_to_pixel([at.x, at.y].map(f64::from));
@@ -1457,6 +1471,7 @@ impl Content {
             phase,
             covered: cell.covered_by() == Some(false),
             probe,
+            pointed,
             preset,
             clut: table_name(viewport).map(|name| format!("CLUT: {name}")),
             more,
@@ -1465,19 +1480,26 @@ impl Content {
             scale,
         };
         let written = text.draw(&ui.painter().with_clip_rect(rect), rect);
-        let window = annotation_field(
-            AnnotationField::Window,
-            &AnnotationInput {
-                header: text.header,
-                viewport,
-                identity: Identity::Hide,
-            },
-        );
+        let about = AnnotationInput {
+            header: text.header,
+            viewport,
+            identity: Identity::Hide,
+        };
+        let window = annotation_field(AnnotationField::Window, &about);
         let lines = window.map_or([None, None], |w| text.about_window(w));
+        let mut choices = Vec::new();
         for (line, choice) in lines.into_iter().zip([Choice::Window, Choice::Clut]) {
             let place = written.iter().find(|w| Some(&w.0) == line.as_ref());
-            cell.choices.extend(place.map(|w| (choice, w.1)));
+            choices.extend(place.map(|w| (choice, w.1)));
         }
+        let slab = text.header.slab.is_some();
+        let number = [
+            text::image_number(text.header, viewport),
+            annotation_field(AnnotationField::Image, &about).unwrap_or_default(),
+        ];
+        let number = written.iter().find(|w| slab && number.contains(&w.0));
+        choices.extend(number.map(|w| (Choice::Slab, w.1)));
+        cell.choices.extend(choices);
         cell.written.extend(written);
     }
 
