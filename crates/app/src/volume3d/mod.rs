@@ -48,6 +48,8 @@ mod window;
 pub use bar::show_fusion;
 pub use crop::Side;
 pub use cuts::{Action, Cut};
+#[cfg(test)]
+pub use fusion::Adding;
 pub use save::{Pixels, with_extension, write_beside, write_png};
 pub use scene::{Mode, Outline, Panel, Scene, Tool};
 pub use stereo::How;

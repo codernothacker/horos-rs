@@ -4,9 +4,8 @@ use super::curve::{Curve, sentence};
 use super::draw::marks;
 use super::work::{Kind, Trouble, make};
 use crate::made::Made;
-use crate::mpr::save::{Content, Flat, Order};
+use crate::mpr::save::{Content, Flat, Order, Stopped};
 use crate::mpr::scene::Scene;
-use std::sync::atomic::{AtomicBool, Ordering};
 use viewer_cpr::CrossSection;
 
 /// As the picture is on the screen, with pixels that are not larger than those of the volume.
@@ -18,9 +17,8 @@ pub fn curved(scene: &Scene, curve: &Curve) -> Result<Order, String> {
     let wanted = curve.order(volume, finest, extent);
     let wanted = wanted.ok_or("there is no path")?;
     let shape = wanted.shape;
-    let bent = Box::new(move |stop: &AtomicBool| {
-        let stopped = || stop.load(Ordering::Acquire);
-        let made = make(&wanted, false, None, &stopped).map_err(|e| match e {
+    let bent = Box::new(move |stopped: &Stopped| {
+        let made = make(&wanted, false, None, stopped).map_err(|e| match e {
             Trouble::Cancelled => "it was cancelled".to_owned(),
             Trouble::Refused(e) => e,
             Trouble::Gpu(e) => e.to_string(),

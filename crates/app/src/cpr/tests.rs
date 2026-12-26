@@ -1029,6 +1029,12 @@ fn a_curved_view_is_never_printed_in_true_size() {
         if page == 0 {
             p.run_steps(2);
             p.get_by_label_contains("no single scale");
+            use egui_kittest::kittest::NodeT;
+            // Nothing is offered that would do nothing, and other images keep the choice.
+            assert!(p.get_by_label("True size").accesskit_node().is_disabled());
+            assert!(p.query_by_label("Measurements").is_none());
+            let page = app(&mut p).features.print.pages.values().last().unwrap();
+            assert!(page.form.true_size);
             let window = window(&mut p, tab);
             let scene = window.planes.scene().unwrap();
             let made = super::save::sections_picture(scene, &window.curve).unwrap();
@@ -1036,7 +1042,7 @@ fn a_curved_view_is_never_printed_in_true_size() {
             p.run_steps(2);
         }
     }
-    assert_eq!(scales[0], [Scale::Unknown]);
+    assert_eq!(scales[0], [Scale::Fitted]);
     assert_eq!(scales[1], vec![Scale::True; sections]);
     assert!(sections > 1);
 }

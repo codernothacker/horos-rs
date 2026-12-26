@@ -8,6 +8,7 @@ use super::look::{CLUTS, Opacity};
 use super::scene::{Scene, Show, name, plain_name};
 use crate::feature::Request;
 use crate::made::Made;
+use crate::roi::derived::one_patient;
 use crate::tasks::{Message, Services};
 use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
 use dicom_core::value::DataSetSequence;
@@ -51,7 +52,10 @@ pub struct Flat {
 }
 
 /// Values without a place: a picture that is not flat. NaN where nothing is known.
-pub type Bent = Box<dyn FnOnce(&AtomicBool) -> Result<([u32; 2], Vec<f32>), String> + Send>;
+pub type Bent = Box<dyn Fn(&Stopped) -> Result<([u32; 2], Vec<f32>), String> + Send>;
+
+/// Whether nobody wants the images any more.
+pub type Stopped<'a> = dyn Fn() -> bool + Sync + 'a;
 
 pub enum Content {
     /// With the distance from one to the next when they are parallel and even.
@@ -70,6 +74,8 @@ pub struct Order {
     pub study: StudyId,
     /// The files that name the patient and the study.
     pub source: SeriesId,
+    /// The other series, if it is in the pixels.
+    pub on_top: Option<SeriesId>,
     pub frame_of_reference: Option<String>,
     /// What it shows.
     pub title: String,
@@ -262,8 +268,11 @@ fn save(
     result
 }
 
-/// A file that names the patient, and the study that it belongs to.
-fn source_of(library: &Library, series: SeriesId) -> Result<(DicomFile, StudyId), String> {
+/// A file that names the patient, and the study that it belongs to. Fails when the files of the
+/// series on top name another one.
+fn source_of(library: &Library, order: &Order) -> Result<(DicomFile, StudyId), String> {
+    let series = order.source;
+    one_patient(library, [Some(series), order.on_top])?;
     let files = library.series_files(series).map_err(|e| e.to_string())?;
     let file = files.iter().find(|f| f.has_pixels);
     let file = file.ok_or("the files of the series are gone")?;
@@ -275,11 +284,11 @@ fn source_of(library: &Library, series: SeriesId) -> Result<(DicomFile, StudyId)
 /// The pictures of an order in the colours of the window, as DICOM files that nobody keeps: for
 /// paper and e-mail. With the study that they belong to.
 pub fn painted(
-    order: Order,
+    order: &Order,
     library: &Library,
-    stop: &AtomicBool,
+    stopped: &Stopped,
 ) -> Result<(Vec<Vec<u8>>, StudyId), String> {
-    let (source, study) = source_of(library, order.source)?;
+    let (source, study) = source_of(library, order)?;
     let writer = Writer {
         source: &source,
         layers: &order.layers,
@@ -295,14 +304,14 @@ pub fn painted(
         series: &new_uid()?,
         first: 1,
     };
-    let pictures = match order.content {
+    let pictures = match &order.content {
         Content::Bent(make) => {
-            let (size, values) = make(stop)?;
+            let (size, values) = make(stopped)?;
             vec![writer.colours(0, None, size, vec![values])?]
         }
         Content::Flat(all, _) => {
             let one = |(i, flat): (usize, &Flat)| {
-                if stop.load(Ordering::Acquire) {
+                if stopped() {
                     return Err("it was cancelled".to_owned());
                 }
                 writer.colours(i, Some(flat), flat.size, writer.layers_of(flat)?)
@@ -326,7 +335,7 @@ fn write(
         kind => format!("the files cannot be written: {kind}"),
     };
     std::fs::create_dir_all(folder).map_err(failed)?;
-    let (source, study) = source_of(library, order.source)?;
+    let (source, study) = source_of(library, &order)?;
     let (flat, step, bent) = match order.content {
         Content::Flat(all, step) => (all, step, None),
         Content::Bent(make) => (Vec::new(), None, Some(make)),
@@ -348,7 +357,7 @@ fn write(
     };
     let file = |i: usize| folder.join(format!("{i:04}.dcm"));
     if let Some(make) = bent {
-        let (size, values) = make(&shared.stop)?;
+        let (size, values) = make(&|| shared.stop.load(Ordering::Acquire))?;
         let bytes = writer.values(0, None, size, &values)?;
         std::fs::write(file(0), bytes).map_err(failed)?;
         return Ok((vec![file(0)], study));
@@ -787,6 +796,7 @@ impl Scene {
             mode: SlabMode::Mean,
             study: self.saving.study?,
             source: self.base.series,
+            on_top: shown_over.map(|o| o.layer.series),
             frame_of_reference: base.space().frame_of_reference_uid,
             title,
             image_type: "DERIVED\\SECONDARY\\MPR",

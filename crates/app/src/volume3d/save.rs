@@ -7,6 +7,7 @@ use super::gpu::{Gfx, Paint, Picture};
 use super::scene::{Mode, Scene};
 use super::stereo::How;
 use crate::made::{self, Made};
+use crate::roi::derived::one_patient;
 use crate::tasks::{Bus, Message, Services};
 use crate::{feature::Request, theme};
 use dicom_core::value::DataSetSequence;
@@ -90,6 +91,7 @@ impl Sources {
             let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
             Ok::<_, String>((source, file.study))
         };
+        one_patient(library, [Some(series), top.map(|t| t.0)])?;
         let (base, study) = open(series)?;
         let top = top.map(|t| open(t.0)).transpose()?;
         Ok(Self {
@@ -301,7 +303,10 @@ impl Scene {
             .set_file_name("3d-picture.png")
             .save_file();
         let dialog: Pin<Box<dyn Future<Output = _> + Send>> = Box::pin(dialog);
+        let series = [self.ids.map(|i| i.1), drawing.about.top.map(|t| t.0)];
+        let library = services.library.clone();
         self.save_with(gfx, services, move |gfx, _| {
+            one_patient(&library, series)?;
             let Some(file) = pollster::block_on(dialog) else {
                 return Ok(None);
             };

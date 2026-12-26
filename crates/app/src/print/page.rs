@@ -19,9 +19,9 @@ use crate::theme;
 use crate::viewer::SavedView;
 use eframe::egui::text::FontDefinitions;
 use eframe::egui::{
-    self, Color32, ColorImage, ComboBox, DragValue, Frame, Label, Margin, Rect, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportId,
-    WidgetInfo, pos2, vec2,
+    self, Color32, ColorImage, ComboBox, DragValue, Frame, Label, Margin, RadioButton, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    ViewportId, WidgetInfo, pos2, vec2,
 };
 use egui_system_font_provider::SystemFontProvider;
 use std::path::PathBuf;
@@ -558,7 +558,7 @@ impl PrintPage {
                     return;
                 };
                 if let Some(sheet) = printer.dicom.clone() {
-                    let exact = self.form.true_size;
+                    let exact = self.true_size();
                     let open = move |stop: &CancelToken| dicom::open(&printer, &sheet, exact, stop);
                     return self.run(cx, None, open);
                 }
@@ -811,6 +811,11 @@ impl PrintPage {
         out
     }
 
+    /// What the user has chosen, where there is one.
+    fn true_size(&self) -> bool {
+        self.form.true_size && self.made.as_ref().is_none_or(|m| m.has_scale)
+    }
+
     /// Why the printer cannot be used like this.
     fn refused(&self) -> Option<String> {
         if self.dicom().is_some() && !self.patient {
@@ -820,7 +825,7 @@ impl PrintPage {
                     .into(),
             );
         }
-        let printer = self.printer.as_ref().filter(|_| self.form.true_size)?;
+        let printer = self.printer.as_ref().filter(|_| self.true_size())?;
         if let PerSheet::Known(pages @ 2..) = printer.per_sheet {
             return Some(format!(
                 "The printer puts {pages} pages on each sheet, which makes them smaller. Images \
@@ -838,7 +843,7 @@ impl PrintPage {
     /// Whether the images are in true size is only seen on the paper.
     fn is_doubtful(&self) -> bool {
         let unknown = |p: &Printer| p.per_sheet == PerSheet::Unknown;
-        self.form.true_size && self.printer.as_ref().is_some_and(unknown)
+        self.true_size() && self.printer.as_ref().is_some_and(unknown)
     }
 
     pub fn settled(&self) -> bool {
@@ -882,7 +887,7 @@ impl PrintPage {
             },
             layout: Layout {
                 grid: Grid::new(form.rows, form.columns),
-                scaling: match form.true_size {
+                scaling: match self.true_size() {
                     true => Scaling::TrueSize,
                     false => Scaling::Fit,
                 },
@@ -1320,9 +1325,19 @@ impl PrintPage {
                     });
             }),
         }
-        ui.radio_value(&mut form.true_size, false, "As large as there is room");
-        ui.radio_value(&mut form.true_size, true, "True size");
-        if form.true_size {
+        if self.made.as_ref().is_some_and(|m| !m.has_scale) {
+            // The choice of the user stays as it is for other images.
+            ui.add(RadioButton::new(true, "As large as there is room"));
+            ui.add_enabled(false, RadioButton::new(false, "True size"));
+            hint(
+                ui,
+                "There is no true size, because there is no single scale in this picture.",
+            );
+        } else {
+            ui.radio_value(&mut form.true_size, false, "As large as there is room");
+            ui.radio_value(&mut form.true_size, true, "True size");
+        }
+        if self.true_size() {
             hint(
                 ui,
                 "1 mm on paper is 1 mm in the patient, where the size of the pixels is known. \
@@ -1336,23 +1351,26 @@ impl PrintPage {
         });
         if unknown > 0 {
             let images = count(unknown, "image is", "images are");
-            let why = match &self.made {
-                Some(_) => "there is no single scale in it",
-                None => "the size of the pixels is unknown",
-            };
-            warn(ui, &format!("{images} not in true size, because {why}."));
+            warn(
+                ui,
+                &format!("{images} not in true size, because the size of the pixels is unknown."),
+            );
         }
         ui.add_space(4.0);
         ui.checkbox(&mut self.form.text, "Text in the corners of the images");
-        ui.checkbox(
-            &mut self.form.overlays,
-            "Drawings that come with the images",
-        );
-        let measured = match &self.made {
-            Some(_) => "Measurements",
-            None => "ROIs and measurements",
-        };
-        ui.checkbox(&mut self.rois, measured);
+        match &self.made {
+            None => {
+                ui.checkbox(
+                    &mut self.form.overlays,
+                    "Drawings that come with the images",
+                );
+                ui.checkbox(&mut self.rois, "ROIs and measurements");
+            }
+            Some(made) if made.is_measured => {
+                ui.checkbox(&mut self.rois, "Measurements");
+            }
+            Some(_) => {}
+        }
         ui.checkbox(&mut self.patient, "Name, ID and date of birth");
         if !self.patient {
             hint(

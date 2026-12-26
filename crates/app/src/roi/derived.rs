@@ -325,6 +325,23 @@ impl<'a> Patients<'a> {
     }
 }
 
+/// Fails when the files of these series name several patients. For pictures that are made of the
+/// pixels of all of them.
+pub fn one_patient(
+    library: &Library,
+    series: impl IntoIterator<Item = Option<SeriesId>>,
+) -> Result<(), String> {
+    let mut patients = Patients {
+        library,
+        studies: Arc::default(),
+        of: HashSet::new(),
+    };
+    for series in series.into_iter().flatten() {
+        patients.add_series(series)?;
+    }
+    patients.is_one()
+}
+
 /// Each file with the image that it was made of first.
 fn write(
     order: &Order,

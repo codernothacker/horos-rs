@@ -12,8 +12,9 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{Button, Ui, WidgetInfo};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 use viewer_engine::{
     CancelToken, DicomSource, FrameMaker, FrameSource, Joined, JoinedHow, LoadError, LoadedFrame,
     Viewport,
@@ -61,8 +62,11 @@ impl FrameMaker for One {
 }
 
 enum State {
+    /// Nobody has made them, or somebody has given up.
     Waiting(Vec<Work>),
-    Done(Result<Vec<Arc<One>>, String>),
+    /// A page is making them.
+    Busy,
+    Done(Vec<Arc<One>>),
 }
 
 /// The pictures of one order. They are made when a page asks for them for the first time.
@@ -73,9 +77,35 @@ pub struct Made {
     /// What they are, without a name.
     pub title: String,
     count: usize,
+    /// One scale for the whole of each picture.
+    pub has_scale: bool,
+    /// At least one has something measured in it.
+    pub is_measured: bool,
     notes: Vec<String>,
     state: Mutex<State>,
+    changed: Condvar,
 }
+
+/// The work of a page that makes the pictures. What it does not finish is there for the next
+/// one, whatever has happened.
+struct Turn<'a> {
+    made: &'a Made,
+    work: Vec<Work>,
+    done: Option<Vec<Arc<One>>>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *lock(&self.made.state) = match self.done.take() {
+            Some(all) => State::Done(all),
+            None => State::Waiting(std::mem::take(&mut self.work)),
+        };
+        self.made.changed.notify_all();
+    }
+}
+
+/// How long a page waits for another one before it asks whether it is still wanted.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 impl fmt::Debug for Made {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -95,13 +125,24 @@ const WITHOUT: &str = "Crosshairs, paths and other lines of the window are not i
 impl Made {
     fn new(study: StudyId, title: String, count: usize, work: Vec<Work>, note: &str) -> Self {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let flat = |w: &Work| match w {
+            Work::Planes(order, _) => matches!(order.content, planes::Content::Flat(..)),
+            Work::Volume(..) => false,
+        };
+        let measured = |w: &Work| match w {
+            Work::Planes(_, drawings) => drawings.iter().any(|d| !d.is_empty()),
+            Work::Volume(..) => false,
+        };
         Self {
             number: NUMBER.fetch_add(1, Ordering::Relaxed),
             study,
             title,
             count,
+            has_scale: work.iter().all(flat),
+            is_measured: work.iter().any(measured),
             notes: vec![note.into()],
             state: Mutex::new(State::Waiting(work)),
+            changed: Condvar::new(),
         }
     }
 
@@ -134,18 +175,40 @@ impl Made {
         [count.div_ceil(columns).min(5), columns]
     }
 
-    /// Makes them, if nobody has done so. The others wait.
-    pub fn collect(&self, library: &Library, cancel: &CancelToken) -> Result<Collected, String> {
+    /// Makes them, or waits for the page that does. When that one is cancelled or fails, the
+    /// next one makes them.
+    fn all(&self, library: &Library, cancel: &CancelToken) -> Result<Vec<Arc<One>>, String> {
         let mut state = lock(&self.state);
-        if let State::Waiting(work) = &mut *state {
-            let work = std::mem::take(work);
-            *state = State::Done(make(work, library, cancel));
-        }
-        let all = match &*state {
-            State::Done(Ok(all)) => all,
-            State::Done(Err(why)) => return Err(why.clone()),
-            State::Waiting(_) => return Err("Cancelled.".into()),
+        let work = loop {
+            if cancel.is_cancelled() {
+                return Err("Cancelled.".into());
+            }
+            match &mut *state {
+                State::Done(all) => return Ok(all.clone()),
+                State::Waiting(work) => {
+                    let work = std::mem::take(work);
+                    *state = State::Busy;
+                    break work;
+                }
+                State::Busy => {
+                    let waited = self.changed.wait_timeout(state, LOOK_AGAIN);
+                    state = waited.unwrap_or_else(PoisonError::into_inner).0;
+                }
+            }
         };
+        drop(state);
+        let mut turn = Turn {
+            made: self,
+            work,
+            done: None,
+        };
+        let all = make(&turn.work, library, cancel)?;
+        turn.done = Some(all.clone());
+        Ok(all)
+    }
+
+    pub fn collect(&self, library: &Library, cancel: &CancelToken) -> Result<Collected, String> {
+        let all = self.all(library, cancel)?;
         let mut collected = Collected {
             series: vec![(None, self.title.clone())],
             notes: self.notes.clone(),
@@ -176,7 +239,7 @@ impl Made {
     }
 }
 
-fn make(work: Vec<Work>, library: &Library, cancel: &CancelToken) -> Result<Vec<Arc<One>>, String> {
+fn make(work: &[Work], library: &Library, cancel: &CancelToken) -> Result<Vec<Arc<One>>, String> {
     let mut all = Vec::new();
     for work in work {
         if cancel.is_cancelled() {
@@ -185,11 +248,11 @@ fn make(work: Vec<Work>, library: &Library, cancel: &CancelToken) -> Result<Vec<
         let (files, study, words, drawings) = match work {
             Work::Planes(order, drawings) => {
                 let words = words(&order.title, &order.marks);
-                let (files, study) = planes::painted(*order, library, &AtomicBool::new(false))?;
-                (files, study, words, drawings)
+                let (files, study) = planes::painted(order, library, &|| cancel.is_cancelled())?;
+                (files, study, words, drawings.as_slice())
             }
             Work::Volume(drawing, series) => {
-                let sources = Sources::open(library, series, drawing.about.top)?;
+                let sources = Sources::open(library, *series, drawing.about.top)?;
                 let pixels = drawing.bare().map_err(|e| e.to_string())?;
                 let named = Named {
                     uid: &volumes::new_uid()?,
@@ -198,10 +261,10 @@ fn make(work: Vec<Work>, library: &Library, cancel: &CancelToken) -> Result<Vec<
                 };
                 let file = volumes::capture(&sources, &pixels, &drawing.about, &named, 1)?;
                 let words = words(&drawing.about.kind, &drawing.about.marks);
-                (vec![file], sources.study, words, Vec::new())
+                (vec![file], sources.study, words, &[][..])
             }
         };
-        let mut drawings = drawings.into_iter();
+        let mut drawings = drawings.iter();
         for file in files {
             let mut frame = DicomSource::new(true)
                 .decode_bytes(file)
@@ -213,7 +276,7 @@ fn make(work: Vec<Work>, library: &Library, cancel: &CancelToken) -> Result<Vec<
             all.push(Arc::new(One {
                 frame: Arc::new(frame),
                 study,
-                drawings: drawings.next().unwrap_or_default().into(),
+                drawings: drawings.next().cloned().unwrap_or_default().into(),
             }));
         }
     }

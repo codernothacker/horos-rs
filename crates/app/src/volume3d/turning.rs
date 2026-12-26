@@ -11,6 +11,7 @@ use super::save::{About, Drawing, Pixels, Series, Sources};
 use super::scene::Scene;
 use crate::feature::Request;
 use crate::movie::{Format, Output, Target, Trouble, encoder};
+use crate::roi::derived::one_patient;
 use crate::tasks::{Message, Services};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -207,6 +208,7 @@ impl Scene {
         let (gfx, wake) = (Arc::clone(gfx), Arc::clone(&self.wake));
         let library = services.library.clone();
         let top = self.both().map(|b| b.1);
+        let of = [self.ids.map(|i| i.1), top.map(|t| t.0)];
         services.tasks.detached("3d-film", move |bus| {
             // The window gives no more of them when it was stopped.
             let next = || -> Result<(Pixels, About), Trouble> {
@@ -226,6 +228,7 @@ impl Scene {
                         library: library.root(),
                     };
                     let write = || -> Result<String, Trouble> {
+                        one_patient(&library, of).map_err(Trouble::Failed)?;
                         let mut output = None;
                         for _ in 0..count {
                             let Pixels { rgb, size } = even(next()?.0);

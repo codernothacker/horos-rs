@@ -1292,8 +1292,16 @@ impl MoviePage {
             },
         );
         ui.checkbox(&mut form.text, "Text in the corners");
-        ui.checkbox(&mut form.rois, "ROIs and measurements");
-        ui.checkbox(&mut form.overlays, "Overlays of the files");
+        match &self.made {
+            None => {
+                ui.checkbox(&mut form.rois, "ROIs and measurements");
+                ui.checkbox(&mut form.overlays, "Overlays of the files");
+            }
+            Some(made) if made.is_measured => {
+                ui.checkbox(&mut form.rois, "Measurements");
+            }
+            Some(_) => {}
+        }
         ui.checkbox(&mut form.patient, "Name and ID of the patient");
         if for_study {
             // The files name the patient beside the pixels anyway.

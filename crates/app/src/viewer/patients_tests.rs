@@ -12,6 +12,7 @@ use crate::testing::make_test_data::dicom::{
 };
 use crate::testing::make_test_data::tools as data;
 use crate::testing::*;
+use crate::volume3d::Adding as On3d;
 use dicom_dictionary_std::tags;
 use std::fs::File;
 use std::io;
@@ -206,6 +207,34 @@ fn mpr_fuses_no_other(merged: fn(&Path) -> Program) {
     assert!(names.iter().any(|n| n.contains("Later")), "{names:?}");
     assert!(!names.iter().any(|n| n.contains("Of another")), "{names:?}");
     assert!(window.scene().is_none_or(|s| s.over.is_none()));
+}
+
+/// No more than MPR. So no picture of the window can be made of both, on paper or elsewhere.
+#[test]
+fn a_volume_gets_no_series_of_another_patient() {
+    for merged in BOTH {
+        let folder = tempfile::tempdir().unwrap();
+        let mut p = merged(folder.path());
+        open(&mut p, "EX-4002");
+        let [own, theirs] = ["With contrast", "Of another"].map(|n| named(&mut p, n));
+        app(&mut p).request(Request::To(Kind::Volume3d, Do::OpenSeries(own)));
+        p.step();
+        let volumes = &app(&mut p).features.volume3d;
+        let tab = (0..50).rev().find(|t| volumes.window(*t).is_some());
+        let tab = tab.unwrap();
+        until(&mut p, "the volume", |a| {
+            let window = a.features.volume3d.window(tab);
+            window.is_some_and(|w| w.scene().is_some())
+        });
+        app(&mut p).with_features(|f, cx| f.volume3d.fuse(tab, theirs, cx));
+        until(&mut p, "an answer", |a| {
+            let window = a.features.volume3d.window(tab).unwrap();
+            matches!(window.adding, On3d::Failed(..))
+        });
+        let window = app(&mut p).features.volume3d.window(tab).unwrap();
+        assert!(matches!(&window.adding, On3d::Failed(why, _) if why.contains("another patient")));
+        assert!(window.scene().unwrap().over.is_none());
+    }
 }
 
 #[test]
