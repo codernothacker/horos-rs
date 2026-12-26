@@ -72,6 +72,9 @@ pub struct Turning {
     film: Option<Film>,
     job: Option<Receiver<Result<String, Trouble>>>,
     pub said: Option<Result<String, String>>,
+    /// A disk that needs this for each picture.
+    #[cfg(test)]
+    pub slow: std::time::Duration,
 }
 
 impl Default for Turning {
@@ -86,6 +89,8 @@ impl Default for Turning {
             film: None,
             job: None,
             said: None,
+            #[cfg(test)]
+            slow: Default::default(),
         }
     }
 }
@@ -230,10 +235,14 @@ impl Scene {
         let library = services.library.clone();
         let top = self.both().map(|b| b.1);
         let of = [self.ids.map(|i| i.1), top.map(|t| t.0)];
+        #[cfg(test)]
+        let slow = self.turning.slow;
         services.tasks.detached("3d-film", move |bus| {
             // The window gives no more of them when it was stopped.
             let next = || -> Result<(Pixels, About), Trouble> {
                 let drawing = drawings.recv().map_err(|_| Trouble::Stopped)?;
+                #[cfg(test)]
+                std::thread::sleep(slow);
                 let pixels = drawing.pixels(&gfx);
                 let pixels = pixels.map_err(|e| Trouble::Failed(e.to_string()))?;
                 wake();
@@ -427,7 +436,7 @@ impl Scene {
 }
 
 /// Without the last row or column if their number is odd, which films cannot have.
-fn even(pixels: Pixels) -> Pixels {
+pub(super) fn even(pixels: Pixels) -> Pixels {
     let [width, height] = pixels.size;
     let size = [width & !1, height & !1];
     if size == pixels.size {

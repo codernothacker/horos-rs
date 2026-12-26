@@ -3,7 +3,7 @@
 //! lie over the window gets into it, and no name that is not wanted.
 
 use super::draw;
-use super::gpu::{Gfx, Paint, Picture};
+use super::gpu::{Gfx, Paint, Picture, Shown};
 use super::scene::{Mode, Scene};
 use super::stereo::How;
 use crate::made::{self, Made};
@@ -42,6 +42,8 @@ pub struct Pixels {
 pub struct Drawing {
     /// One picture, or one for each eye.
     paints: Vec<Paint>,
+    /// The window goes on while a file is written.
+    _held: Vec<Arc<()>>,
     stereo: How,
     /// Of one of them.
     each: [u32; 2],
@@ -216,6 +218,9 @@ impl Scene {
         if self.stereo.is_on() {
             paints.push(paint(&self.right.picture)?);
         }
+        let pictures = [&self.picture, &self.right.picture];
+        let held = pictures.iter().filter_map(|p| p.shown()).map(Shown::hold);
+        let held = held.collect();
         let mut marks = self.marks();
         marks.push("Not for diagnostic use".into());
         let ctx = egui::Context::default();
@@ -270,6 +275,7 @@ impl Scene {
         let (both, top) = self.both().unzip();
         Some(Drawing {
             paints,
+            _held: held,
             stereo,
             each,
             size,

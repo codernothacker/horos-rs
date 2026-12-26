@@ -867,6 +867,8 @@ pub struct Shown {
     /// One, or a second one of the series on top.
     targets: Vec<RaycastTarget>,
     number: u64,
+    /// Others have it too as long as they read the picture.
+    held: Arc<()>,
 }
 
 impl Shown {
@@ -876,6 +878,19 @@ impl Shown {
 
     pub fn images(&self) -> Vec<GpuImage> {
         self.targets.iter().map(|t| t.image().clone()).collect()
+    }
+
+    /// Nothing else is drawn over the picture as long as this is there.
+    pub fn hold(&self) -> Arc<()> {
+        Arc::clone(&self.held)
+    }
+
+    /// What the next picture can be drawn over.
+    fn free(self) -> Vec<RaycastTarget> {
+        match Arc::strong_count(&self.held) {
+            1 => self.targets,
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -1201,8 +1216,9 @@ impl Picture {
                 quality: work.quality,
                 targets: work.targets(),
                 number: number(),
+                held: Arc::default(),
             });
-            self.spare = before.map(|s| s.targets).unwrap_or_default();
+            self.spare = before.map(Shown::free).unwrap_or_default();
         }
         Ok(true)
     }
@@ -1222,7 +1238,7 @@ impl Picture {
     pub fn show_ready(&mut self) {
         if let Some(ready) = self.ready.take() {
             let before = self.shown.replace(ready);
-            self.spare = before.map(|s| s.targets).unwrap_or_default();
+            self.spare = before.map(Shown::free).unwrap_or_default();
         }
     }
 

@@ -244,6 +244,7 @@ fn each_picture_is_of_its_phase() {
     let begin = |p: &mut Program, goal: Goal| {
         let done = app(p).with_features(|f, cx| {
             let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+            scene.turning.slow = std::time::Duration::from_millis(500);
             scene.film((goal, Route::Phases), 1.0, None, &gfx, &cx.services)
         });
         assert_eq!(done, Some(Ok(())));
