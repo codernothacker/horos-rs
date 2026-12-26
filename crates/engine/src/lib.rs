@@ -59,7 +59,7 @@ pub use annotation::{
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names, named_color_table};
-pub use cover::{COVERED, Cover, Covering};
+pub use cover::{COVERED, COVERED_BY_FILE, Cover, Covering};
 pub use dimension::{Dimension, DimensionKind, Split, split_positions};
 pub use edits::{Channel, Edits, Mask, Tint, edited, in_grey, moved_plane};
 pub use filter::{Kernel, LARGEST_WEIGHT, filtered};

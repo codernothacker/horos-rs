@@ -1387,6 +1387,7 @@ impl Content {
             // All phases side by side are one series too: the tile that is used says it.
             repeated: at > 0 || (self.held && !input.active),
             phase,
+            covered: cell.covered_by() == Some(false),
             probe,
             more,
             taken,

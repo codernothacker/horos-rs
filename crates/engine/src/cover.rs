@@ -10,6 +10,8 @@ use crate::source::FrameHeader;
 
 /// Said on an image that a shutter of the user covers in part.
 pub const COVERED: &str = "Shutter set by hand: the image goes on below it";
+/// The same for one that the file asks for.
+pub const COVERED_BY_FILE: &str = "Shutter of the file";
 
 /// A shutter that is on.
 #[derive(Clone, Debug, PartialEq)]

@@ -7,7 +7,7 @@ use crate::print::collect::{Collected, Order, What, collect};
 use crate::testing::*;
 use eframe::egui;
 use std::path::Path;
-use viewer_engine::{COVERED, ShutterShape};
+use viewer_engine::{COVERED, COVERED_BY_FILE, Command, ShutterShape};
 use viewer_roi_tools::Tool;
 
 fn study(p: &mut Program) -> &mut StudyView {
@@ -99,6 +99,17 @@ fn shutters_are_on_the_screen_and_on_paper() {
     let shapes = &frame.header.shutter.as_ref().unwrap().shapes;
     assert!(matches!(shapes[..], [ShutterShape::Bitmap(_)]));
 
+    // Each of them says so, and the image without a shutter does not.
+    let says = |p: &mut Program| -> Vec<usize> {
+        let tiles = study(p).tiles().iter().enumerate();
+        let says = |t: &super::Tile| {
+            let mut cells = t.content().unwrap().cells().iter();
+            cells.any(|c| c.written.iter().any(|(t, _)| t == COVERED_BY_FILE))
+        };
+        tiles.filter(|(_, t)| says(t)).map(|(i, _)| i).collect()
+    };
+    assert_eq!(says(&mut p), [0, 1, 2, 3, 4]);
+
     // Without an ROI there is nothing to cover.
     toggle(&mut p, 5);
     assert_eq!(study(&mut p).covered()[1], [0; 0]);
@@ -126,6 +137,7 @@ fn shutters_are_on_the_screen_and_on_paper() {
     toggle(&mut p, 5);
     assert_eq!(study(&mut p).covered(), [vec![0, 1, 2, 3, 4, 5], vec![5]]);
     assert!(texts(&p, all).iter().any(|t| t == COVERED));
+    assert_eq!(says(&mut p), [0, 1, 2, 3, 4]);
     // It covers, and the values stay as they are.
     assert_eq!(area(&mut p), before);
 
@@ -152,6 +164,7 @@ fn shutters_are_on_the_screen_and_on_paper() {
     assert_eq!(study(&mut p).covered(), [vec![0, 1, 2, 3, 4], vec![]]);
     toggle(&mut p, 0);
     assert_eq!(study(&mut p).covered(), [vec![1, 2, 3, 4], vec![]]);
+    assert_eq!(says(&mut p), [1, 2, 3, 4]);
     toggle(&mut p, 5);
     assert_eq!(study(&mut p).covered(), [vec![1, 2, 3, 4, 5], vec![5]]);
 }
@@ -175,4 +188,54 @@ fn small_pictures_in_the_list_are_covered_too() {
     // 16448 of 65535.
     assert_eq!(corner("All three"), 64);
     assert!(corner("Without") > 150);
+}
+
+/// The shutter belongs to the pixels of the file: a new one has all values and says what is
+/// missing, also when the view was turned, moved and enlarged.
+#[test]
+fn a_saved_image_has_no_shutter_and_says_so() {
+    use dicom_dictionary_std::tags;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    study(&mut p).activate(3);
+    settle(&mut p);
+    let tile = study(&mut p).active_mut().unwrap();
+    tile.apply(Command::Rotate(90.0));
+    tile.apply(Command::SetZoom(viewer_engine::Zoom::Scale(2.0)));
+    tile.move_to([4.0, 0.0, 0.0]);
+    settle(&mut p);
+    let before = study(&mut p).active().unwrap().shown().unwrap().1.clone();
+    assert!(before.header.shutter.is_some());
+    let (_, images) = super::tools_tests::saved(&mut p, false);
+    let [(image, file)] = &images[..] else {
+        panic!("{}", images.len());
+    };
+    assert!(image.header.shutter.is_none() && !image.header.shutter_fault);
+    for tag in [
+        tags::SHUTTER_SHAPE,
+        tags::SHUTTER_LEFT_VERTICAL_EDGE,
+        tags::CENTER_OF_CIRCULAR_SHUTTER,
+        tags::VERTICES_OF_THE_POLYGONAL_SHUTTER,
+        tags::SHUTTER_OVERLAY_GROUP,
+        tags::SHUTTER_PRESENTATION_VALUE,
+        tags::FRAME_DISPLAY_SHUTTER_SEQUENCE,
+    ] {
+        assert!(file.data_set().get(tag).is_none(), "{tag}");
+    }
+    let viewer_types::Pixels::Gray(values) = &image.frame.pixels else {
+        panic!()
+    };
+    let viewer_types::Pixels::Gray(wanted) = &before.frame.pixels else {
+        panic!()
+    };
+    assert_eq!(
+        [image.frame.width, image.frame.height],
+        [before.frame.width, before.frame.height]
+    );
+    assert!(values[..] == wanted[..]);
+    let words = super::tools_tests::text(file, tags::DERIVATION_DESCRIPTION);
+    assert!(
+        words.contains("The shutter of the original file is not in this one."),
+        "{words}"
+    );
 }

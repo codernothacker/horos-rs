@@ -8,10 +8,10 @@ use crate::text::{Mask, Typesetter};
 use std::borrow::Cow;
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, COVERED, Clut, Corner,
-    Covering, FitLine, Fitted, FrameHeader, FrameMaker, Identity, ImageInfo, Interpolation,
-    LoadedFrame, Rect as Area, ViewTransform, Viewport, Zoom, annotation_lines, color_table,
-    fit_text, header_edge_labels, scale_bar,
+    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, COVERED, COVERED_BY_FILE,
+    Clut, Corner, Covering, FitLine, Fitted, FrameHeader, FrameMaker, Identity, ImageInfo,
+    Interpolation, LoadedFrame, Rect as Area, ViewTransform, Viewport, Zoom, annotation_lines,
+    color_table, fit_text, header_edge_labels, scale_bar,
 };
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
@@ -212,7 +212,7 @@ pub(crate) fn compose(
     let mut image = Box::new(image(rect, &viewport, view, loaded, layout.overlays));
     let shutter = picture.shutter.as_ref();
     image.cover = shutter.and_then(|s| s.cover(&loaded.header));
-    let by_hand = shutter.is_some_and(|s| s.by_hand) && image.cover.is_some();
+    let covered = shutter.filter(|_| image.cover.is_some()).map(|s| s.by_hand);
     let place_of_image = writer.ops.len();
     outline(writer, rect);
 
@@ -223,7 +223,7 @@ pub(crate) fn compose(
         &view,
         rect,
         !picture.marks.is_empty(),
-        by_hand,
+        covered,
     );
     let drawn = Drawn {
         rect,
@@ -281,14 +281,15 @@ pub(crate) fn unseen(
             no_room: 0,
         };
     };
-    let shutter = picture.shutter.as_ref().filter(|s| s.by_hand);
-    let by_hand = shutter.is_some_and(|s| s.cover(header).is_some());
+    let shutter = picture.shutter.as_ref();
+    let covered = shutter.filter(|s| s.cover(header).is_some());
+    let covered = covered.map(|s| s.by_hand);
     let drawn = Drawn {
         rect,
         header,
         view: &view,
         size: text_size(rect),
-        notes: &notes(header, scale, &view, rect, true, by_hand),
+        notes: &notes(header, scale, &view, rect, true, covered),
     };
     let marks = Place {
         rect,
@@ -307,14 +308,14 @@ pub(crate) fn text_size(rect: Rect) -> f64 {
     (rect.width.min(rect.height) / 28.0).clamp(1.4, 2.7)
 }
 
-/// What has to be said about an image.
+/// What has to be said about an image. `covered` is whether the user did it, and not the file.
 fn notes(
     header: &FrameHeader,
     scale: Scale,
     view: &ViewTransform,
     rect: Rect,
     marks: bool,
-    covered: bool,
+    covered: Option<bool>,
 ) -> Vec<Cow<'static, str>> {
     let to_paper = view.pixel_to_screen([rect.width, rect.height]);
     // Anything of the image beyond the edges?
@@ -351,8 +352,9 @@ fn notes(
     if marks && (edits || header.joined.is_some()) {
         notes.push("ROIs measure the values before these changes".into());
     }
-    if covered {
-        notes.push(COVERED.into());
+    if let Some(by_hand) = covered {
+        let text = if by_hand { COVERED } else { COVERED_BY_FILE };
+        notes.push(text.into());
     }
     if cut {
         notes.push("Part of the image".into());

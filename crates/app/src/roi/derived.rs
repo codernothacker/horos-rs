@@ -693,6 +693,9 @@ impl One<'_> {
         if !self.loaded.overlays.is_empty() || self.loaded.overlay_error.is_some() {
             derivation += " The overlays of the original file are not in this one.";
         }
+        if header.shutter.is_some() || header.shutter_fault {
+            derivation += " The shutter of the original file is not in this one.";
+        }
         let title = match self.view {
             None if self.grown.is_some() => format!("Region growing: {}", self.title),
             None => format!("{PREFIX}{}", self.title),

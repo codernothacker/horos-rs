@@ -731,13 +731,13 @@ fn a_shutter_covers_the_image_on_paper_and_says_whose_it_is() {
         assert!(part(dots, inside) == part(&plain, inside));
         assert!(part(dots, beside).iter().all(|p| *p == [0; 3]));
     }
-    // It is written in white at the bottom.
+    // Both are written in white at the bottom, the one set by hand with more words.
     let below = Rect {
         y: cell.y + 0.8 * cell.height,
         height: 0.2 * cell.height,
         ..cell
     };
     let light = |dots| part(dots, below).iter().filter(|p| p[0] > 200).count();
-    let (said, not) = (light(&by_hand), light(&covered));
-    assert!(said > not + 10, "{said} {not}");
+    let (long, short) = (light(&by_hand), light(&covered));
+    assert!(short > 10 && long > short + 10, "{long} {short}");
 }

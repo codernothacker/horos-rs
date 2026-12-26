@@ -567,6 +567,7 @@ fn corner_text_never_meets() {
                         },
                         repeated: false,
                         phase: None,
+                        covered: true,
                         probe: Some("(3, 4)  1234.5 HU".into()),
                         more: Vec::new(),
                         taken: Vec::new(),
@@ -591,6 +592,10 @@ fn corner_text_never_meets() {
             let number = if simple { "1 of 2048" } else { "Im: 1/2048" };
             let numbers = has(number) && has("Instance: 2048");
             assert!(numbers && has("WL: "), "{side}: {written:?}");
+            // All texts at once have room for it in every tile but the smallest.
+            let room = simple || side > 200.0;
+            let covered = has(viewer_engine::COVERED_BY_FILE);
+            assert!(covered || !room, "{side}: {written:?}");
             // The whole name, over several lines where one is too short.
             let all: String = written.iter().map(|w| w.0.as_str()).collect();
             let last = if simple { "Alexandra" } else { "Theodora" };
