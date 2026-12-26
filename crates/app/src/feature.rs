@@ -305,6 +305,8 @@ pub enum Command {
     Fuse(SeriesId, SeriesId),
     /// For PACS.
     SendStudies(Vec<StudyId>),
+    /// Only these series, each with the study that it is in. For PACS.
+    SendSeries(Vec<(StudyId, SeriesId)>),
     /// The same dialog, to send as a routing rule says.
     ApplyRule(Vec<StudyId>),
     /// Lets accounts of the web server see these studies. For the web server.
@@ -489,6 +491,14 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
     if ui.add_enabled(images, export).clicked() {
         let ids = series.iter().map(|s| s.id).collect();
         services.ask(Request::To(Kind::Media, Command::ExportSeriesRaw(ids)));
+    }
+    if !series.is_empty() {
+        let hint = "To a PACS node, with the ROIs on their images";
+        let send = ui.button("Send series\u{2026}");
+        if send.on_hover_text(hint).clicked() {
+            let series = series.iter().map(|s| (s.study, s.id)).collect();
+            services.ask(Request::To(Kind::Pacs, Command::SendSeries(series)));
+        }
     }
 }
 

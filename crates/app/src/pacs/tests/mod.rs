@@ -1266,6 +1266,51 @@ fn studies_are_sent_from_the_study_list() {
 }
 
 #[test]
+fn only_the_selected_series_are_sent() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = Other::start(None);
+    let mut p = program(folder.path(), &[other.node("Ward")]);
+    let library = app(&mut p).library().unwrap().clone();
+    let studies = library.studies(&StudyQuery::default()).unwrap().rows;
+    let study = studies.iter().find(|s| s.series_count > 1).unwrap().id;
+    let all = library.series(study).unwrap();
+    let place = (0..studies.len() as u32).find(|i| {
+        let row = app(&mut p).browser.row(*i);
+        row.unwrap().id == study
+    });
+    app(&mut p)
+        .browser
+        .select_series(place.unwrap(), study, all[0].id, false);
+    p.run_steps(3);
+    until(&mut p, "series", |a| a.browser.idle());
+    // The button of the toolbar is about the line that is selected, too.
+    p.get_all_by_label("Actions").next().unwrap().click();
+    p.run_steps(3);
+    p.get_by_label("Selected series").click();
+    p.run_steps(3);
+    p.get_by_label("Send series…").click();
+    p.run_steps(3);
+    let files = u64::from(all[0].image_count);
+    until(&mut p, "dialog", |a| {
+        let send = desk(a).send.as_ref();
+        send.is_some_and(|s| s.found == Some((1, files)) && s.contents.is_some())
+    });
+    p.run_steps(4);
+    p.get_by_label("Only these series are sent, and not the rest of the study.");
+    assert_eq!(other.images(), 0);
+    p.get_by_label("Send 1 series to Ward").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.first().is_some_and(|j| j.counts.is_complete())
+    });
+    assert_eq!(u64::from(other.images()), files);
+    // It is the one that was used last, like after sending studies.
+    let last = app(&mut p).settings_mut().pacs.last_sent.clone();
+    assert_eq!(last.unwrap().port, other.port);
+}
+
+#[test]
 fn a_study_with_two_patients_is_told_before_it_is_sent() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), &[node("Ward", free_port())]);

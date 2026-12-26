@@ -446,6 +446,10 @@ impl App {
             }
             Act::Import => self.browser_request(Request::PickFiles),
             Act::Settings => self.show_settings(front.own_window),
+            Act::Send if front.is_list() => {
+                let command = self.browser.sending();
+                self.ask(to(Kind::Pacs, command));
+            }
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
             Act::Route => self.ask(to(Kind::Pacs, Command::ApplyRule(studies))),
             Act::ShareWeb => self.ask(to(Kind::Web, Command::ShareStudies(studies))),

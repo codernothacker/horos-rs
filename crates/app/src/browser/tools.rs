@@ -86,6 +86,17 @@ fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
 }
 
 impl Browser {
+    /// What is sent to a node: the lines of series can be what is selected.
+    pub fn sending(&self) -> Command {
+        match (self.on_series, self.selection.focus()) {
+            (Some(_), Some((_, study))) => {
+                let series = self.series_selected.iter().map(|s| (study, *s));
+                Command::SendSeries(series.collect())
+            }
+            _ => Command::SendStudies(self.selected()),
+        }
+    }
+
     pub(super) fn tool_bar(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         egui::Panel::top("list-tools")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
@@ -244,7 +255,7 @@ impl Browser {
             Tool::Export => self.export(cx),
             Tool::Query => self.query_window(cx),
             Tool::Send => {
-                let command = Command::SendStudies(self.selected());
+                let command = self.sending();
                 cx.services.ask(feature::Request::To(Kind::Pacs, command));
             }
             Tool::Anonymize => self.anonymize(cx),

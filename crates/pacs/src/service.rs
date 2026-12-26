@@ -9,7 +9,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use viewer_library::{ImageId, Library, StudyId};
+use viewer_library::{ImageId, Library, SeriesId, StudyId};
 use viewer_net::DicomClient;
 
 use crate::auto::{self, Auto, AutoConfig, AutoSearch};
@@ -409,8 +409,19 @@ impl PacsService {
         self.send_images(&images, node, when)
     }
 
-    /// Queue objects. For those of a series, see
-    /// [`viewer_library::Library::series_files`].
+    /// Queue what is chosen of these series, each with the study that it is in.
+    pub fn send_series(
+        &self,
+        series: &[(StudyId, SeriesId)],
+        what: Content,
+        node: NodeId,
+        when: Schedule,
+    ) -> Result<JobId> {
+        let images = Contents::of_series(&self.shared.library, series)?.images(what);
+        self.send_images(&images, node, when)
+    }
+
+    /// Queue objects.
     pub fn send_images(&self, images: &[ImageId], node: NodeId, when: Schedule) -> Result<JobId> {
         if images.is_empty() {
             return Err(Error::Invalid("there is nothing to send"));

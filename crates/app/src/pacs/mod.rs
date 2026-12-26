@@ -43,7 +43,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
-use viewer_library::{Library, StudyId};
+use viewer_library::{Library, SeriesId, StudyId};
 use viewer_pacs::{
     Activity, JobId, ListenerState, Node, NodeId, PacsService, RetrieveRequest, Rule, SavedSearch,
     SendFile, SendJob,
@@ -470,6 +470,15 @@ impl Desk {
         }
     }
 
+    /// The same dialog, for some series and not for whole studies.
+    pub fn open_series(&mut self, series: Vec<(StudyId, SeriesId)>, cx: &FeatureContext) {
+        if !series.is_empty() && self.send.as_ref().is_none_or(|s| !s.busy) {
+            self.dialogs += 1;
+            let send = Send::of_series(self.dialogs, series, &self.common, cx);
+            self.send = Some(send);
+        }
+    }
+
     /// The same dialog, with a routing rule instead of a node.
     pub fn open_rule(&mut self, studies: Vec<StudyId>, cx: &FeatureContext) {
         self.open_send(studies, None, cx);
@@ -497,6 +506,11 @@ impl Desk {
             && self.send.as_ref().is_none_or(dialog)
             && self.tabs.iter().all(fine)
     }
+}
+
+fn cannot_send(cx: &FeatureContext) {
+    let text = "Nothing can be sent, because the PACS service is not running.";
+    cx.services.ask(Request::Trouble(text.into()));
 }
 
 impl Pacs {
@@ -609,6 +623,12 @@ impl Feature for Pacs {
                 return show(cx, EXPORT);
             }
             Command::SendStudies(studies) | Command::ApplyRule(studies) => (studies, None),
+            Command::SendSeries(series) => {
+                return match &mut self.desk {
+                    Some(desk) if desk.is_open() => desk.open_series(series, cx),
+                    _ => cannot_send(cx),
+                };
+            }
             Command::FetchDistant(uid) => {
                 if let Some(desk) = &mut self.desk {
                     let retrieves = &mut desk.retrieves;
@@ -635,10 +655,7 @@ impl Feature for Pacs {
         match &mut self.desk {
             Some(desk) if desk.is_open() && by_rule => desk.open_rule(studies, cx),
             Some(desk) if desk.is_open() => desk.open_send(studies, node, cx),
-            _ => {
-                let text = "Nothing can be sent, because the PACS service is not running.";
-                cx.services.ask(Request::Trouble(text.into()));
-            }
+            _ => cannot_send(cx),
         }
     }
 
