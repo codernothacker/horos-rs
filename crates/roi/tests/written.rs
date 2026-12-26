@@ -66,6 +66,12 @@ fn one_of_each() -> Vec<Roi> {
             first: [p(0.0, 1.0), p(2.0, 3.0)],
             second: [p(4.0, 5.0), p(6.0, 7.5)],
         },
+        Shape::Axis([p(1.0, 1.5), p(9.0, 2.0), p(10.0, 40.0), p(2.0, 41.25)]),
+        Shape::Perpendicular {
+            line: [p(1.0, 2.0), p(31.0, 2.0)],
+            ends: [p(7.5, 12.0), p(16.0, 22.5)],
+            aspect: 1.0,
+        },
         Shape::Rect {
             a: p(3.0, 4.0),
             b: p(13.5, 24.25),
@@ -135,12 +141,12 @@ fn every_kind_comes_back() {
     }
     // An integer is the corner of a pixel there, and its centre here.
     assert_eq!(back[0].points, [p(1.5, 2.5), p(31.0, 40.75)]);
-    assert_eq!(back[3].rect, [3.5, 4.5, 10.5, 20.25]);
-    assert_eq!(back[4].rect, [40.5, 41.5, 7.5, 3.25]);
-    assert_eq!(back[11].brush.as_ref().unwrap().bounds(), (7, -2, 4, 3));
-    assert_eq!(back[12].kind, Kind::Layer);
+    assert_eq!(back[5].rect, [3.5, 4.5, 10.5, 20.25]);
+    assert_eq!(back[6].rect, [40.5, 41.5, 7.5, 3.25]);
+    assert_eq!(back[13].brush.as_ref().unwrap().bounds(), (7, -2, 4, 3));
+    assert_eq!(back[14].kind, Kind::Layer);
     let corners = [p(11.0, -10.0), p(17.0, -10.0), p(17.0, -6.0), p(11.0, -6.0)];
-    assert_eq!(back[12].points, corners);
+    assert_eq!(back[14].points, corners);
 }
 
 #[test]

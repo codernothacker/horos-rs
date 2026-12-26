@@ -39,7 +39,7 @@ pub enum Channel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatsError {
-    /// Length, angle, Cobb, arrow, text and layer have no pixels.
+    /// Length, angle, Cobb, axis, perpendiculars, arrow, text and layer have no pixels.
     NoArea,
     /// Only a length and an open polygon have a profile.
     NoLine,

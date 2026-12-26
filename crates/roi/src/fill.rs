@@ -41,6 +41,8 @@ pub(crate) fn for_each_run(
         Shape::Length { .. }
         | Shape::Angle { .. }
         | Shape::Cobb { .. }
+        | Shape::Axis(_)
+        | Shape::Perpendicular { .. }
         | Shape::Arrow { .. }
         | Shape::Text { .. }
         | Shape::Layer(_) => return false,

@@ -3,9 +3,11 @@ mod common;
 use common::*;
 use dicom_core::{PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
+use viewer_dicom_core::DicomFile;
 use viewer_roi::{Channel, Mask, Point, Roi, Shape};
 use viewer_roi_store::{
-    Fidelity, ImageRois, Origin, Problem, RoiEntry, RoiSet, SaveError, SourceImage, lineages,
+    CsvOptions, Fidelity, ImageRois, Origin, Problem, RoiEntry, RoiSet, SaveError, SourceImage,
+    csv, lineages,
 };
 
 fn p(x: f64, y: f64) -> Point {
@@ -79,6 +81,8 @@ fn outside(set: &RoiSet) -> Vec<(usize, usize)> {
                     let set = set.map(|(i, _)| place(i));
                     set.map(|(c, r)| p(f64::from(c), f64::from(r))).collect()
                 }
+                Shape::Axis(points) => viewer_roi::axes(points).concat(),
+                shape @ Shape::Perpendicular { .. } => shape.segments().concat(),
                 other => other.handles(),
             };
             if !corners.iter().all(|&q| inside(&image.image, q, 0.0)) {
@@ -310,9 +314,20 @@ fn without_the_private_element_the_outline_is_the_same() {
     assert!(report.problems.is_empty() && !report.version.written_here);
     for (before, after) in set.images.iter().zip(&report.images) {
         let image = &before.image;
-        for (a, b) in before.rois.iter().zip(&after.rois) {
+        // The lines of an axis and of perpendiculars are lines for others.
+        let before = before.rois.iter().flat_map(|entry| {
+            let lines = match &entry.roi.shape {
+                Shape::Axis(points) => viewer_roi::axes(points).to_vec(),
+                shape @ Shape::Perpendicular { .. } => shape.segments(),
+                _ => return vec![entry.clone()],
+            };
+            let line = |[a, b]: [Point; 2]| Roi::new(Shape::Length { a, b }).into();
+            lines.into_iter().map(line).collect()
+        });
+        let before: Vec<RoiEntry> = before.collect();
+        assert_eq!(before.len(), after.rois.len());
+        for (a, b) in before.iter().zip(&after.rois) {
             assert_eq!(b.fidelity, Fidelity::PublicOnly);
-            assert!(b.uid.is_some());
             let (a, b) = (a.roi.outline().into_owned(), &b.roi.shape);
             match (&a, b) {
                 (Shape::Brush(m), Shape::Brush(n)) => {
@@ -403,13 +418,13 @@ fn newer_or_damaged_private_elements() {
         load_with(bytes, &saved)
     };
     let all = |r: &viewer_roi_store::Report, f| {
-        assert_eq!(r.images.iter().map(|i| i.rois.len()).sum::<usize>(), 108);
+        assert_eq!(r.images.iter().map(|i| i.rois.len()).sum::<usize>(), 120);
         r.images
             .iter()
             .flat_map(|i| &i.rois)
             .all(|r| r.fidelity == f)
     };
-    let newer = with(Tag(0x0079, 0x1000), "3 ");
+    let newer = with(Tag(0x0079, 0x1000), "4 ");
     assert!(all(&newer, Fidelity::NewerFormat) && newer.problems.is_empty());
     assert!(newer.version.written_here);
     for json in ["{\"rois\":[", "{\"rois\":[{}]}", "", "\0\0"] {
@@ -748,4 +763,66 @@ fn nothing_of_the_patient_in_debug_output() {
         searched += part.trim_start_matches(|c: char| c.is_ascii_digit());
     }
     assert!(!searched.contains("ller") && !searched.contains("1970"));
+}
+
+/// By hand: pixels of 0.75 x 0.5 mm, so a row is as high as 2/3 of a column.
+#[test]
+fn axes_and_perpendiculars_have_their_lengths() {
+    let file = ct(1, 40, 30);
+    let axis = Shape::Axis([p(2.0, 2.0), p(10.0, 2.0), p(10.0, 26.0), p(2.0, 26.0)]);
+    let distance = Shape::Perpendicular {
+        line: [p(2.0, 5.0), p(34.0, 5.0)],
+        ends: [p(6.0, 25.0), p(14.0, 1.0)],
+        aspect: 2.0 / 3.0,
+    };
+    let rois = [axis, distance]
+        .map(|s| RoiEntry::from(Roi::new(s)))
+        .to_vec();
+    let set = set(vec![(&file, 0, rois)]);
+    let saved = save(&set);
+    // Programs that do not know them read the lines.
+    let version = DicomFile::from_bytes(saved.report.bytes.clone()).unwrap();
+    assert_eq!(text_of(version.data_set(), Tag(0x0079, 0x1000)), "3");
+    let written = graphics(&saved.report.bytes);
+    let written: Vec<Vec<f32>> = written.into_iter().map(|g| g.1).collect();
+    let expected: [&[f32]; 5] = [
+        &[6.5, 2.5, 6.5, 26.5],
+        &[10.5, 14.5, 2.5, 14.5],
+        &[2.5, 5.5, 34.5, 5.5],
+        &[6.5, 5.5, 6.5, 25.5],
+        &[14.5, 5.5, 14.5, 1.5],
+    ];
+    assert_eq!(written, expected);
+
+    let report = load(&saved);
+    let values = |i: usize| -> Vec<(String, f64)> {
+        let of = report.images[0].rois[i].measurements.iter();
+        of.map(|m| (m.quantity.meaning.to_string(), m.value.unwrap()))
+            .collect()
+    };
+    let expected = [
+        vec![
+            ("Length of axis 1", 12.0),
+            ("Length of axis 2", 6.0),
+            ("Angle", 90.0),
+        ],
+        vec![
+            ("Length of line A", 24.0),
+            ("Length of line B, perpendicular to A", 10.0),
+            ("Length of line C, perpendicular to A", 2.0),
+            ("Distance", 6.0),
+        ],
+    ];
+    for (i, expected) in expected.into_iter().enumerate() {
+        let expected = expected.into_iter().map(|(n, v)| (n.to_owned(), v));
+        assert_eq!(values(i), expected.collect::<Vec<_>>());
+    }
+    let table = String::from_utf8(csv(&set, CsvOptions::default())).unwrap();
+    let lines: Vec<&str> = table.lines().collect();
+    assert!(lines[1].contains("\"Bone axis\",12,,90,"), "{}", lines[1]);
+    assert!(
+        lines[2].contains("\"Perpendicular distance\",6,,,"),
+        "{}",
+        lines[2]
+    );
 }

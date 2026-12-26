@@ -533,3 +533,55 @@ fn a_line_of_known_length_calibrates() {
         assert_eq!(viewer_roi::calibrated(line(l.0, l.1), mm, square), None);
     }
 }
+
+/// By hand: pixels of 0.5 x 0.75 mm.
+#[test]
+fn axes_and_perpendiculars() {
+    let mm = Spacing::millimetres(0.5, 0.75).unwrap();
+    // The middles of the sides are (10, 0), (12, 40), (22, 21) and (0, 19).
+    let axis = Shape::Axis([
+        Point::new(0.0, 0.0),
+        Point::new(20.0, 0.0),
+        Point::new(24.0, 42.0),
+        Point::new(0.0, 38.0),
+    ]);
+    let found = parts(&axis, mm);
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-12, "{a} {b}");
+    assert_eq!(
+        found.iter().map(|f| f.0).collect::<Vec<_>>(),
+        ["Axis 1", "Axis 2"]
+    );
+    // 2 columns and 40 rows; 22 columns and 2 rows.
+    close(found[0].1, (1.0f64 + 900.0).sqrt());
+    close(found[1].1, (121.0f64 + 2.25).sqrt());
+    let angle = 30f64.atan2(1.0) - 1.5f64.atan2(11.0);
+    close(angle_degrees(&axis, mm).unwrap(), angle.to_degrees());
+
+    // The line goes 30 mm across and 30 mm down, so 60 columns and 40 rows.
+    let shape = Shape::Perpendicular {
+        line: [Point::new(10.0, 10.0), Point::new(70.0, 50.0)],
+        ends: [Point::new(30.0, 10.0), Point::new(10.0, 90.0)],
+        aspect: 1.5,
+    };
+    // 10 mm across and nothing down: 5 mm both ways along the line. And 60 mm down: 30 mm.
+    let [b, c] = shape.feet().unwrap();
+    let feet = [b.x, b.y, c.x, c.y];
+    for (foot, expected) in feet.into_iter().zip([20.0, 10.0 + 20.0 / 3.0, 70.0, 50.0]) {
+        close(foot, expected);
+    }
+    let found = parts(&shape, mm);
+    let half = 0.5f64.sqrt();
+    for ((name, value), expected) in found.iter().zip([
+        ("A", 60.0 * half),
+        ("B", 10.0 * half),
+        ("C", 60.0 * half),
+        ("B-C", 50.0 * half),
+    ]) {
+        assert_eq!(*name, expected.0);
+        close(*value, expected.1);
+    }
+    // The line is moved, and both still stand on it.
+    let moved = shape.with_handle_moved(1, Point::new(70.0, 10.0)).unwrap();
+    assert_eq!(moved.feet().unwrap()[0], Point::new(30.0, 10.0));
+    assert_eq!(moved.feet().unwrap()[1], Point::new(10.0, 10.0));
+}

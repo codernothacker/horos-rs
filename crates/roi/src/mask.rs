@@ -1,4 +1,4 @@
-use crate::{Point, Shape, fill};
+use crate::{Flip, Point, Shape, fill};
 use std::{collections::BTreeMap, ops::Range};
 
 /// Brush ROI: a rectangle of on/off pixels placed on the image pixel grid.
@@ -111,6 +111,19 @@ impl Mask {
             width: (right - left + 1) as u32,
             height: (bottom - top) as u32,
             data: data.collect(),
+        }
+    }
+
+    /// Mirrored in the same place.
+    pub(crate) fn flipped(&self, flip: Flip) -> Self {
+        let rows = self.data.chunks(self.width.max(1) as usize);
+        let data = match flip {
+            Flip::Horizontal => rows.flat_map(|r| r.iter().rev()).copied().collect(),
+            Flip::Vertical => rows.rev().flatten().copied().collect(),
+        };
+        Mask {
+            data,
+            ..self.clone()
         }
     }
 

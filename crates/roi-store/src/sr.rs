@@ -121,6 +121,8 @@ fn group(item: &Item, segments: &Segments) -> Obj {
         Shape::Length { .. }
         | Shape::Angle { .. }
         | Shape::Cobb { .. }
+        | Shape::Axis(_)
+        | Shape::Perpendicular { .. }
         | Shape::OpenPolygon(_)
         | Shape::Arrow { .. } => false,
         Shape::Rect { .. }
@@ -151,8 +153,13 @@ fn group(item: &Item, segments: &Segments) -> Obj {
         children.extend(regions.map(|g| coordinates(CONTAINS, g, source())));
     }
     for (i, m) in measured.iter().enumerate() {
-        let from = item.graphics.iter().filter(|_| below_value && i == 0);
-        let from = from.map(|g| coordinates("INFERRED FROM", g, source()));
+        // Each line of an axis or of perpendiculars has a value of its own.
+        let own = matches!(roi.shape, Shape::Axis(_) | Shape::Perpendicular { .. });
+        let from = item.graphics.iter().enumerate();
+        let from = from.filter(|(n, _)| below_value && i == if own { *n } else { 0 });
+        let from = from
+            .map(|(_, g)| g)
+            .map(|g| coordinates("INFERRED FROM", g, source()));
         children.push(number(m, from.collect()));
     }
     if let Shape::Text { text: t, .. } = &roi.shape {

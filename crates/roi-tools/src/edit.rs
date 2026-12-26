@@ -9,10 +9,13 @@ use crate::{
 use crate::{grow::Region, morphology};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use viewer_roi::{Mask, Point, Roi, Shape, missing_rois};
+use viewer_roi::{Flip, Mask, Point, Roi, Shape, axes, missing_rois, outlines};
 
 /// Below this size, in pixels, a new or edited ROI is refused. The limit of Horos.
 const SMALLEST: f64 = 0.2;
+
+/// More polygons than this are not made of one brush.
+const MOST_PARTS: usize = 1000;
 
 /// Whether an ROI that was drawn or edited can stay.
 pub(crate) fn check(shape: &Shape) -> Result<(), Refusal> {
@@ -29,6 +32,12 @@ pub(crate) fn check(shape: &Shape) -> Result<(), Refusal> {
         Shape::Arrow { head, tail } => line(head, tail),
         Shape::Angle { a, vertex, b } => line(a, vertex) && line(vertex, b),
         Shape::Cobb { first, second } => line(&first[0], &first[1]) && line(&second[0], &second[1]),
+        // Each side of it, so that both axes have a direction.
+        Shape::Axis(p) => {
+            let [first, second] = axes(p);
+            line(&first[0], &first[1]) && line(&second[0], &second[1])
+        }
+        Shape::Perpendicular { line: [a, b], .. } => line(a, b),
         Shape::Rect { a, b } => {
             let (x, y) = size(a, b);
             x >= SMALLEST && y >= SMALLEST
@@ -316,6 +325,45 @@ pub fn to_brush(
     })
 }
 
+/// Turns brushes into polygons around their pixels: one for each part, with a hole as a line that
+/// goes in and out again. The first one takes the place of the brush, and all have its name.
+pub fn to_polygon(document: &mut Document, ids: &[RoiId]) -> Result<Applied, Refusal> {
+    let mut changes = Vec::new();
+    for &id in ids {
+        let roi = unlocked(document, id)?;
+        let Shape::Brush(mask) = &roi.shape else {
+            return Err(Refusal::NotABrush);
+        };
+        let image = document.image_of(id).ok_or(Refusal::NoSuchRoi)?;
+        let outlines = outlines(mask);
+        if outlines.is_empty() {
+            return Err(Refusal::Empty);
+        }
+        if outlines.len() > MOST_PARTS {
+            return Err(Refusal::TooManyParts);
+        }
+        for (i, points) in outlines.into_iter().enumerate() {
+            let mut roi = with_shape(roi, Shape::ClosedPolygon(points))?;
+            by_hand(&mut roi);
+            // The points are the outline itself, not a curve through them.
+            roi.smooth = Some(false);
+            changes.push(match i {
+                0 => Change::Replace { id, roi },
+                _ => Change::Add { image, roi },
+            });
+        }
+    }
+    document.apply(changes)
+}
+
+/// "Flip Horizontally" and "Flip Vertically": each ROI is mirrored in its place. The middle is
+/// that of its points, as in Horos, and that of the box around the pixels for a brush.
+pub fn flip(document: &mut Document, ids: &[RoiId], flip: Flip) -> Result<Applied, Refusal> {
+    change_all(document, ids, |roi| {
+        with_shape(roi, roi.shape.flipped(flip))
+    })
+}
+
 /// A morphology step on brushes. A brush that would lose all its pixels is refused with
 /// [`Refusal::Empty`].
 pub fn morphology(
@@ -408,8 +456,10 @@ pub fn add_region(
     if images.len() != region.dims()[2] as usize {
         return Err(Refusal::DifferentSize);
     }
+    let name = style.name_in(document, &Shape::Brush(Mask::empty()));
     let masks = images.iter().zip(0..).filter_map(|(image, z)| {
-        let roi = style.roi(Shape::Brush(region.mask(z)?));
+        let mut roi = style.roi(Shape::Brush(region.mask(z)?));
+        roi.name.clone_from(&name);
         Some(Change::Add { image: *image, roi })
     });
     document.apply(masks)

@@ -100,7 +100,16 @@ impl Column {
             values.iter().any(method)
         };
         match self {
-            Column::Length(unit) => sized(*unit, &[codes::LENGTH, codes::PATH_LENGTH]),
+            Column::Length(unit) => {
+                // Of several lengths the first, or the one that the others are for.
+                let one = [
+                    codes::LENGTH,
+                    codes::PATH_LENGTH,
+                    codes::AXIS_1,
+                    codes::DISTANCE,
+                ];
+                sized(*unit, &one)
+            }
             Column::Area(unit) => sized(*unit, &[codes::AREA]),
             Column::Perimeter(unit) => sized(*unit, &[codes::PERIMETER]),
             Column::Angle => find(&|m| m.unit.is(&codes::DEGREE)),
@@ -146,6 +155,8 @@ fn kind(shape: &Shape) -> &'static str {
         Shape::Length { .. } => "Length",
         Shape::Angle { .. } => "Angle",
         Shape::Cobb { .. } => "Cobb angle",
+        Shape::Axis(_) => "Bone axis",
+        Shape::Perpendicular { .. } => "Perpendicular distance",
         Shape::Rect { .. } => "Rectangle",
         Shape::Oval { .. } => "Oval",
         Shape::ClosedPolygon(_) => "Closed polygon",

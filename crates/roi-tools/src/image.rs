@@ -36,6 +36,8 @@ pub enum Refusal {
     BadRadius,
     #[error("Only brush ROIs can be changed this way.")]
     NotABrush,
+    #[error("This brush has too many parts for polygons.")]
+    TooManyParts,
     #[error("This kind of ROI has no area.")]
     NoArea,
     #[error("The image is too large.")]

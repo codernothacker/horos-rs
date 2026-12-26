@@ -164,6 +164,8 @@ fn expected(set: &RoiSet) -> serde_json::Value {
                 Shape::Length { .. } => ("length", outline.handles()),
                 Shape::Angle { .. } => ("angle", outline.handles()),
                 Shape::Cobb { .. } => ("cobb", outline.handles()),
+                Shape::Axis(_) => ("axis", outline.handles()),
+                Shape::Perpendicular { .. } => ("perpendicular", outline.handles()),
                 Shape::Rect { .. } => ("closed", outline.handles()),
                 Shape::Oval { center, rx, ry } => ("oval", vec![*center, Point::new(*rx, *ry)]),
                 Shape::ClosedPolygon(p) | Shape::Pencil(p) => ("closed", p.clone()),

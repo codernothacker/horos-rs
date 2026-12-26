@@ -16,6 +16,8 @@ pub(crate) const CREATOR: &str = "VIEWER ROI STORE";
 const VERSION: &str = "1";
 /// With layers, which earlier programs do not know. They then read the public parts.
 const VERSION_2: &str = "2";
+/// With axes or perpendiculars, for the same reason.
+const VERSION_3: &str = "3";
 /// Pixels of all brush masks of a file, inside and outside their images.
 pub(crate) const MAX_MASK_PIXELS: usize = 1 << 28;
 
@@ -54,6 +56,12 @@ enum ShapeData {
     Length([Pair; 2]),
     Angle([Pair; 3]),
     Cobb([Pair; 4]),
+    Axis([Pair; 4]),
+    Perpendicular {
+        line: [Pair; 2],
+        ends: [Pair; 2],
+        aspect: f64,
+    },
     Rect([Pair; 2]),
     Oval {
         center: Pair,
@@ -102,6 +110,12 @@ impl From<&Shape> for ShapeData {
                 first: [a, b],
                 second: [c, d],
             } => ShapeData::Cobb([a, b, c, d].map(pair)),
+            Shape::Axis(p) => ShapeData::Axis(p.each_ref().map(pair)),
+            Shape::Perpendicular { line, ends, aspect } => ShapeData::Perpendicular {
+                line: line.each_ref().map(pair),
+                ends: ends.each_ref().map(pair),
+                aspect: *aspect,
+            },
             Shape::Rect { a, b } => ShapeData::Rect([pair(a), pair(b)]),
             Shape::Oval { center, rx, ry } => ShapeData::Oval {
                 center: pair(center),
@@ -153,6 +167,15 @@ impl ShapeData {
                     first: [a, b],
                     second: [c, d],
                 }
+            }
+            ShapeData::Axis(p) => Shape::Axis(p.map(at)),
+            ShapeData::Perpendicular { line, ends, aspect } => {
+                let shape = Shape::Perpendicular {
+                    line: line.map(at),
+                    ends: ends.map(at),
+                    aspect,
+                };
+                (aspect.is_finite() && aspect > 0.0).then_some(shape)?
             }
             ShapeData::Rect([a, b]) => Shape::Rect { a: at(a), b: at(b) },
             ShapeData::Oval { center, radii } => Shape::Oval {
@@ -263,9 +286,12 @@ pub(crate) fn write(obj: &mut Obj, block: &Block) -> Result<(), serde_json::Erro
         json.push(b' ');
     }
     put(obj, Tag(GROUP, 0x0010), VR::LO, CREATOR);
-    let layer = |e: &Entry| matches!(e.shape, ShapeData::Layer { .. });
-    let new = block.rois.iter().any(layer);
-    let version = if new { VERSION_2 } else { VERSION };
+    let version = |e: &Entry| match e.shape {
+        ShapeData::Axis(_) | ShapeData::Perpendicular { .. } => VERSION_3,
+        ShapeData::Layer { .. } => VERSION_2,
+        _ => VERSION,
+    };
+    let version = block.rois.iter().map(version).max().unwrap_or(VERSION);
     put(obj, Tag(GROUP, 0x1000), VR::LO, version);
     let json = PrimitiveValue::U8(json.into());
     put(obj, Tag(GROUP, 0x1001), VR::OB, json);
@@ -295,7 +321,7 @@ pub(crate) fn read(obj: &Obj) -> Content {
     let Some(version) = bytes(0) else {
         return Content::Damaged;
     };
-    if ![VERSION, VERSION_2].contains(&&*String::from_utf8_lossy(version.trim_ascii())) {
+    if ![VERSION, VERSION_2, VERSION_3].contains(&&*String::from_utf8_lossy(version.trim_ascii())) {
         return Content::Newer;
     }
     let block = bytes(1).and_then(|json| {

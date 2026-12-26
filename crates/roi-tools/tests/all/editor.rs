@@ -1,5 +1,5 @@
 use crate::common::*;
-use viewer_roi::{Hit, Mask, Point, Roi, Shape, Spacing};
+use viewer_roi::{Flip, Hit, Mask, Point, Roi, Shape, Spacing};
 use viewer_roi_tools::*;
 
 struct Bench {
@@ -130,6 +130,18 @@ fn every_dragged_kind() {
             },
         ),
         (Tool::Pencil, Shape::Pencil(vec![a, pt(20.0, 23.0), b])),
+        // 20 to the right and 6 down: across it is 20 down and 6 to the left.
+        (
+            Tool::Perpendicular,
+            Shape::Perpendicular {
+                line: [a, b],
+                ends: [
+                    pt(10.0 + 4.0 - 2.4, 20.0 + 1.2 + 8.0),
+                    pt(10.0 + 8.0 - 2.4, 20.0 + 2.4 + 8.0),
+                ],
+                aspect: 1.0,
+            },
+        ),
     ];
     for (tool, expected) in cases {
         let mut t = Bench::new(tool);
@@ -160,9 +172,10 @@ fn every_dragged_kind() {
             (t.shapes().len(), t.editor.shown(&t.doc, KEY).count()),
             (1, 1)
         );
-        // A click without a drag makes nothing, except for a point and text.
+        // A click without a drag makes nothing, except for a point, text and perpendiculars.
         let made = matches!(t.click(a.x, a.y), Outcome::Applied(_));
-        assert_eq!(made, matches!(tool, Tool::Point | Tool::Text), "{tool:?}");
+        let by_click = [Tool::Point, Tool::Text, Tool::Perpendicular];
+        assert_eq!(made, by_click.contains(&tool), "{tool:?}");
     }
 }
 
@@ -183,7 +196,11 @@ fn every_clicked_kind() {
         first: [p[0], p[1]],
         second: [p[2], p[3]],
     };
-    for (tool, n, expected) in [(Tool::Angle, 3, angle), (Tool::Cobb, 4, cobb)] {
+    for (tool, n, expected) in [
+        (Tool::Angle, 3, angle),
+        (Tool::Cobb, 4, cobb),
+        (Tool::Axis, 4, Shape::Axis(p)),
+    ] {
         let mut t = Bench::new(tool);
         for q in &p[..n - 1] {
             assert_eq!(t.click(q.x, q.y), Outcome::Preview);
@@ -684,4 +701,185 @@ fn resize_and_conversion_commands() {
     let all = Radius::Pixels(50.0);
     let result = edit::morphology(&mut t.doc, &image, &ids[..1], erode, all);
     assert_eq!(result, Err(Refusal::Empty));
+}
+
+/// Horos starts them as 100 points of the screen, with lines of 40 at 20 and 40.
+#[test]
+fn a_click_makes_perpendiculars() {
+    let mut t = Bench::new(Tool::Perpendicular);
+    t.scale = 5.0;
+    applied(t.click(10.0, 20.0));
+    let expected = Shape::Perpendicular {
+        line: [pt(10.0, 20.0), pt(30.0, 20.0)],
+        ends: [pt(14.0, 28.0), pt(18.0, 28.0)],
+        aspect: 1.0,
+    };
+    assert_eq!(t.only(), expected);
+
+    // Rows of 2 mm and columns of 1 mm: the line goes 10 mm across and 20 mm down.
+    let mut t = Bench::new(Tool::Perpendicular);
+    t.image.spacing = Spacing::millimetres(1.0, 2.0).unwrap();
+    applied(t.drag((10.0, 10.0), (20.0, 20.0)));
+    let shape = t.only();
+    let [a, b] = shape.feet().unwrap();
+    assert_eq!([a, b], [pt(12.0, 12.0), pt(14.0, 14.0)]);
+    let Shape::Perpendicular { ends, .. } = shape else {
+        panic!()
+    };
+    // Across that is 20 mm to the left and 10 mm down.
+    assert_eq!(
+        ends,
+        [pt(12.0 - 8.0, 12.0 + 2.0), pt(14.0 - 8.0, 14.0 + 2.0)]
+    );
+}
+
+#[test]
+fn new_rois_get_numbers() {
+    let mut t = Bench::new(Tool::Rect);
+    let names = |t: &Bench| -> Vec<String> {
+        let rois = t.doc.images().flat_map(|i| t.doc.rois(i));
+        rois.map(|r| r.1.name.clone()).collect()
+    };
+    applied(t.drag((1.0, 1.0), (5.0, 5.0)));
+    t.editor.settings.style.numbered = true;
+    applied(t.drag((11.0, 1.0), (15.0, 5.0)));
+    // Also on other images.
+    t.image.key = ImageKey(9);
+    applied(t.drag((11.0, 1.0), (15.0, 5.0)));
+    t.editor.set_tool(Tool::Point);
+    let point = applied(t.click(3.0, 3.0));
+    applied(t.click(5.0, 3.0));
+    assert_eq!(
+        names(&t),
+        ["", "Rectangle 1", "Rectangle 2", "Point 1", "Point 2"]
+    );
+    // The first one that is free, whatever else is called like it.
+    let odd = ["Point 3a", "Point", "Point  4", "Points 5", "Point 3"];
+    edit::remove(&mut t.doc, &point).unwrap();
+    t.doc.load(
+        KEY,
+        odd.map(|name| Roi {
+            name: name.into(),
+            ..Roi::new(Shape::Point(pt(1.0, 1.0)))
+        }),
+    );
+    applied(t.click(8.0, 3.0));
+    assert_eq!(names(&t).last().unwrap(), "Point 1");
+    applied(t.click(8.0, 8.0));
+    assert_eq!(names(&t).last().unwrap(), "Point 4");
+    // A text of the user is taken as it is.
+    t.editor.settings.style.name = "mine".into();
+    applied(t.click(8.0, 9.0));
+    assert_eq!(names(&t).last().unwrap(), "mine");
+}
+
+#[test]
+fn flips_stay_in_their_place() {
+    let mask = Mask::new(8, 9, 3, 2, vec![1, 1, 0, 0, 1, 0]).unwrap();
+    let rect = Shape::Rect {
+        a: pt(10.0, 10.0),
+        b: pt(20.0, 30.0),
+    };
+    let oval = Shape::Oval {
+        center: pt(10.0, 10.0),
+        rx: 3.0,
+        ry: 4.0,
+    };
+    let (mut t, ids) = Bench::with([
+        // The middle of the points is (4, 3).
+        Shape::ClosedPolygon(vec![pt(1.0, 1.0), pt(9.0, 1.0), pt(2.0, 7.0)]),
+        Shape::Arrow {
+            head: pt(2.0, 2.0),
+            tail: pt(6.0, 5.0),
+        },
+        Shape::Brush(mask),
+        rect.clone(),
+        oval.clone(),
+    ]);
+    let before = t.shapes();
+    assert!(
+        edit::flip(&mut t.doc, &ids, Flip::Horizontal)
+            .unwrap()
+            .undoable
+    );
+    let shapes = t.shapes();
+    let expected = vec![pt(7.0, 1.0), pt(-1.0, 1.0), pt(6.0, 7.0)];
+    assert_eq!(shapes[0], Shape::ClosedPolygon(expected));
+    let turned = Shape::Arrow {
+        head: pt(6.0, 2.0),
+        tail: pt(2.0, 5.0),
+    };
+    assert_eq!(shapes[1], turned);
+    let brush = |i: usize, shapes: &[Shape]| match &shapes[i] {
+        Shape::Brush(mask) => pixels(mask).into_iter().collect::<Vec<_>>(),
+        _ => panic!(),
+    };
+    assert_eq!(brush(2, &shapes), [(9, 9), (9, 10), (10, 9)]);
+    // Both look the same from behind.
+    assert_eq!(pixels_of(&shapes[3]), pixels_of(&rect));
+    assert_eq!(shapes[4], oval);
+    edit::flip(&mut t.doc, &ids, Flip::Horizontal).unwrap();
+    edit::flip(&mut t.doc, &ids[..3], Flip::Vertical).unwrap();
+    let shapes = t.shapes();
+    let expected = vec![pt(1.0, 5.0), pt(9.0, 5.0), pt(2.0, -1.0)];
+    assert_eq!(shapes[0], Shape::ClosedPolygon(expected));
+    assert_eq!(brush(2, &shapes), [(8, 10), (9, 9), (9, 10)]);
+    edit::flip(&mut t.doc, &ids[..3], Flip::Vertical).unwrap();
+    assert_eq!(t.shapes()[..3], before[..3]);
+    // A locked one stops all.
+    edit::set_locked(&mut t.doc, &ids[1..2], true).unwrap();
+    let locked = edit::flip(&mut t.doc, &ids, Flip::Vertical);
+    assert_eq!(locked, Err(Refusal::Locked));
+    assert_eq!(t.shapes()[..3], before[..3]);
+}
+
+fn pixels_of(shape: &Shape) -> Vec<(i64, i64)> {
+    let mask = Roi::new(shape.clone()).mask(64, 64).unwrap();
+    pixels(&mask).into_iter().collect()
+}
+
+#[test]
+fn brush_to_polygons_and_back() {
+    // A ring with a hole, and a part of its own.
+    let row = |text: &str| {
+        text.bytes()
+            .map(|b| u8::from(b == b'#'))
+            .collect::<Vec<_>>()
+    };
+    let data = ["#####..", "#...#..", "#...#.#", "#####.#"]
+        .map(row)
+        .concat();
+    let brush = Shape::Brush(Mask::new(8, 9, 7, 4, data).unwrap());
+    let line = Shape::Length {
+        a: pt(1.0, 1.0),
+        b: pt(5.0, 5.0),
+    };
+    let (mut t, ids) = Bench::with([brush.clone(), line]);
+    let result = edit::to_polygon(&mut t.doc, &ids);
+    assert_eq!(result, Err(Refusal::NotABrush));
+    let made = edit::to_polygon(&mut t.doc, &ids[..1]).unwrap();
+    assert!(made.undoable && made.added.len() == 1);
+    let both = [ids[0], made.added[0]];
+    let parts = both.map(|id| {
+        let roi = t.doc.get(id).unwrap();
+        assert!(matches!(roi.shape, Shape::ClosedPolygon(_)));
+        assert_eq!(roi.smooth, Some(false));
+        roi.mask(64, 64).unwrap()
+    });
+    assert_eq!(parts.each_ref().map(|m| m.count()), [14, 2]);
+    // And back, and in one: the same pixels.
+    let image = t.image.clone();
+    edit::to_brush(&mut t.doc, &image, &both).unwrap();
+    edit::merge_brushes(&mut t.doc, &both).unwrap();
+    let last = t.doc.get(both[1]).unwrap();
+    assert_eq!(pixels_of(&last.shape), pixels_of(&brush));
+    assert!(t.doc.undo() && t.doc.undo() && t.doc.undo());
+    assert_eq!(t.shapes()[0], brush);
+
+    // Pixels that do not touch each other.
+    let noise = (0..64 * 64).map(|i| u8::from(i / 64 % 2 == 0 && i % 2 == 0));
+    let noise = Shape::Brush(Mask::new(0, 0, 64, 64, noise.collect()).unwrap());
+    let (mut t, ids) = Bench::with([noise]);
+    let result = edit::to_polygon(&mut t.doc, &ids);
+    assert_eq!(result, Err(Refusal::TooManyParts));
 }

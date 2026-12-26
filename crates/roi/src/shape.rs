@@ -41,6 +41,18 @@ pub enum Shape {
         first: [Point; 2],
         second: [Point; 2],
     },
+    /// Four points around a bone, in the order they were clicked. The lines through the middles
+    /// of opposite sides are its axes, see [`axes`] (Horos "bone axis").
+    Axis([Point; 4]),
+    /// Two parallel lines that stand on a third one, and how far apart they are (Horos
+    /// "TA-GT"). Only the far end of each is kept: [`Shape::feet`] has the other.
+    Perpendicular {
+        line: [Point; 2],
+        ends: [Point; 2],
+        /// The height of a pixel in widths of a pixel, so that the angles are right in the
+        /// patient. Above 0.
+        aspect: f64,
+    },
     /// Any two opposite corners.
     Rect {
         a: Point,
@@ -69,6 +81,15 @@ pub enum Shape {
     Layer(Layer),
 }
 
+/// See [`Shape::flipped`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flip {
+    /// Left and right change places.
+    Horizontal,
+    /// Top and bottom do.
+    Vertical,
+}
+
 impl Shape {
     /// Draggable points. The index is what [`Hit::Handle`] and
     /// [`Shape::with_handle_moved`] use, and stays the same during a drag, except
@@ -79,6 +100,8 @@ impl Shape {
             Shape::Arrow { head, tail } => vec![*head, *tail],
             Shape::Angle { a, vertex, b } => vec![*a, *vertex, *b],
             Shape::Cobb { first, second } => [*first, *second].concat(),
+            Shape::Axis(p) => p.to_vec(),
+            Shape::Perpendicular { line, ends, .. } => [*line, *ends].concat(),
             Shape::Rect { a, b } => corners(*a, *b).to_vec(),
             Shape::Oval { center, rx, ry } => {
                 corners(center.offset(-rx, -ry), center.offset(*rx, *ry)).to_vec()
@@ -97,6 +120,23 @@ impl Shape {
             Shape::Layer(layer) => layer.corners.to_vec(),
             other => other.handles(),
         }
+    }
+
+    /// Where the two lines of [`Shape::Perpendicular`] stand on the third, or beyond its ends.
+    pub fn feet(&self) -> Option<[Point; 2]> {
+        let Shape::Perpendicular { line, ends, aspect } = self else {
+            return None;
+        };
+        let [a, b] = *line;
+        let (dx, dy) = (b.x - a.x, (b.y - a.y) * aspect);
+        let long = dx * dx + dy * dy;
+        Some(ends.map(|p| {
+            if long <= 0.0 {
+                return a;
+            }
+            let along = ((p.x - a.x) * dx + (p.y - a.y) * aspect * dy) / long;
+            a.offset(along * (b.x - a.x), along * (b.y - a.y))
+        }))
     }
 
     /// Moves one handle. A rectangle keeps the opposite corner, an oval its centre.
@@ -137,6 +177,28 @@ impl Shape {
         shape
     }
 
+    /// Mirrored around the middle of its points, or of the box around the pixels of a brush. A
+    /// rectangle and an oval stay as they are.
+    pub fn flipped(&self, flip: Flip) -> Shape {
+        let mut shape = self.clone();
+        if let Shape::Brush(mask) = &mut shape {
+            *mask = mask.flipped(flip);
+            return shape;
+        }
+        let mut points = shape.points_mut();
+        let middle = |of: fn(&Point) -> f64| {
+            points.iter().map(|p| of(p)).sum::<f64>() / points.len().max(1) as f64
+        };
+        let (x, y) = (middle(|p| p.x), middle(|p| p.y));
+        for p in &mut points {
+            match flip {
+                Flip::Horizontal => p.x = 2.0 * x - p.x,
+                Flip::Vertical => p.y = 2.0 * y - p.y,
+            }
+        }
+        shape
+    }
+
     /// Adds a vertex after vertex `edge` (see [`Hit::Edge`]) of a polygon or pencil.
     pub fn with_point_inserted(&self, edge: usize, p: Point) -> Option<Shape> {
         let mut shape = self.clone();
@@ -165,6 +227,11 @@ impl Shape {
             Shape::Arrow { head, tail } => vec![[*head, *tail]],
             Shape::Angle { a, vertex, b } => vec![[*a, *vertex], [*vertex, *b]],
             Shape::Cobb { first, second } => vec![*first, *second],
+            Shape::Axis(p) => [chain(p, true), axes(p).to_vec()].concat(),
+            Shape::Perpendicular { line, ends, .. } => {
+                let [a, b] = self.feet().unwrap_or(*ends);
+                vec![*line, [a, ends[0]], [b, ends[1]]]
+            }
             Shape::Rect { a, b } => chain(&corners(*a, *b), true),
             Shape::Oval { center, rx, ry } => {
                 let ring: Vec<Point> = (0..128)
@@ -217,6 +284,8 @@ impl Shape {
             Shape::Arrow { head, tail } => vec![head, tail],
             Shape::Angle { a, vertex, b } => vec![a, vertex, b],
             Shape::Cobb { first, second } => first.iter_mut().chain(second).collect(),
+            Shape::Axis(p) => p.iter_mut().collect(),
+            Shape::Perpendicular { line, ends, .. } => line.iter_mut().chain(ends).collect(),
             Shape::ClosedPolygon(p) | Shape::OpenPolygon(p) | Shape::Pencil(p) => {
                 p.iter_mut().collect()
             }
@@ -233,6 +302,13 @@ impl Shape {
             _ => None,
         }
     }
+}
+
+/// The two axes of [`Shape::Axis`], from the middle of one side to that of the opposite one:
+/// first from the side between the first two points.
+pub fn axes([a, b, c, d]: &[Point; 4]) -> [[Point; 2]; 2] {
+    let middle = |p: &Point, q: &Point| Point::new((p.x + q.x) / 2.0, (p.y + q.y) / 2.0);
+    [[middle(a, b), middle(c, d)], [middle(b, c), middle(d, a)]]
 }
 
 fn corners(a: Point, b: Point) -> [Point; 4] {

@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use sha2::{Digest, Sha256};
-use viewer_roi::{Point, Roi, Shape};
+use viewer_roi::{Point, Roi, Shape, axes};
 
 use crate::Code;
 use crate::clip::clip;
@@ -92,6 +92,12 @@ pub(crate) fn graphics(roi: &Roi, columns: u32, rows: u32) -> (Vec<Graphic>, boo
                 line(second, false, codes::ARM),
             ]
         }
+        // The axes, and not the points that they were made of.
+        Shape::Axis(p) => axes(p).map(|l| line(&l, false, source.clone())).to_vec(),
+        Shape::Perpendicular { .. } => {
+            let lines = roi.shape.segments().into_iter();
+            lines.map(|l| line(&l, false, source.clone())).collect()
+        }
         Shape::OpenPolygon(p) => vec![line(p, false, source)],
         // A vector goes from its first to its second point.
         Shape::Arrow { head, tail } => vec![line(&[*tail, *head], false, codes::VECTOR)],
@@ -154,6 +160,13 @@ pub(crate) fn digest<'a>(graphics: impl IntoIterator<Item = &'a Graphic>) -> Str
         }
     }
     hex(hash)
+}
+
+/// Of all that belongs to one ROI. The same coordinates count once, as when they are read: two
+/// lines can end up the same at the border of the image.
+pub(crate) fn digest_of_group(graphics: &[Graphic]) -> String {
+    let mut seen = std::collections::HashSet::new();
+    digest(graphics.iter().filter(|g| seen.insert(digest([*g]))))
 }
 
 /// The same for a frame of a segmentation: `pixels` has 0 or 1 for each pixel.

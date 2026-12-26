@@ -9,8 +9,8 @@ use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::FileMetaTableBuilder;
 use viewer_dicom_core::DicomFile;
-use viewer_roi::horos::{ConvertError, ImportError, Kind};
-use viewer_roi::{Point, Shape};
+use viewer_roi::horos::{ConvertError, ImportError};
+use viewer_roi::{PictureError, Point, Shape};
 use viewer_roi_store::{Fidelity, Origin, Problem, ReadError, Report, RoiError, read};
 
 macro_rules! archive {
@@ -100,12 +100,12 @@ fn a_bad_roi_does_not_lose_the_others() {
     let refused = report.problems.iter().filter(refused).count();
     assert!(read > 8 && refused > 0, "{read} {refused}");
     assert_eq!(read + refused, all.len());
-    let convert = |kind| RoiError::Convert(ConvertError::UnsupportedKind(kind));
-    let errors = report.problems.iter().filter_map(|p| match p {
-        Problem::Roi { error, .. } => Some(*error),
-        _ => None,
-    });
-    assert!(errors.clone().any(|e| e == convert(Kind::Tagt)));
+    // The picture of the layer is made up.
+    let picture = |p: &Problem| {
+        let error = RoiError::Convert(ConvertError::Picture(PictureError::OtherFormat));
+        matches!(p, Problem::Roi { error: e, .. } if *e == error)
+    };
+    assert_eq!(report.problems.iter().filter(|p| picture(p)).count(), 1);
 }
 
 #[test]

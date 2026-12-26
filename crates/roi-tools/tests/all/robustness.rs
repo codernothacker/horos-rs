@@ -1,5 +1,5 @@
 use crate::common::*;
-use viewer_roi::{Mask, Roi, Shape, Spacing};
+use viewer_roi::{Flip, Mask, Roi, Shape, Spacing};
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::*;
 use viewer_types::PlaneGeometry;
@@ -45,6 +45,12 @@ fn odd_shapes(rng: &mut Rng) -> Vec<Shape> {
         Shape::Cobb {
             first: [p(0), p(0)],
             second: [p(0), p(0)],
+        },
+        Shape::Axis([p(0), p(0), p(0), p(0)]),
+        Shape::Perpendicular {
+            line: [p(0), p(0)],
+            ends: [p(0), p(0)],
+            aspect: p(0).x,
         },
         Shape::Rect { a: p(0), b: p(0) },
         Shape::Oval {
@@ -135,7 +141,10 @@ fn commands_on_odd_shapes_do_not_panic() {
                 let _ = edit::morphology(&mut doc, info, one, op, Radius::Millimetres(a));
                 let _ = edit::morphology(&mut doc, info, one, op, Radius::Pixels(b));
             }
+            let _ = edit::flip(&mut doc, one, Flip::Horizontal);
+            let _ = edit::flip(&mut doc, one, Flip::Vertical);
             let _ = edit::to_brush(&mut doc, info, one);
+            let _ = edit::to_polygon(&mut doc, one);
         }
         while doc.undo() {}
         while doc.redo() {}
@@ -150,6 +159,8 @@ fn random_events_never_panic_or_store_bad_values() {
         Tool::Arrow,
         Tool::Angle,
         Tool::Cobb,
+        Tool::Axis,
+        Tool::Perpendicular,
         Tool::Rect,
         Tool::Oval,
         Tool::ClosedPolygon,

@@ -100,6 +100,12 @@ pub fn all_shapes(rng: &mut Rng) -> Vec<Shape> {
             first: [p(), p()],
             second: [p(), p()],
         },
+        Shape::Axis([p(), p(), p(), p()]),
+        Shape::Perpendicular {
+            line: [p(), p()],
+            ends: [p(), p()],
+            aspect: 1.25,
+        },
         Shape::Rect { a: p(), b: p() },
         Shape::Oval {
             center: p(),

@@ -157,9 +157,22 @@ fn every_kind_decodes_and_converts() {
     // Its picture is made up.
     let no_picture = ConvertError::Picture(PictureError::OtherFormat);
     assert_eq!(shapes[12], Err(no_picture));
-    for (i, kind) in [(13, Kind::Axis), (14, Kind::Tagt)] {
-        assert_eq!(shapes[i], Err(ConvertError::UnsupportedKind(kind)));
-    }
+    let points = |i: usize| {
+        all[i]
+            .points
+            .iter()
+            .map(|p| q(p.x, p.y))
+            .collect::<Vec<_>>()
+    };
+    let axis = points(13);
+    assert_eq!(shapes[13], Ok(Shape::Axis(axis[..4].try_into().unwrap())));
+    let tagt = points(14);
+    let expected = Shape::Perpendicular {
+        line: [tagt[4], tagt[5]],
+        ends: [tagt[1], tagt[3]],
+        aspect: 1.0,
+    };
+    assert_eq!(shapes[14], Ok(expected));
     assert_eq!(all.len(), 15);
 
     // Measured in real units: a 3-4-5 triangle with 0.5 x 0.75 mm pixels.

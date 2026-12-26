@@ -579,7 +579,7 @@ fn rois_of_horos_become_files_of_this_program() {
         let (files, summary) = copies.make(&mut session, &study.sources(), &texts);
         assert_eq!(summary.texts, texts.len(), "{summary:?}");
         assert!(
-            summary.texts_left_out >= 1 && summary.other_kind == 3,
+            summary.texts_left_out >= 1 && summary.other_kind == 1,
             "{summary:?}"
         );
         assert_eq!(

@@ -110,6 +110,11 @@ pub(crate) fn bounds(roi: &Roi) -> [f64; 4] {
 }
 
 pub(crate) fn is_finite(shape: &Shape) -> bool {
+    if let Shape::Perpendicular { aspect, .. } = shape
+        && !(aspect.is_finite() && *aspect > 0.0)
+    {
+        return false;
+    }
     let layer = match shape {
         Shape::Layer(layer) => &layer.corners[..],
         _ => &[],
@@ -180,6 +185,12 @@ pub(crate) fn transformed(
         Shape::Arrow { head, tail } => map_all(map, [head, tail]),
         Shape::Angle { a, vertex, b } => map_all(map, [a, vertex, b]),
         Shape::Cobb { first, second } => map_all(map, first.iter_mut().chain(second)),
+        Shape::Axis(p) => map_all(map, p),
+        Shape::Perpendicular { line, ends, aspect } => {
+            map_all(map, line.iter_mut().chain(ends));
+            let [col, row] = pixel_size(to.spacing);
+            *aspect = row / col;
+        }
         Shape::ClosedPolygon(p) | Shape::OpenPolygon(p) | Shape::Pencil(p) => map_all(map, p),
         Shape::Point(p) | Shape::Text { at: p, .. } => map_all(map, [p]),
         Shape::Layer(layer) => map_all(map, &mut layer.corners),

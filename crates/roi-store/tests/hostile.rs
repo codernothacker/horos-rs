@@ -488,7 +488,7 @@ fn horos(archive: Vec<u8>, before: &[u8]) -> Vec<u8> {
 
 fn archives() {
     let good = quick("archive", horos(ARCHIVE.to_vec(), b""), None).unwrap();
-    assert_eq!(count(&good), 12);
+    assert_eq!(count(&good), 14);
     // Behind nested data, where the same number is no top-level element.
     let mut start = lies::plain(0x0041_A730, u32::MAX);
     start.extend(lies::plain(lies::ITEM, u32::MAX));
@@ -497,7 +497,7 @@ fn archives() {
     start.extend(lies::plain(lies::ITEM_END, 0));
     start.extend(lies::plain(lies::SEQUENCE_END, 0));
     let behind = quick("archive behind", horos(ARCHIVE.to_vec(), &start), None).unwrap();
-    assert_eq!(count(&behind), 12);
+    assert_eq!(count(&behind), 14);
     let deep = lies::closed(&lies::plain(0x0041_A730, u32::MAX), 100_000);
     let error = quick(
         "archive behind deep data",
@@ -538,7 +538,7 @@ fn archives() {
         many
     };
     let few = quick("some nil", horos(with(b"\x92\x85", 100), b""), None).unwrap();
-    assert_eq!((count(&few), few.problems.len()), (12, 103));
+    assert_eq!((count(&few), few.problems.len()), (14, 101));
     for entry in [b"\x92\x85", b"\x92\x96"] {
         let error = quick("many entries", horos(with(entry, 1_500_000), b""), None);
         assert!(matches!(error, Err(ReadError::Archive(_))));
