@@ -548,6 +548,7 @@ fn studies_of_two_patients_never_come_into_one_series() {
             rois: 0,
             named: false,
             text: false,
+            beside: Vec::new(),
         };
         film.pages()
     ];
@@ -659,4 +660,97 @@ fn texts_in_the_corners_are_off_and_have_a_switch_of_their_own() {
     p.run_steps(3);
     settle(&mut p);
     assert!(page(app(&mut p)).form.text, "as it was chosen last");
+}
+
+#[test]
+fn all_windows_become_one_picture_which_can_be_sent_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, study) = viewed(folder.path());
+    let library = app(&mut p).library().unwrap().clone();
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 2);
+    let rows = view(app(&mut p)).unwrap().series_rows();
+    let series = rows.iter().find(|r| r.frame_count > 1).unwrap().id;
+    for tile in [0, 1] {
+        app(&mut p).with_view(id, |v, s| v.show_series(tile, series, s));
+    }
+    until(&mut p, "slices", |a| view(a).unwrap().settled());
+    p.run_steps(3);
+    capture(&mut p, false);
+    let one = page(app(&mut p)).size().pixels;
+    assert_eq!(page(app(&mut p)).windows(), Some([1, 2]));
+    let before = files(&library, study);
+    // Each choice in one line.
+    for name in [
+        "This image",
+        "All windows",
+        "This series",
+        "The whole study",
+    ] {
+        assert!(p.get_by_label(name).rect().height() < 40.0, "{name}");
+    }
+    p.get_by_label("All windows").click();
+    p.run_steps(2);
+    settle(&mut p);
+    let now = page(app(&mut p));
+    assert_eq!((now.count(), now.images()), (1, 2));
+    assert!(now.size().pixels[0] > one[0] * 3 / 2, "{:?}", now.size());
+    change(&mut p, |page, _| page.then_send = true);
+    assert_eq!(save(&mut p).unwrap().images, 1);
+    let new = new_files(&library, study, &before);
+    assert_eq!(new.len(), 1);
+    let file = &new[0].1;
+    // Nobody can measure in it, as the images have no place together.
+    for tag in [tags::IMAGE_POSITION_PATIENT, tags::PIXEL_SPACING] {
+        assert!(file.data_set().get(tag).is_none());
+    }
+    assert!(text(file, tags::DERIVATION_DESCRIPTION).contains("2 images side by side"));
+    is_complete(file);
+    // The dialog for sending has the new series and nothing else.
+    p.run_steps(3);
+    let new = page(app(&mut p)).new_series.clone();
+    assert_eq!(new.len(), 1);
+    let desk = app(&mut p).features.pacs.desk.as_ref();
+    let send = desk.and_then(|d| d.send.as_ref()).expect("the dialog");
+    assert_eq!(send.series, new);
+}
+
+#[test]
+fn finished_pages_make_room_and_choices_are_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, _) = viewed(folder.path());
+    let tabs = |p: &mut Program| -> Vec<u32> {
+        let pages = &app(p).features.movie.pages;
+        pages.keys().copied().collect()
+    };
+    let ask = |p: &mut Program| {
+        capture(p, false);
+        p.run_steps(3);
+    };
+    ask(&mut p);
+    let first = tabs(&mut p);
+    let title = page(app(&mut p)).title.clone();
+    assert!(title.starts_with("Save as DICOM  "), "{title}");
+    // Nothing was chosen in it, so the next one takes its place.
+    ask(&mut p);
+    let second = tabs(&mut p);
+    assert_eq!(second.len(), 1);
+    assert_ne!(first, second);
+    // Now something is.
+    p.set_size(eframe::egui::vec2(1600.0, 1400.0));
+    p.run_steps(3);
+    p.get_by_label("Mark the new images as key images").click();
+    p.run_steps(3);
+    ask(&mut p);
+    assert_eq!(
+        tabs(&mut p),
+        second,
+        "the same images: the page with the choice"
+    );
+    assert!(page(app(&mut p)).mark);
+    // Other images get their own page.
+    apply(&mut p, Change::GoTo(1));
+    ask(&mut p);
+    assert_eq!(tabs(&mut p).len(), 2);
+    assert!(app(&mut p).features.movie.pages[&second[0]].mark);
 }
