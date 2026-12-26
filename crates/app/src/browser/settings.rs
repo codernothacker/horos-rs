@@ -42,6 +42,8 @@ pub struct Settings {
     /// Albums with an order of their own. The others have the one above.
     pub album_orders: Vec<AlbumOrder>,
     pub rows: RowSize,
+    /// The table and the history beside it do not show how the patients are called.
+    pub hide_names: bool,
     pub panes: Panes,
     pub toolbar: crate::toolbar::Look,
     /// Albums, sources and activity at the left.
@@ -61,6 +63,7 @@ impl Default for Settings {
             descending: false,
             album_orders: Vec::new(),
             rows: RowSize::default(),
+            hide_names: false,
             panes: Panes::default(),
             toolbar: Default::default(),
             albums: true,

@@ -28,14 +28,17 @@ enum Tool {
     Modality,
     Search,
     Sources,
+    MetaData,
+    Movie,
+    Mail,
     More,
 }
 
 /// Name of the toolbar, for its sheet.
 pub const TOOLBAR: &str = "studies";
 
-/// What Horos has as well, but this program not, is not here: e-mail and the 4D viewer.
-fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
+/// The 4D viewer of Horos is the button "2D Viewer" here.
+fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 20] {
     let item = |what, key, name, place, rank, active| {
         Entry::Item(Item {
             what,
@@ -81,6 +84,9 @@ fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
         ),
         item(T::Search, "search", "Search", Place::Usual, 20, search),
         offered(T::Sources, "sources", "Albums & Sources"),
+        offered(T::MetaData, "meta-data", "Meta-Data"),
+        offered(T::Movie, "movie", "Movie"),
+        offered(T::Mail, "mail", "E-mail"),
         offered(T::More, "more", "More"),
     ]
 }
@@ -242,6 +248,25 @@ impl Browser {
                 true,
                 "Albums, Sources and Activity",
             ),
+            Tool::MetaData => (
+                "Meta-Data",
+                Icon::MetaData,
+                self.selected().len() == 1,
+                "Show what the files of the selected study say",
+            ),
+            Tool::Movie => (
+                "Movie",
+                Icon::Movie,
+                self.shown_series().is_some_and(|s| s.frame_count > 0),
+                "Save the series of the large picture as a movie",
+            ),
+            Tool::Mail => (
+                "E-mail",
+                Icon::Mail,
+                some,
+                "Send pictures of the selected studies by e-mail, without patient data unless you \
+                 want it",
+            ),
         };
         let on = tool == Tool::Sources && cx.settings.albums;
         let button = ui.add_enabled_ui(enabled, |ui| toolbar::button(ui, name, icon, on, hint));
@@ -277,6 +302,17 @@ impl Browser {
                 cx.settings.albums ^= true;
                 cx.requests.push(Request::SaveSettings);
             }
+            Tool::MetaData => {
+                if let [study] = self.selected()[..] {
+                    cx.services.ask(crate::metadata::ask(study, None));
+                }
+            }
+            Tool::Movie => {
+                if let Some(row) = self.shown_series() {
+                    cx.services.ask(crate::movie::ask(row.study, row.id));
+                }
+            }
+            Tool::Mail => cx.services.ask(crate::mail::ask(self.selected(), None)),
             Tool::Import
             | Tool::Interval
             | Tool::Modality

@@ -307,19 +307,26 @@ impl Browser {
         }
     }
 
+    /// Plays the large picture, or stops it.
+    pub(super) fn toggle_play(&mut self) {
+        self.playing = !self.playing;
+        (self.large_starts, self.large_stops) = (self.playing, !self.playing);
+    }
+
     fn large_ui(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let rect = ui.max_rect();
         ui.painter()
             .rect_filled(rect, look::radius(split::ROUND), theme::IMAGE);
         self.seen.0 = true;
         let starts = std::mem::take(&mut self.large_starts);
+        let stops = std::mem::take(&mut self.large_stops);
         let response = ui.interact(rect, ui.scope_id().with("image"), Sense::click_and_drag());
         let (gfx, settings) = (cx.gfx, cx.viewer);
         let Some(single) = self.single() else {
             return;
         };
-        if starts {
-            single.play(ui, true, settings.cine_rate);
+        if starts || stops {
+            single.play(ui, starts, settings.cine_rate);
         }
         single.ui(ui, rect, &response, gfx, settings);
         if response.double_clicked()

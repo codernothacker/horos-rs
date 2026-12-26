@@ -270,6 +270,10 @@ pub struct Browser {
     large_place: Option<(SeriesId, usize)>,
     large_starts: bool,
     playing: bool,
+    /// The large picture has to stop with the next frame.
+    large_stops: bool,
+    /// See [`Settings::hide_names`].
+    names_hidden: bool,
     /// The large picture was drawn in this frame, and in the one before.
     seen: (bool, bool),
     /// All studies of the patient that is selected.
@@ -360,6 +364,8 @@ impl Browser {
             large_place: None,
             large_starts: false,
             playing: false,
+            large_stops: false,
+            names_hidden: false,
             seen: (false, false),
             history: Vec::new(),
             finding: None,
@@ -956,6 +962,7 @@ impl Browser {
         }
         self.use_sounds(cx.settings.sounds_alike);
         self.rows = cx.settings.rows;
+        self.names_hidden = cx.settings.hide_names;
         match self.view {
             View::Patients => {
                 self.filter_bar(ui, cx.settings);

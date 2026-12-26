@@ -2,7 +2,8 @@
 
 use super::fit::RowSize;
 use super::split::{self, PADDING};
-use super::{Browser, BrowserContext, dates, table::Reveal, words};
+use super::table::{NAME_HIDDEN, Reveal};
+use super::{Browser, BrowserContext, dates, words};
 use crate::look::{self, DIM, INK, Weight, widgets};
 use crate::pacs::distant::{self, Spot};
 use eframe::egui::{self, Color32, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
@@ -88,7 +89,12 @@ impl Browser {
         let focus = self.selection.focus().map(|f| f.1);
         let shown = focus.is_some_and(|f| rows.iter().any(|r| r.id == f));
         let name = rows.first().filter(|_| shown);
-        let name = name.map(|r| display_name(&r.patient_name));
+        let hidden = self.names_hidden;
+        let shown_name = |name: &str| match hidden {
+            true => NAME_HIDDEN.to_owned(),
+            false => display_name(name),
+        };
+        let name = name.map(|r| shown_name(&r.patient_name));
         let name = name.filter(|n| !n.trim().is_empty());
         let body = split::title(ui, rect, name.as_deref().unwrap_or("History"), "History");
         let away = &cx.distant.0;
@@ -119,7 +125,7 @@ impl Browser {
                             let on = focus == Some(rows[i].id);
                             // Of a patient with several names: whose files these are.
                             let own = &rows[i].patient_name;
-                            let own = (*own != rows[0].patient_name).then(|| display_name(own));
+                            let own = (*own != rows[0].patient_name).then(|| shown_name(own));
                             let row = history_row(ui, &rows[i], own, color_at(i), on, self.rows);
                             if row.double_clicked() {
                                 self.open(rows[i].id, None, &mut cx.requests);

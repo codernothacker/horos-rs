@@ -18,6 +18,9 @@ pub enum Icon {
     Marked(Marked),
     Report,
     Sources,
+    MetaData,
+    Movie,
+    Mail,
     More,
 }
 
@@ -243,6 +246,27 @@ impl Symbol for Icon {
                 let side = window.with_max_x(window.left() + 9.0);
                 painter.rect_filled(side.shrink(1.5), 0.0, p.color);
                 p.path(&[(-4.5, -11.0), (-4.5, 11.0)], false);
+            }
+            Self::MetaData => {
+                p.frame(0.0, 0.0, vec2(25.0, 24.0), 1.5);
+                for y in [-6.0, 0.0, 6.0] {
+                    painter.circle_filled(p.at(-7.0, y), 1.6, color);
+                    p.path(&[(-3.0, y), (8.0, y)], false);
+                }
+            }
+            Self::Movie => {
+                p.frame(0.0, 0.0, vec2(27.0, 20.0), 1.5);
+                for x in [-9.0, -3.0, 3.0, 9.0] {
+                    for y in [-6.5, 6.5] {
+                        painter.circle_filled(p.at(x, y), 1.4, color);
+                    }
+                }
+                let play = vec![p.at(-3.0, -4.0), p.at(4.5, 0.0), p.at(-3.0, 4.0)];
+                painter.add(Shape::convex_polygon(play, color, Stroke::NONE));
+            }
+            Self::Mail => {
+                p.frame(0.0, 0.0, vec2(27.0, 19.0), 1.5);
+                p.path(&[(-13.0, -8.5), (0.0, 2.0), (13.0, -8.5)], false);
             }
             Self::More => {
                 for x in [-8.0, 0.0, 8.0] {

@@ -120,11 +120,8 @@ impl Browser {
             Some(a) if a.kind == AlbumKind::Manual => format!("Album selected: {}", a.name),
             Some(a) => format!("Smart Album selected: {}", a.name),
         };
-        let mut parts = vec![format!("Local Database: {library}"), album];
-        parts.extend(conditions(&self.active_filter()).into_iter().map(|c| c.1));
-        if self.query.only.is_some() {
-            parts.push("What another program asked for".into());
-        }
+        let mut parts = Vec::new();
+        // First, as the end is cut in a narrow window.
         if let Some(total) = self.total {
             let images = self.images.filter(|_| self.counted == self.generation);
             let images = images.map_or_else(String::new, |n| {
@@ -135,6 +132,12 @@ impl Browser {
                 words::studies(total as usize)
             ));
         }
+        parts.push(album);
+        parts.extend(conditions(&self.active_filter()).into_iter().map(|c| c.1));
+        if self.query.only.is_some() {
+            parts.push("What another program asked for".into());
+        }
+        parts.push(format!("Local Database: {library}"));
         parts.join(" / ")
     }
 

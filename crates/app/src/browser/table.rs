@@ -642,6 +642,7 @@ impl Browser {
         let report = cx.reports.of(row);
         let cell = |p: &Place| match p.column {
             Column::Report => report.to_owned(),
+            Column::Name if self.names_hidden => NAME_HIDDEN.to_owned(),
             _ => (p.info.text)(row),
         };
         let cells: Vec<String> = input.places.iter().map(cell).collect();
@@ -1021,7 +1022,11 @@ impl Browser {
             if pressed(Modifiers::COMMAND, Key::Space) {
                 self.toggle(index, study);
             } else if pressed(Modifiers::NONE, Key::Space) {
-                self.select(index, study);
+                // As in Horos, once it is selected.
+                match self.selection.ids() == [study] {
+                    true => self.toggle_play(),
+                    false => self.select(index, study),
+                }
             }
         }
         if self.view == View::Patients {
@@ -1043,7 +1048,8 @@ impl Browser {
                 }
             }
         }
-        if pressed(Modifiers::NONE, Key::Delete) {
+        // Both, as in Horos. It asks before anything is deleted.
+        if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             match self.on_series {
                 Some(_) => self.ask_delete_series(),
                 None => self.ask_delete(),
@@ -1122,6 +1128,8 @@ impl Browser {
         }
     }
 }
+
+pub(super) const NAME_HIDDEN: &str = "Name hidden";
 
 pub(super) fn focus_id() -> egui::Id {
     egui::Id::unique("list-of-studies")

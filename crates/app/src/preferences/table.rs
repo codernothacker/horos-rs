@@ -258,6 +258,9 @@ pub static ENTRIES: &[Entry] = &[
         browser.clean.keep_commented),
     switch!(List, "Find patient names that sound alike", "soundex search spelling phonetic",
         "Meier finds Mayer and Maier too.", browser.sounds_alike),
+    switch!(List, "Hide the names in the table of studies", "patient name demonstration",
+        "In the table and in the history beside it. The Patients view, menus, questions and opened \
+         studies still show them.", browser.hide_names),
     entry(Section::List, "Make comments of these fields", "autofill automatic comments tags",
         "When files are imported. A comment that somebody has written stays.",
         What::Fields(|s| &mut s.browser.comments.fields)),

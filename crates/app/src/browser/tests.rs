@@ -1889,3 +1889,36 @@ fn comments_and_status_are_changed_in_the_list() {
     p.run_steps(2);
     assert!(app(&mut p).browser.dialog.is_some());
 }
+
+#[test]
+fn space_plays_and_backspace_asks_to_delete() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    click_row(&mut p, 1, NONE);
+    idle(&mut p);
+    p.key_press(Key::Space);
+    p.run_steps(2);
+    assert!(app(&mut p).browser.playing);
+    p.key_press(Key::Space);
+    p.run_steps(2);
+    assert!(!app(&mut p).browser.playing);
+    p.key_press(Key::Backspace);
+    until(&mut p, "question", |a| a.browser.dialog.is_some());
+    assert_eq!(total(&mut p), 2);
+}
+
+#[test]
+fn names_can_be_hidden_in_the_table() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    click_row(&mut p, 0, NONE);
+    idle(&mut p);
+    let name = app(&mut p).browser.row(0).unwrap().patient_name.clone();
+    let name = viewer_library::display_name(&name);
+    p.run_steps(2);
+    assert!(p.query_all_by_label_contains(&name).next().is_some());
+    app(&mut p).settings_mut().browser.hide_names = true;
+    p.run_steps(3);
+    assert!(p.query_all_by_label_contains(&name).next().is_none());
+    assert_eq!(p.query_all_by_label_contains("Name hidden, ").count(), 2);
+}
