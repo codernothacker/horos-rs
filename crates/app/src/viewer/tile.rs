@@ -795,6 +795,8 @@ impl Content {
             let frame = cell.original()?;
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
             canvas.shades = Some(Shades::of(&viewport));
+            let over = cell.slice().filter(|_| !self.is_joined());
+            canvas.fused = over.and_then(super::fusion::Slice::fused);
             canvas.room = self.free.intersect(rect);
             canvas.texts = cell.written.iter().map(|w| w.1).collect();
             Some(canvas)

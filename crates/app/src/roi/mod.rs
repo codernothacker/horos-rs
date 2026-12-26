@@ -28,6 +28,7 @@ pub mod copies;
 mod copies_tests;
 pub mod derived;
 mod floating;
+mod fused;
 mod graphs;
 #[cfg(test)]
 mod graphs_tests;
@@ -80,6 +81,7 @@ pub use by_hand::Calibration;
 pub use by_hand::{AsOf, Book, adjustment, back_up, revision};
 pub use canvas::Canvas;
 pub use commands::in_menu;
+pub use fused::Fused;
 pub use graphs::Kind as GraphKind;
 pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
@@ -242,6 +244,7 @@ pub struct Rois {
     texts: HashMap<RoiId, (Arc<Roi>, Vec<String>)>,
     /// The same on thick images. These are never saved.
     slabs: slab::Texts,
+    fused: fused::Texts,
 
     /// What the newest version has.
     saved: Content,
@@ -381,6 +384,7 @@ impl Rois {
             unreadable: HashMap::new(),
             texts: HashMap::new(),
             slabs: slab::Texts::default(),
+            fused: fused::Texts::default(),
             saved: Content::default(),
             seen: None,
             unsaved: false,
@@ -614,6 +618,7 @@ impl Rois {
         self.unreadable.clear();
         self.texts.clear();
         self.slabs.clear();
+        self.fused.clear();
         self.rows = list::Rows::default();
         self.forget_volume();
         if let Some(worker) = &self.worker {
@@ -1137,6 +1142,21 @@ impl Rois {
         if let Some(lines) = self.slabs.lines(id, roi, facts, &on.frame) {
             return lines;
         }
+        let mut lines = self.own_text_of(id, roi, facts, on);
+        if let Some(over) = &on.fused {
+            lines.extend(self.fused.lines(id, roi, over));
+        }
+        lines
+    }
+
+    /// Of the image alone, without what lies over it.
+    fn own_text_of(
+        &mut self,
+        id: RoiId,
+        roi: &Arc<Roi>,
+        facts: &Facts,
+        on: &Canvas,
+    ) -> Vec<String> {
         if let Some((of, lines)) = self.texts.get(&id)
             && Arc::ptr_eq(of, roi)
         {

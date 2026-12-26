@@ -1,5 +1,6 @@
 //! An image on the screen, as the ROI tools see it.
 
+use super::fused::Fused;
 use super::images::Place;
 use crate::viewer::Shades;
 use eframe::egui::{Pos2, Rect, vec2};
@@ -23,6 +24,8 @@ pub struct Canvas {
     pub texts: Vec<Rect>,
     /// How its values become grey or colours, for a layer of them.
     pub shades: Option<Shades>,
+    /// The series that lies over it.
+    pub fused: Option<Fused>,
     view: ViewTransform,
     /// In screen pixels.
     size: [f64; 2],
@@ -47,6 +50,7 @@ impl Canvas {
             room: rect,
             texts: Vec::new(),
             shades: None,
+            fused: None,
             view,
             size,
             density,

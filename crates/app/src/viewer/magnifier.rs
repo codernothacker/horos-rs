@@ -137,8 +137,11 @@ impl Content {
         let canvas = images.iter().position(|c| c.rect == image);
         let canvas = canvas.map(|i| images.swap_remove(i));
         let view = viewport.view()?;
-        let canvas =
-            canvas.map(|c| Canvas::new(c.place, c.frame, lens, view, [width, height], scale));
+        let canvas = canvas.map(|c| {
+            let mut large = Canvas::new(c.place, c.frame, lens, view, [width, height], scale);
+            large.fused = c.fused;
+            large
+        });
         self.lens = Some(Lens {
             cell: at,
             rect: lens,

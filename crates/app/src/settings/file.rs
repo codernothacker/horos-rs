@@ -88,6 +88,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("viewer.pet.on_top", Listed, ""),
     ("viewer.pet.opacity", Listed, ""),
     ("viewer.pet.fixed_minimum", Listed, ""),
+    ("viewer.pet.fuse", Listed, ""),
     ("viewer.scout", Listed, ""),
     ("viewer.use_voi_lut", Listed, ""),
     ("viewer.magnifier.factor", Listed, ""),

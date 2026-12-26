@@ -711,6 +711,11 @@ impl Rois {
             } else if let Some(result) = self.stats_of(*id, roi) {
                 let known = values::Pixels::Known(result);
                 lines.extend(values::statistics(roi, facts, known));
+                let shown = self.on_screen.iter().map(|c| &c.1);
+                let over = shown
+                    .filter(|c| c.key == key)
+                    .find_map(|c| c.fused.as_ref());
+                lines.extend(over.into_iter().flat_map(|o| o.lines(roi)));
             }
             Some(lines.join("\n"))
         };

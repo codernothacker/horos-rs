@@ -998,6 +998,7 @@ impl StudyView {
         }
         self.begin_pets(&cx.settings.pet);
         self.follow_protocol(cx);
+        self.fuse_as_hung(cx.settings.pet.fuse, cx.services);
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
             self.keys(ui, cx);

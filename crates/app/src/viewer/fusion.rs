@@ -11,6 +11,7 @@ use crate::mpr::look::{
     Look, SavedLook, first_opacity, is_pet_over_ct, notes, opacity_text, reading, short_notes,
     unit_of,
 };
+use crate::roi::Fused;
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Ui, Vec2};
@@ -337,6 +338,12 @@ impl Slice {
         }
     }
 
+    /// For the ROIs on the image.
+    pub fn fused(&self) -> Option<Fused> {
+        let seen = matches!(self.laid(), Laid::Shown | Laid::Despite(_));
+        Some(Fused::new(&self.volume, self.plane.filter(|_| seen)?))
+    }
+
     /// The value at a pixel of the image.
     fn reading(&self, pixel: [f64; 2]) -> Option<String> {
         if !matches!(self.laid(), Laid::Shown | Laid::Despite(_)) {
@@ -587,6 +594,42 @@ impl StudyView {
         }
         if let Some(content) = self.tiles.get_mut(tile).and_then(Tile::content_mut) {
             content.over = Some(over);
+        }
+    }
+
+    /// Lays the PET over the CT that it hangs beside, when both are there and the files say that
+    /// they fit. Nothing is asked and nothing is said otherwise.
+    pub(super) fn fuse_as_hung(&mut self, on: bool, services: Services) {
+        let Some([ct, pet]) = self.hung.to_fuse.filter(|_| self.reading.is_none()) else {
+            return;
+        };
+        let tile = |id| self.tiles.iter().position(|t| t.series() == Some(id));
+        let (Some(below), Some(above)) = (tile(ct), tile(pet)) else {
+            // Another series was put there.
+            self.hung.to_fuse = None;
+            return;
+        };
+        let content = |i: usize| self.tiles[i].content().filter(|c| c.is_placed());
+        let (Some(a), Some(b)) = (content(below), content(above)) else {
+            return;
+        };
+        let geometry = [a, b].map(|c| c.series.geometry());
+        let normals = geometry.each_ref().map(|g| {
+            let mut slices = g.slices.iter().flatten();
+            slices.next().map(viewer_engine::Slice::normal)
+        });
+        let parallel = match normals {
+            [Some(a), Some(b)] => {
+                let along: f64 = a.iter().zip(b).map(|(a, b)| a * b).sum();
+                along.abs() > 0.99
+            }
+            _ => false,
+        };
+        let one_space = SpaceRules::default().check(&geometry[0], &geometry[1]);
+        let free = a.over().is_none();
+        self.hung.to_fuse = None;
+        if on && free && parallel && one_space.is_ok() {
+            self.fuse(below, pet, services);
         }
     }
 

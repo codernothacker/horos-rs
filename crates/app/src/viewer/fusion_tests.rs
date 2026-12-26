@@ -19,6 +19,7 @@ use viewer_mpr::View;
 fn program(folder: &Path) -> Program {
     let mut p = with_data(folder, data::STUDIES, data::make);
     app(&mut p).report = None;
+    app(&mut p).settings_mut().viewer.pet.fuse = false;
     open(&mut p, "EX-3001");
     let a = app(&mut p);
     let id = view(a).unwrap().id;
@@ -428,4 +429,75 @@ fn a_protocol_begins_with_its_window_in_suv() {
         ("PET no weight", false),
     ];
     assert_eq!(seen, wanted.map(|(name, is_it)| (name.to_owned(), is_it)));
+}
+
+/// As "AUTOMATIC FUSE" does it, and the values of an ROI on the CT are those of the PET too.
+#[test]
+fn a_pet_ct_opens_fused_and_an_roi_on_the_ct_has_the_uptake() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), data::STUDIES, data::make);
+    app(&mut p).report = None;
+    let over = |p: &mut Program| {
+        let tiles = study(p).tiles().iter();
+        let names = tiles.map(|t| {
+            let c = t.content().unwrap();
+            (c.row.modality.clone(), c.over().map(|o| o.name()))
+        });
+        names.collect::<Vec<_>>()
+    };
+    open(&mut p, "EX-3001");
+    until(&mut p, "fusion", |a| {
+        let v = view(a).unwrap();
+        let first = v.tiles()[0].content();
+        v.settled() && first.is_some_and(|c| c.over().is_some_and(|o| o.settled()))
+    });
+    let found = over(&mut p);
+    assert_eq!(found[0].0, "CT");
+    assert!(
+        found[0].1.as_ref().is_some_and(|n| n.contains("PET")),
+        "{found:?}"
+    );
+    assert_eq!(found[1], ("PT".to_owned(), None));
+
+    // Around the hot sphere, which has a radius of 12 mm and an even uptake.
+    go_to(&mut p, HOT[2]);
+    let header = study(&mut p).active().unwrap().header().unwrap();
+    let plane = header.geometry.unwrap();
+    let (x, y, _) = plane.patient_to_pixel(HOT);
+    let r = 6.0 / plane.col_spacing;
+    study(&mut p)
+        .rois_mut()
+        .set_tool(Some(viewer_roi_tools::Tool::Rect));
+    until(&mut p, "description", |a| {
+        let a = view(a).unwrap().rois();
+        a.is_described(0)
+    });
+    study(&mut p)
+        .rois_mut()
+        .draw(
+            0,
+            viewer_roi_tools::Tool::Rect,
+            &[[x - r, y - r], [x + r, y + r]],
+            false,
+        )
+        .unwrap();
+    let wanted = format!("PT max {HOT_SUV:.2} ");
+    until(&mut p, "values", |a| {
+        let labels = view(a).unwrap().rois().labels();
+        let mut lines = labels.iter().flat_map(|l| &l.lines);
+        lines.any(|l| l.starts_with(&wanted))
+    });
+
+    // Without the setting nothing is laid over anything.
+    app(&mut p).settings_mut().viewer.pet.fuse = false;
+    let (v, row) = (study(&mut p).id, study(&mut p).study);
+    app(&mut p).close_view(v);
+    app(&mut p).open(row, None);
+    settle(&mut p);
+    until(&mut p, "places", |a| {
+        let mut all = view(a).unwrap().tiles().iter().filter_map(Tile::content);
+        all.all(super::Content::is_placed)
+    });
+    p.run_steps(4);
+    assert!(over(&mut p).iter().all(|o| o.1.is_none()));
 }

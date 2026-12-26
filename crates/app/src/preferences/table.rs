@@ -302,6 +302,8 @@ pub static ENTRIES: &[Entry] = &[
         viewer.pet.on_top),
     table!("Opacity of PET over other images", "fusion blending transparency table", OPACITIES,
         viewer.pet.opacity),
+    switch!(Images, "A PET/CT opens with the PET over the CT", "fusion automatic fuse blend",
+        "Where the files say that both lie in one space.", viewer.pet.fuse),
     switch!(Images, "Lines where the active image cuts the others", "reference cross", "",
         viewer.reference_lines),
     switch!(Images, "Lines of its first and last image too", "reference", "",

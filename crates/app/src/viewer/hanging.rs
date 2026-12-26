@@ -84,6 +84,9 @@ pub(super) struct Hung {
     /// Nobody asks for an earlier study beside this one.
     alone: bool,
     came_along: bool,
+    pub sides: Sides,
+    /// A CT and the PET that is laid over it as soon as both are there.
+    pub to_fuse: Option<[SeriesId; 2]>,
     /// The question for an earlier study whose answer counts.
     looking: Option<u64>,
 }
@@ -187,6 +190,14 @@ impl StudyView {
             self.hung.begin.push((id, place.tiling, window));
             self.show_series(i, id, services);
         }
+        let hung = |modality: &str| {
+            let mut all = hanging.viewports.iter().filter_map(|v| v.series);
+            all.find(|s| series[*s].modality.as_deref() == Some(modality))
+        };
+        let pet_ct = ["PT", "CT"].map(String::from);
+        let pet_ct = pet_ct.iter().all(|m| protocol.modalities.contains(m));
+        let pair = hung("CT").zip(hung("PT")).filter(|_| pet_ct);
+        self.hung.to_fuse = pair.map(|(ct, pet)| [ids[ct], ids[pet]]);
         let first = self.tiles.iter().position(|t| t.series().is_some());
         self.active = first.unwrap_or(0);
         self.hung.name = Some(protocol.name.clone());
