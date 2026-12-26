@@ -422,6 +422,8 @@ impl Browser {
     pub(super) fn active_filter(&self) -> StudyFilter {
         let mut filter = self.query.filter.clone();
         filter.sounds_alike |= self.sounds && self.asks_for_name();
+        // An album that is made of it says so as well.
+        filter.all_texts = !filter.text.trim().is_empty();
         filter
     }
 

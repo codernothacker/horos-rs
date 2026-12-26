@@ -46,6 +46,45 @@ fn three() -> Setup {
 }
 
 #[test]
+fn a_search_looks_into_all_texts() {
+    let t = Setup::new();
+    let file = Dicom::new(1, 1, 1)
+        .set(0x0008, 0x0005, "CS", "ISO_IR 192")
+        .set(0x0008, 0x0090, "PN", "Übermann^Otto")
+        .set(0x0008, 0x1050, "PN", "Weber^Eva")
+        .set(0x0008, 0x0080, "LO", "Klinik am See")
+        .set(0x0020, 0x0010, "SH", "ST-55")
+        .set(0x0008, 0x0060, "CS", "MR");
+    t.add("1", &file);
+    t.add("2", &Dicom::new(2, 1, 1));
+    t.import();
+    let id = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    let id = id.iter().find(|r| r.study_id == "ST-55").unwrap().id;
+    t.library.set_more_comment(id, 3, "Zweitmeinung").unwrap();
+    let all = |s: &str| StudyFilter {
+        all_texts: true,
+        ..text(s)
+    };
+    for (words, wide, narrow) in [
+        ("ubermann", 1, 0),
+        ("WEBER", 1, 0),
+        ("klinik see", 1, 0),
+        ("st-55", 1, 0),
+        ("mr", 1, 0),
+        // A part of a modality is none.
+        ("m weber", 1, 0),
+        ("zweitmein", 1, 0),
+        ("weber nobody", 0, 0),
+    ] {
+        assert_eq!(find(&t.library, all(words)), wide, "{words}");
+        // Albums that were made before find what they did.
+        assert_eq!(find(&t.library, text(words)), narrow, "{words}");
+    }
+    let stored = serde_json::to_string(&text("weber")).unwrap();
+    assert!(!stored.contains("all_texts"));
+}
+
+#[test]
 fn the_first_with_a_name_is_found_in_every_order() {
     let t = three();
     let query = StudyQuery::default();

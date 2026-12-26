@@ -85,6 +85,10 @@ fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
     ]
 }
 
+/// Where the words of a search are looked for.
+const SEARCHED: &str = "Patient name and ID, accession number, description, comments, physicians, \
+    institution, study ID, and modality as a whole word";
+
 impl Browser {
     /// What is sent to a node: the lines of series can be what is selected.
     pub fn sending(&self) -> Command {
@@ -455,6 +459,7 @@ impl Browser {
             if field.changed() {
                 self.search(&text);
             }
+            field.on_hover_text(SEARCHED);
             ui.add_enabled_ui(!text.is_empty(), |ui| {
                 if toolbar::cell(ui, theme::Close, false, "Clear search").clicked() {
                     self.search("");

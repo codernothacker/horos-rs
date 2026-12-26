@@ -205,7 +205,10 @@ impl FilterForm {
     pub fn clear(&mut self, field: Field) {
         let f = &mut self.plain;
         match field {
-            Field::Text => f.text.clear(),
+            Field::Text => {
+                f.text.clear();
+                f.all_texts = false;
+            }
             Field::Name => f.patient_name.clear(),
             Field::Id => f.patient_id.clear(),
             Field::Accession => f.accession_number.clear(),
@@ -355,6 +358,8 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
         has_key_images,
         locked,
         sounds_alike,
+        // Where else the text is looked for. It is in the line of the text.
+        all_texts: _,
     } = f;
     let mut all = Vec::new();
     for (field, name, value) in [
@@ -658,6 +663,7 @@ mod tests {
             has_key_images: Some(false),
             locked: Some(true),
             sounds_alike: false,
+            all_texts: true,
         }
     }
 

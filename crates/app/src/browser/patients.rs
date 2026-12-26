@@ -365,6 +365,7 @@ impl Browser {
         if !filter.sounds_alike {
             // It is in the box above.
             filter.text.clear();
+            filter.all_texts = false;
         }
         if self.interval().is_some() {
             filter.study_date = None;
