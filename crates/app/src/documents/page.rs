@@ -1,22 +1,24 @@
 //! A document to read: its lines below each other, as wide as a page, and what it is above
 //! them.
 
-use super::work::{Papers, Read, Row, Way};
-use super::{Answer, Step, work};
+use super::work::{Papers, Read, Row, Way, What};
+use super::{Answer, How, Step, work};
 use crate::feature::{FeatureContext, Request};
 use crate::look::{self, DIM, Glyph, INK, Size, Weight, widgets as shapes};
 use crate::pacs::widgets;
+use crate::report::pages::{self, Drawn};
+use crate::shell::Opener;
 use crate::tasks::Post;
 use crate::theme;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, CursorIcon, Id, Label, Layout, Margin, Rect, ScrollArea, Sense, Ui, UiBuilder,
-    WidgetInfo, pos2, vec2,
+    self, Align, CursorIcon, Id, Label, Layout, Margin, Rect, ScrollArea, Sense, TextureHandle, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use viewer_dicom_core::{HIDDEN, LineKind, NOBODY, Whose};
-use viewer_library::{SeriesId, StudyId};
+use viewer_library::{Library, SeriesId, StudyId};
 
 /// Lines are not longer than what is good to read.
 const WIDE: f32 = 780.0;
@@ -41,6 +43,24 @@ struct Tops {
     at: Vec<f32>,
 }
 
+/// The pages of a PDF, one at a time.
+#[derive(Default)]
+struct Sheet {
+    at: usize,
+    /// 0 as long as they were not counted.
+    count: usize,
+    picture: Option<Result<TextureHandle, String>>,
+    drawing: bool,
+}
+
+/// What is said about a copy, or asked before another program gets one.
+#[derive(Default)]
+pub struct Copying {
+    pub asks: bool,
+    runs: bool,
+    said: Option<Result<String, String>>,
+}
+
 pub struct DocumentPage {
     tab: u32,
     pub study: StudyId,
@@ -54,6 +74,8 @@ pub struct DocumentPage {
     pub read: Option<Result<Arc<Read>, String>>,
     reading: Option<(usize, Arc<AtomicBool>)>,
     tops: Tops,
+    sheet: Sheet,
+    pub copying: Copying,
     /// Where the next frame begins.
     scroll: Option<f32>,
 }
@@ -77,6 +99,8 @@ impl DocumentPage {
             read: None,
             reading: None,
             tops: Tops::default(),
+            sheet: Sheet::default(),
+            copying: Copying::default(),
             scroll: Some(0.0),
         }
     }
@@ -89,10 +113,13 @@ impl DocumentPage {
 
     pub fn settled(&self) -> bool {
         let measured = match &self.read {
-            Some(Ok(read)) => self.tops.at.len() > read.rows.len(),
+            Some(Ok(read)) => match &read.what {
+                What::Text { rows, .. } => self.tops.at.len() > rows.len(),
+                What::Pdf { .. } => self.sheet.picture.is_some(),
+            },
             _ => true,
         };
-        self.papers.is_some() && self.reading.is_none() && measured
+        self.papers.is_some() && self.reading.is_none() && measured && !self.copying.runs
     }
 
     pub fn state(&self) -> String {
@@ -125,13 +152,44 @@ impl DocumentPage {
 
     /// The lines of the document as they are drawn.
     pub fn rows(&self) -> &[Row] {
-        match &self.read {
-            Some(Ok(read)) => &read.rows,
+        match self.shown() {
+            Some(What::Text { rows, .. }) => rows,
             _ => &[],
         }
     }
 
-    pub fn receive(&mut self, step: Step) {
+    fn shown(&self) -> Option<&What> {
+        self.read.as_ref()?.as_ref().ok().map(|r| &r.what)
+    }
+
+    pub fn title(&self) -> &str {
+        match self.shown() {
+            Some(What::Text { report, .. }) => &report.title,
+            Some(What::Pdf { title, .. }) => title,
+            None => "Document",
+        }
+    }
+
+    /// The PDF that is shown.
+    pub fn pdf(&self) -> Option<Arc<Vec<u8>>> {
+        match self.shown()? {
+            What::Pdf { pdf, .. } => Some(Arc::clone(pdf)),
+            What::Text { .. } => None,
+        }
+    }
+
+    /// Of a PDF, 0 as long as they were not counted.
+    pub fn pages(&self) -> usize {
+        self.sheet.count
+    }
+
+    /// Why the page of a PDF cannot be shown here.
+    pub fn no_picture(&self) -> Option<&str> {
+        let picture = self.sheet.picture.as_ref()?;
+        picture.as_ref().err().map(String::as_str)
+    }
+
+    pub fn receive(&mut self, step: Step, ctx: &egui::Context) {
         match step {
             Step::Papers(found) => {
                 if let Ok(papers) = &found {
@@ -147,9 +205,31 @@ impl DocumentPage {
                 if self.reading.as_ref().is_some_and(|r| r.0 == at) {
                     self.reading = None;
                     self.read = Some(read);
-                    self.tops = Tops::default();
+                    (self.tops, self.sheet) = (Tops::default(), Sheet::default());
+                    self.copying = Copying::default();
                     self.scroll = Some(0.0);
                 }
+            }
+            Step::Drawn(pdf, drawn) => {
+                // Not one that was shown before.
+                if self.pdf().is_some_and(|now| Arc::ptr_eq(&now, &pdf)) {
+                    self.sheet.drawing = false;
+                    self.sheet.picture = Some(drawn.map(
+                        |Drawn {
+                             page,
+                             pages,
+                             picture,
+                         }| {
+                            (self.sheet.at, self.sheet.count) = (page, pages);
+                            let options = egui::TextureOptions::LINEAR;
+                            ctx.load_texture("document-page", picture, options)
+                        },
+                    ));
+                }
+            }
+            Step::Copied(done) => {
+                self.copying.runs = false;
+                self.copying.said = done.transpose();
             }
         }
     }
@@ -164,6 +244,20 @@ impl DocumentPage {
             };
             if let Err(e) = cx.services.tasks.detached("documents", work) {
                 self.papers = Some(Err(e));
+            }
+            return;
+        }
+        if let Some(pdf) = self.pdf()
+            && self.sheet.picture.is_none()
+            && !std::mem::replace(&mut self.sheet.drawing, true)
+        {
+            let at = self.sheet.at;
+            let work = move |_: &_| {
+                let drawn = pages::draw(&pdf, at, crate::report::WIDTH);
+                post.send(Answer(tab, Step::Drawn(pdf, drawn)));
+            };
+            if let Err(e) = cx.services.tasks.detached("document-page", work) {
+                self.sheet.picture = Some(Err(e));
             }
             return;
         }
@@ -200,6 +294,59 @@ impl DocumentPage {
         }
     }
 
+    /// Another page of a PDF.
+    pub fn turn(&mut self, to: usize) {
+        if to < self.sheet.count && !self.sheet.drawing {
+            (self.sheet.at, self.sheet.picture) = (to, None);
+            self.scroll = Some(0.0);
+        }
+    }
+
+    /// Gives a copy of the PDF to `to`, on another thread.
+    fn copy(
+        &mut self,
+        cx: &FeatureContext,
+        to: impl FnOnce(&Library, &[u8]) -> Result<Option<String>, String> + Send + 'static,
+    ) {
+        let Some(pdf) = self.pdf().filter(|_| !self.copying.runs) else {
+            return;
+        };
+        self.copying = Copying {
+            runs: true,
+            ..Copying::default()
+        };
+        let (tab, post) = (self.tab, self.post.clone());
+        let library = cx.services.library.clone();
+        let work = move |_: &_| post.send(Answer(tab, Step::Copied(to(&library, &pdf))));
+        if let Err(e) = cx.services.tasks.detached("document-copy", work) {
+            self.copying = Copying {
+                said: Some(Err(e)),
+                ..Copying::default()
+            };
+        }
+    }
+
+    /// In a file that the user chooses.
+    pub fn save(&mut self, pick: super::Pick, cx: &FeatureContext) {
+        // The dialog is made on this thread, as macOS demands, and awaited on another one.
+        let file = pick();
+        self.copy(cx, move |library, pdf| match pollster::block_on(file) {
+            Some(path) => work::save(library, pdf, &path).map(|()| Some("Saved.".into())),
+            None => Ok(None),
+        });
+    }
+
+    /// After the question.
+    pub fn open_elsewhere(&mut self, open: Opener, cx: &FeatureContext) {
+        self.copy(cx, move |library, pdf| {
+            let folder = library.root().join(crate::report::WORK);
+            let copy = crate::report::work::write_to_look(pdf, &folder)?;
+            let mut asks = false;
+            open(&copy, &mut || asks = true)?;
+            Ok(asks.then(|| crate::shell::ASKS.into()))
+        });
+    }
+
     /// The first one of a series, when the page is asked for again.
     pub fn show(&mut self, series: Option<SeriesId>) {
         let find = |p: &Papers| p.all.iter().position(|p| Some(p.series) == series);
@@ -223,7 +370,7 @@ impl DocumentPage {
 
     // Drawing
 
-    pub fn ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
+    pub fn ui(&mut self, ui: &mut Ui, how: How, cx: &mut FeatureContext) {
         widgets::page(ui, cx.own_window, |ui| {
             widgets::page_look(ui);
             let size = Size::of(ui.ctx().content_rect().size());
@@ -231,24 +378,33 @@ impl DocumentPage {
             egui::Panel::top(Id::unique(("document-bar", self.tab)))
                 .frame(frame)
                 .show_separator_line(false)
-                .show(ui, |ui| {
-                    self.bar(ui, size, cx.settings.viewer.hide_identity)
-                });
+                .show(ui, |ui| self.bar(ui, size, how, cx));
             egui::CentralPanel::no_frame().show(ui, |ui| self.body(ui, cx));
         });
     }
 
-    fn bar(&mut self, ui: &mut Ui, size: Size, hide_name: bool) {
+    fn bar(&mut self, ui: &mut Ui, size: Size, how: How, cx: &FeatureContext) {
         let count = self.count();
-        let mut go = None;
+        let (mut go, mut save, mut ask) = (None, false, false);
+        let free = !self.copying.runs;
+        let hide_name = cx.settings.viewer.hide_identity;
         let all = self.list().map_or(&[][..], |p| &p.all);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(Ok(read)) = &self.read {
-                    let copy = shapes::pill(ui, size, None, "Copy text");
-                    if copy.on_hover_text("All of the document").clicked() {
-                        ui.ctx().copy_text(read.report.text(hide_name));
+                match self.shown() {
+                    Some(What::Text { report, .. }) => {
+                        let copy = shapes::pill(ui, size, None, "Copy text");
+                        if copy.on_hover_text("All of the document").clicked() {
+                            ui.ctx().copy_text(report.text(hide_name));
+                        }
                     }
+                    Some(What::Pdf { .. }) => {
+                        ui.add_enabled_ui(free, |ui| {
+                            save = shapes::pill(ui, size, None, "Save PDF\u{2026}").clicked();
+                            ask = shapes::pill(ui, size, None, "Open elsewhere\u{2026}").clicked();
+                        });
+                    }
+                    None => {}
                 }
                 if count > 1 {
                     let words = format!("{} of {count}", self.at + 1);
@@ -269,13 +425,9 @@ impl DocumentPage {
                     ui.label(words);
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    let title = match &self.read {
-                        Some(Ok(read)) => read.report.title.as_str(),
-                        _ => "Document",
-                    };
-                    ui.add(Label::new(egui::RichText::new(title).heading()).truncate());
+                    ui.add(Label::new(egui::RichText::new(self.title()).heading()).truncate());
                     if let Some(Ok(read)) = &self.read {
-                        whose(ui, &read.report.whose, hide_name);
+                        whose(ui, &read.whose, hide_name);
                     }
                 });
             });
@@ -283,22 +435,123 @@ impl DocumentPage {
         if let Some(at) = go {
             self.go_to(at);
         }
+        if save {
+            self.save(how.pick, cx);
+        }
+        if ask {
+            self.copying.asks = true;
+        }
+        self.copying_ui(ui, how, cx);
         if let Some(Ok(read)) = &self.read {
             if let Some(listed) = &read.in_list {
-                ui.colored_label(theme::WARN, other(&read.report.whose, listed, hide_name));
+                ui.colored_label(theme::WARN, other(&read.whose, listed, hide_name));
             }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                for open in &read.report.open {
-                    ui.colored_label(theme::WARN, open);
-                }
-                for state in &read.report.state {
-                    ui.colored_label(DIM, state);
+                if let What::Text { report, .. } = &read.what {
+                    for open in &report.open {
+                        ui.colored_label(theme::WARN, open);
+                    }
+                    for state in &report.state {
+                        ui.colored_label(DIM, state);
+                    }
                 }
                 if self.list().is_some_and(|p| p.cut) {
                     ui.colored_label(theme::WARN, "More documents of the study are not listed");
                 }
             });
+        }
+    }
+
+    fn copying_ui(&mut self, ui: &mut Ui, how: How, cx: &FeatureContext) {
+        match &self.copying.said {
+            Some(Ok(text)) => {
+                ui.colored_label(DIM, text);
+            }
+            Some(Err(why)) => {
+                ui.colored_label(theme::ERROR, why);
+            }
+            None => {}
+        }
+        if !self.copying.asks {
+            return;
+        }
+        let mut open = false;
+        widgets::part().show(ui, |ui| {
+            widgets::title(ui, "Open the PDF in another program?");
+            ui.label(
+                "The program that this computer has for PDF files gets a copy. The file came with \
+                 the study and nobody has checked it, and that program may keep its name or what \
+                 is in it.",
+            );
+            ui.horizontal(|ui| {
+                open = ui.button("Open a copy").clicked();
+                if ui.button("Cancel").clicked() {
+                    self.copying.asks = false;
+                }
+            });
+        });
+        if open {
+            self.open_elsewhere(how.open, cx);
+        }
+    }
+
+    /// One page of a PDF, and the way to the others.
+    fn sheet_ui(&mut self, ui: &mut Ui) {
+        let Sheet { at, count, .. } = self.sheet;
+        let mut to = None;
+        if count > 1 {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                let free = !self.sheet.drawing;
+                let mut button = |name: &str, on: bool, page: usize| {
+                    if ui
+                        .add_enabled(on && free, egui::Button::new(name))
+                        .clicked()
+                    {
+                        to = Some(page);
+                    }
+                };
+                button("Previous page", at > 0, at.saturating_sub(1));
+                button("Next page", at + 1 < count, at + 1);
+                ui.colored_label(DIM, format!("Page {} of {count}", at + 1));
+            });
+            ui.add_space(8.0);
+        }
+        let rect = ui.available_rect_before_wrap();
+        match &self.sheet.picture {
+            None => theme::notice(ui, rect, "Drawing the page", "", DIM),
+            Some(Err(why)) => {
+                let title = "The page is not shown here";
+                let more = format!(
+                    "{why} \u{201c}Save PDF\u{201d} makes a copy, and \u{201c}Open \
+                     elsewhere\u{201d} shows it in the program for PDF files."
+                );
+                theme::notice(ui, rect, title, &more, theme::WARN);
+            }
+            Some(Ok(texture)) => {
+                let mut area = ScrollArea::vertical()
+                    .id_salt(("sheet", self.tab))
+                    .auto_shrink(false);
+                if let Some(to) = self.scroll.take() {
+                    area = area.vertical_scroll_offset(to);
+                }
+                area.show(ui, |ui| {
+                    let size = texture.resolution_vec2();
+                    let width = (ui.available_width() - 48.0).clamp(120.0, 1000.0);
+                    let size = size * (width / size.x.max(1.0));
+                    ui.vertical_centered(|ui| {
+                        let image = egui::Image::new((texture.id(), size));
+                        let text = format!("Page {} of the document", at + 1);
+                        ui.add(image).widget_info(|| {
+                            WidgetInfo::labeled(egui::Role::Image, true, text.as_str())
+                        });
+                    });
+                });
+            }
+        }
+        if let Some(to) = to {
+            self.turn(to);
         }
     }
 
@@ -309,11 +562,14 @@ impl DocumentPage {
                 return theme::notice(ui, rect, "The document cannot be read", e, theme::ERROR);
             }
             (Some(Ok(papers)), _) if papers.all.is_empty() => {
-                let more = "PDFs of the study are in \u{201c}Reports\u{201d}.";
-                return theme::notice(ui, rect, "The study has no text document", more, DIM);
+                let more = "There is no structured report and no PDF in it.";
+                return theme::notice(ui, rect, "The study has no document", more, DIM);
             }
             (_, Some(Ok(read))) => Arc::clone(read),
             _ => return theme::notice(ui, rect, "Reading the document", "", DIM),
+        };
+        let What::Text { rows, cut, .. } = &read.what else {
+            return self.sheet_ui(ui);
         };
         let mut area = ScrollArea::vertical()
             .id_salt(("document", self.tab, self.at))
@@ -323,11 +579,18 @@ impl DocumentPage {
             let most = (self.height() + BELOW - rect.height()).max(0.0);
             area = area.vertical_scroll_offset(to.min(most));
         }
-        area.show_viewport(ui, |ui, seen| self.lines(ui, seen, &read, cx));
+        area.show_viewport(ui, |ui, seen| self.lines(ui, seen, rows, *cut, cx));
     }
 
     /// Only the lines in sight are drawn.
-    fn lines(&mut self, ui: &mut Ui, seen: Rect, read: &Read, cx: &FeatureContext) {
+    fn lines(
+        &mut self,
+        ui: &mut Ui,
+        seen: Rect,
+        rows: &[Row],
+        cut: Option<&'static str>,
+        cx: &FeatureContext,
+    ) {
         let all = ui.max_rect();
         let width = (all.width() - 48.0).clamp(120.0, WIDE);
         let left = all.left() + ((all.width() - width) / 2.0).max(0.0);
@@ -337,7 +600,6 @@ impl DocumentPage {
                 at: vec![0.0],
             };
         }
-        let rows = &read.rows;
         let begin = self.tops.at.len() - 1;
         let end = rows.len().min(begin + MEASURED);
         for row in &rows[begin..end] {
@@ -351,7 +613,7 @@ impl DocumentPage {
         }
         let tops = &self.tops.at;
         let lowest = tops.last().copied().unwrap_or_default();
-        let cut = read.cut.filter(|_| end == rows.len());
+        let cut = cut.filter(|_| end == rows.len());
         ui.set_width(all.width());
         // As high as the lines so far let expect, so that it stays about where it is while they
         // are measured again for another width.

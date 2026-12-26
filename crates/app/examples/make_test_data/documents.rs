@@ -11,6 +11,8 @@ pub const OTHER: &str = "EX-9921";
 /// Paragraphs of the long report.
 pub const PARAGRAPHS: usize = 3000;
 const COMPREHENSIVE: &str = "1.2.840.10008.5.1.4.1.1.88.33";
+const ENCAPSULATED: &str = "1.2.840.10008.5.1.4.1.1.104.1";
+pub const LETTER: &str = "Letter with two pages";
 const KEY_OBJECTS: &str = "1.2.840.10008.5.1.4.1.1.88.59";
 
 fn image(study: u32, number: u32) -> Dicom {
@@ -106,11 +108,10 @@ fn report(
     name: &str,
     items: &[Vec<u8>],
 ) -> Dicom {
-    let series = if class == KEY_OBJECTS { 8 } else { 7 };
-    let about = if class == KEY_OBJECTS {
-        "Key objects"
-    } else {
-        "Reports"
+    let (series, about) = match class {
+        KEY_OBJECTS => (8, "Key objects"),
+        ENCAPSULATED => (9, "Letters"),
+        _ => (7, "Reports"),
     };
     let patient = if study == 9922 { OTHER } else { PATIENT };
     Dicom::new(study, series, number, class, modality, about)
@@ -128,6 +129,46 @@ fn report(
         .set(0x0040, 0xA491, "CS", "COMPLETE")
         .set(0x0040, 0xA493, "CS", "UNVERIFIED")
         .set_bytes(0x0040, 0xA730, "SQ", items.concat())
+}
+
+/// Two pages of A5 with a line of text each.
+pub fn pdf() -> Vec<u8> {
+    let page = |text: &str| format!("BT /F1 24 Tf 40 500 Td ({text}) Tj ET 40 480 200 4 re f");
+    let stream = |text: &str| {
+        let page = page(text);
+        format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len())
+    };
+    let sheet = |content: u32| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Contents {content} 0 R \
+             /Resources << /Font << /F1 7 0 R >> >> >>"
+        )
+    };
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+        sheet(5),
+        sheet(6),
+        stream("First page"),
+        stream("Second page"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.4\n");
+    let mut starts = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        starts.push(out.len());
+        out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let table = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for at in starts {
+        out += &format!("{at:010} 00000 n \n");
+    }
+    out += &format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n",
+        objects.len() + 1
+    );
+    out.into_bytes()
 }
 
 pub fn make(folder: &Path) -> std::io::Result<usize> {
@@ -198,6 +239,11 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
     ];
     let own = report(9922, 1, COMPREHENSIVE, "SR", "Report of Another", &own);
     files.write("9922/report.dcm", own.bytes(EXPLICIT))?;
+    let letter = report(9920, 1, ENCAPSULATED, "DOC", "", &[])
+        .set(0x0042, 0x0010, "ST", LETTER)
+        .set(0x0042, 0x0012, "LO", "application/pdf")
+        .set_bytes(0x0042, 0x0011, "OB", pdf());
+    files.write("9920/letter.dcm", letter.bytes(EXPLICIT))?;
     // ROIs are files of the same kind, but no documents.
     let rois = Dicom::new(9922, 9, 1, COMPREHENSIVE, "SR", "ROI measurements")
         .patient(&format!("Example^Document {OTHER}"), OTHER, "19600101", "O")

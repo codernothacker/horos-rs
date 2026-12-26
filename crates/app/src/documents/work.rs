@@ -3,10 +3,11 @@
 
 use crate::roi::{Place, is_roi_series};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use viewer_dicom_core::{DicomFile, LineKind, Link, Report, is_report};
+use viewer_dicom_core::{DicomFile, LineKind, Link, Report, Whose, is_report};
 use viewer_library::{FilesHeld, Library, PatientId, SeriesId, StudyId};
+use viewer_report::{ENCAPSULATED_PDF, pdf_of};
 
 /// More documents of a study are not listed.
 const MOST: usize = 2000;
@@ -33,7 +34,7 @@ pub struct Papers {
     _held: FilesHeld,
 }
 
-/// Reports that are no ROIs of this program or of Horos: those are drawn on the images.
+/// Reports and PDFs, but no ROIs of this program or of Horos: those are drawn on the images.
 pub fn papers(library: &Library, study: StudyId) -> Result<Papers, String> {
     let failed = |e: viewer_library::Error| e.to_string();
     let _held = library.hold_files();
@@ -43,7 +44,7 @@ pub fn papers(library: &Library, study: StudyId) -> Result<Papers, String> {
     for file in library.study_files(study).map_err(failed)? {
         let kind = file.sop_class_uid.as_deref().unwrap_or_default();
         let of = series.iter().find(|s| s.id == file.series);
-        let Some(of) = of.filter(|s| !is_roi_series(s) && is_report(kind)) else {
+        let Some(of) = of.filter(|s| !is_roi_series(s) && is_document(kind)) else {
             continue;
         };
         if all.len() == MOST {
@@ -79,33 +80,71 @@ pub struct Row {
 }
 
 pub struct Read {
+    /// By the file of the document.
+    pub whose: Whose,
     /// The patient of the study in the list, when the file is of another one. It happens when
     /// studies were merged by hand. Empty without a name.
     pub in_list: Option<String>,
-    pub report: Report,
-    pub rows: Vec<Row>,
-    /// Why the end is missing on the screen.
-    pub cut: Option<&'static str>,
+    pub what: What,
+}
+
+pub enum What {
+    Text {
+        report: Box<Report>,
+        rows: Vec<Row>,
+        /// Why the end is missing on the screen.
+        cut: Option<&'static str>,
+    },
+    Pdf {
+        title: String,
+        pdf: Arc<Vec<u8>>,
+    },
+}
+
+fn is_document(sop_class_uid: &str) -> bool {
+    is_report(sop_class_uid) || sop_class_uid == ENCAPSULATED_PDF
+}
+
+/// What the file calls the document, on one line.
+fn title_of(title: &str) -> String {
+    let one = |c: char| if c.is_whitespace() { ' ' } else { c };
+    let title: String = title.chars().map(one).filter(|c| !c.is_control()).collect();
+    match title.trim() {
+        "" => "PDF".into(),
+        title => title.chars().take(200).collect(),
+    }
 }
 
 pub fn read(
     library: &Library,
     shown: StudyId,
     study: StudyId,
-    paper: &std::path::Path,
+    paper: &Path,
     stop: &dyn Fn() -> bool,
 ) -> Result<Read, String> {
     let file = DicomFile::open(paper).map_err(|e| e.to_string())?;
+    let whose = Whose::read(&file);
+    let in_list = other_patient(library, shown, study)?;
+    let made = |what| Read {
+        whose,
+        in_list,
+        what,
+    };
+    if let Some(version) = viewer_report::Version::of(&file) {
+        let pdf = pdf_of(&file).ok_or("There is no complete PDF in the file.")?;
+        return Ok(made(What::Pdf {
+            title: title_of(&version.title),
+            pdf: Arc::new(pdf),
+        }));
+    }
     let report = Report::read(&file).ok_or("The file has no report.")?;
     let mut ways = Ways::new(library, study);
     let (rows, cut) = rows(&report, stop, |link| ways.find(link))?;
-    let in_list = other_patient(library, shown, study)?;
-    Ok(Read {
-        in_list,
-        report,
+    Ok(made(What::Text {
+        report: Box::new(report),
         rows,
         cut,
-    })
+    }))
 }
 
 /// Whose study is shown, when `study` is of another patient by its files.
@@ -182,6 +221,18 @@ fn pieces(text: &str) -> Vec<&str> {
         all.push(rest);
     }
     all
+}
+
+/// A copy for a file that the user has chosen. Not into the library: what is there belongs to
+/// it.
+pub fn save(library: &Library, pdf: &[u8], to: &Path) -> Result<(), String> {
+    let folder = to.parent().and_then(|p| p.canonicalize().ok());
+    let folder = folder.ok_or("The folder cannot be opened.")?;
+    let own = library.root().canonicalize();
+    if own.is_ok_and(|own| folder.starts_with(own)) {
+        return Err("Choose a folder outside of the library.".into());
+    }
+    std::fs::write(to, pdf).map_err(|e| format!("The copy was not written: {}", e.kind()))
 }
 
 /// Finds images by their UIDs.

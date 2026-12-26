@@ -17,10 +17,7 @@ fn page(app: &mut App) -> Result<&mut DocumentPage, String> {
 }
 
 fn title(app: &mut App) -> Result<String, String> {
-    match &page(app)?.read {
-        Some(Ok(read)) => Ok(read.report.title.clone()),
-        _ => Err("no document is read".into()),
-    }
+    Ok(page(app)?.title().to_owned())
 }
 
 /// Turns to the document with a title.
@@ -89,6 +86,25 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             check: |_, _| Ok(()),
         }),
         turn("key-objects", "For Referring Provider"),
+        turn("a-pdf", "Letter with two pages"),
+        Box::new(Act {
+            name: "the-question",
+            begin: |_, app, _| {
+                page(app)?.copying.asks = true;
+                Ok(())
+            },
+            check: |_, app| {
+                let page = page(app)?;
+                // Windows draws the pages. Elsewhere the page says that it cannot.
+                match (cfg!(windows), page.pages(), page.no_picture()) {
+                    (true, 2, None) | (false, _, Some(_)) => Ok(()),
+                    (_, pages, why) => Err(format!("{pages} pages, {why:?}")),
+                }
+            },
+        }),
+    ]);
+    widths(&mut steps);
+    steps.extend([
         Box::new(Act {
             name: "merged-by-hand",
             begin: |_, app, _| {

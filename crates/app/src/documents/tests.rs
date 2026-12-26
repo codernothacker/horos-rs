@@ -2,10 +2,11 @@
 
 use super::*;
 use crate::app::App;
-use crate::testing::make_test_data::documents::{PARAGRAPHS, STUDIES, make};
+use crate::testing::make_test_data::documents::{LETTER, PARAGRAPHS, STUDIES, make, pdf};
 use crate::testing::*;
 use eframe::egui::OutputCommand;
 use egui_kittest::kittest::{NodeT, Queryable};
+use std::sync::Mutex;
 use viewer_dicom_core::is_report;
 use viewer_library::{StudyQuery, StudyRow};
 
@@ -44,8 +45,8 @@ fn opened(folder: &std::path::Path) -> Program {
 }
 
 fn title(page: &DocumentPage) -> &str {
-    let read = page.read.as_ref().expect("it is read");
-    &read.as_ref().expect("a report").report.title
+    assert!(matches!(page.read, Some(Ok(_))));
+    page.title()
 }
 
 /// Shows the document with this title.
@@ -80,17 +81,17 @@ fn a_report_is_read_and_leads_to_its_images() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = opened(folder.path());
     turn_to(&mut p, "Chest CT Report");
+    // The day as this computer writes it.
+    let day = crate::browser::date("20250310");
+    let before = format!("Study {day}, CT 1  Thorax, image 3 of 12");
     let a = app(&mut p);
-    // Two reports, and the selection of key objects.
-    assert_eq!(page(a).count(), 3);
+    // Two reports, the selection of key objects, and a PDF.
+    assert_eq!(page(a).count(), 4);
     assert_eq!(words(a, "Long axis"), "8.4 mm");
     assert_eq!(words(a, "Side"), "Right");
     assert_eq!(words(a, "Person observer"), "Example, Reader");
     assert_eq!(words(a, "Measured on"), "CT 1  Thorax, image 7 of 12");
-    assert_eq!(
-        words(a, "Study before"),
-        "Study 2025-03-10, CT 1  Thorax, image 3 of 12"
-    );
+    assert_eq!(words(a, "Study before"), before);
     // The library has it, but no way leads from one patient to another.
     assert_eq!(words(a, "Not of this patient"), "Of another patient");
     assert_eq!(words(a, "Not here"), "Not in this library");
@@ -121,8 +122,7 @@ fn a_report_is_read_and_leads_to_its_images() {
     let id = study(&mut p, "20260915").id;
     app(&mut p).request(ask(id, None));
     settle(&mut p);
-    p.get_by_label("Show Study 2025-03-10, CT 1  Thorax, image 3 of 12")
-        .click();
+    p.get_by_label(&format!("Show {before}")).click();
     assert_eq!(image(&mut p, "20250310"), 3);
 }
 
@@ -153,7 +153,7 @@ fn a_document_is_opened_from_the_pictures_of_the_series() {
         let index = (0..STUDIES).find(is_it).expect("its row");
         app(&mut p).browser.select(index, row.id);
         until(&mut p, "the series", |a| {
-            a.browser.settled() && a.browser.preview().is_some_and(|s| s.len() == 3)
+            a.browser.settled() && a.browser.preview().is_some_and(|s| s.len() == 4)
         });
         p.run_steps(3);
         let at = picture(&p);
@@ -222,7 +222,9 @@ fn it_comes_from_the_list_and_after_a_restart() {
     let library = app(&mut p).library().unwrap().clone();
     let series = library.series(id).unwrap();
     let of = |name: &str| series.iter().find(|s| s.description == name).unwrap();
-    assert!(may_have(of("Reports")) && may_have(of("Key objects")));
+    for name in ["Reports", "Key objects", "Letters"] {
+        assert!(may_have(of(name)), "{name}");
+    }
     assert!(!may_have(of("Thorax")));
     app(&mut p).request(ask(id, Some(of("Key objects").id)));
     settle(&mut p);
@@ -290,8 +292,8 @@ fn a_document_of_a_merged_study_says_whose_it_is() {
     library.merge_studies(first, &[before, other]).unwrap();
     app(&mut p).request(ask(first, None));
     settle(&mut p);
-    // Three of its own, and one of a part.
-    assert_eq!(page(app(&mut p)).count(), 4);
+    // Four of its own, and one of a part.
+    assert_eq!(page(app(&mut p)).count(), 5);
 
     turn_to(&mut p, "Chest CT Report");
     p.get_by_label("Example, Document EX-9920, EX-9920, born 1960-01-01   Study of 2026-09-15");
@@ -350,4 +352,61 @@ fn a_document_of_a_merged_study_says_whose_it_is() {
         p.run_steps(3);
         assert_eq!(shown(&mut p).0, number, "{title}");
     }
+}
+
+static PICKED: Mutex<Option<PathBuf>> = Mutex::new(None);
+static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[test]
+fn a_pdf_is_shown_saved_and_only_opened_elsewhere_after_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut p = opened(folder.path());
+    app(&mut p).features.documents.how = How {
+        pick: || {
+            let to = PICKED.lock().unwrap().clone();
+            Box::pin(async { to })
+        },
+        open: |file, _| {
+            OPENED.lock().unwrap().push(file.to_owned());
+            Ok(())
+        },
+    };
+    turn_to(&mut p, LETTER);
+    // Windows has a reader for them, and it works in a program of its own.
+    let refused = page(app(&mut p)).no_picture().map(str::to_owned);
+    assert_eq!(refused.is_none(), cfg!(windows), "{refused:?}");
+    if cfg!(windows) {
+        assert_eq!(page(app(&mut p)).pages(), 2);
+        p.get_by_label("Next page").click();
+        settle(&mut p);
+        p.get_by_label("Page 2 of the document");
+    }
+
+    let to = other.path().join("copy.pdf");
+    *PICKED.lock().unwrap() = Some(to.clone());
+    p.get_by_label("Save PDF\u{2026}").click();
+    settle(&mut p);
+    assert_eq!(std::fs::read(&to).unwrap(), pdf());
+    // Nothing is written between the files of the library.
+    let inside = app(&mut p).library().unwrap().root().join("copy.pdf");
+    *PICKED.lock().unwrap() = Some(inside.clone());
+    p.get_by_label("Save PDF\u{2026}").click();
+    settle(&mut p);
+    assert!(!inside.exists());
+    p.get_by_label("Choose a folder outside of the library.");
+
+    p.get_by_label("Open elsewhere\u{2026}").click();
+    settle(&mut p);
+    assert!(OPENED.lock().unwrap().is_empty(), "nobody has agreed yet");
+    p.get_by_label("Cancel").click();
+    settle(&mut p);
+    assert!(p.query_by_label("Open a copy").is_none());
+    p.get_by_label("Open elsewhere\u{2026}").click();
+    p.run_steps(3);
+    p.get_by_label("Open a copy").click();
+    settle(&mut p);
+    let opened = OPENED.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(std::fs::read(&opened[0]).unwrap(), pdf());
 }

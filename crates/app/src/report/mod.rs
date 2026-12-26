@@ -10,7 +10,7 @@ pub mod pages;
 mod states;
 #[cfg(test)]
 mod tests;
-mod work;
+pub mod work;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::pacs::widgets;
@@ -32,9 +32,10 @@ use viewer_report::{Draft, Drafts, Finished, Kept, Office, Shared, State, Watch}
 use work::{Origin, Prepared, Wish};
 
 const DRAFTS: &str = "reports";
-const WORK: &str = "report-work";
+/// In the library. Emptied at the start and at the end.
+pub const WORK: &str = "report-work";
 /// Of the picture of a page, dots.
-const WIDTH: u32 = 1240;
+pub const WIDTH: u32 = 1240;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

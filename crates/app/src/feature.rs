@@ -492,7 +492,7 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
     {
         services.ask(Request::To(Kind::Report, Command::Reports(*study)));
     }
-    let hint = "Structured reports of other programs, as text";
+    let hint = "Structured reports of other programs as text, and PDFs";
     let read = ui.add_enabled(studies.len() == 1, Button::new(documents::NAME));
     if read.on_hover_text(hint).clicked()
         && let [study] = studies
