@@ -173,6 +173,17 @@ pub fn encoder() -> Result<(), String> {
     can_encode().map_err(|e| e.to_string())
 }
 
+/// A film of this picture only, when it has another size than the others.
+pub fn alone(film: &Film, picture: usize, size: Size) -> viewer_film::Result<Option<Film>> {
+    match film.on_page(picture).next() {
+        Some((only, _)) if off(film.paper().size, size.mm()) => {
+            let only = vec![only.clone()];
+            Film::pictures(size.mm(), film.layout().clone(), only).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Red, green and blue of a picture, and whether its image could not be read.
 pub fn draw(
     film: &Film,
@@ -182,14 +193,10 @@ pub fn draw(
     texts: &mut Typesetter,
     cancel: &CancelToken,
 ) -> viewer_film::Result<(Vec<u8>, bool)> {
-    let of_file;
-    let (film, picture) = match film.on_page(picture).next() {
-        // One of its own size.
-        Some((only, _)) if off(film.paper().size, size.mm()) => {
-            of_file = Film::pictures(size.mm(), film.layout().clone(), vec![only.clone()])?;
-            (&of_file, 0)
-        }
-        _ => (film, picture),
+    let own = alone(film, picture, size)?;
+    let (film, picture) = match &own {
+        Some(own) => (own, 0),
+        None => (film, picture),
     };
     let [width, height] = size.pixels.map(|n| n as usize);
     let mut rgb = Vec::with_capacity(width * height * 3);

@@ -2,6 +2,7 @@
 //! pills above the dock, and the panels that float at the right.
 
 use super::controls::{self, Panel, Stage};
+use super::less::{How, Mode};
 use super::navigator::{HEIGHT, Navigator};
 use super::order::By;
 use super::own::{Editing, Reading};
@@ -392,13 +393,21 @@ impl StudyView {
             });
         });
         search::sub(ui, "Subtract a Series", |ui| {
-            self.less_entries(ui, cx.services)
+            self.less_entries(ui, Mode::Less, cx.services)
+        });
+        search::sub(ui, "Join a Series", |ui| {
+            for mode in &Mode::ALL[1..] {
+                search::sub(ui, mode.name(), |ui| {
+                    self.less_entries(ui, *mode, cx.services)
+                });
+            }
         });
     }
 
-    /// Those that can be taken off the images of the active tile.
-    fn less_entries(&mut self, ui: &mut Ui, services: Services) {
-        let now = self.active().filter(|c| c.less().is_some());
+    /// Those that can be taken off the images of the active tile, or joined with them.
+    fn less_entries(&mut self, ui: &mut Ui, mode: Mode, services: Services) {
+        let same = |c: &&Content| c.less().is_some_and(|h| h.mode.is_like(mode));
+        let now = self.active().filter(same);
         let now = now.and_then(Content::over).map(|o| o.row.id);
         let grey = self.active().and_then(Content::has_colours) == Some(false);
         let all = self.fusable(self.active).into_iter().filter(|_| grey);
@@ -408,7 +417,7 @@ impl StudyView {
         }
         for (id, name) in all {
             if ui.radio(now == Some(id), name).clicked() {
-                self.subtract_series(id, services);
+                self.join_series(id, mode, services);
             }
         }
         if now.is_some() && ui.radio(false, "None").clicked() {
@@ -418,16 +427,23 @@ impl StudyView {
 
     /// Takes another series off the images of the active tile, each where it is in the patient.
     pub fn subtract_series(&mut self, series: SeriesId, services: Services) {
+        self.join_series(series, Mode::Less, services);
+    }
+
+    /// The same for the other ways of joining two series.
+    pub fn join_series(&mut self, series: SeriesId, mode: Mode, services: Services) {
         self.rois.set_tool(None);
         self.extra = Some(Panel::Subtract);
-        let there = self.active().and_then(Content::over);
-        if there.is_none_or(|o| o.row.id != series) {
+        let there = self.active().and_then(Content::over).map(|o| o.row.id);
+        if there != Some(series) {
             // It keeps its place when it lies on top already.
             self.fuse(self.active, series, services);
         }
         if let Some(content) = self.active_mut() {
             let how = content.less().unwrap_or_default();
-            content.set_less(Some(how));
+            if !how.mode.is_like(mode) || there != Some(series) {
+                content.set_less(Some(How { mode, ..how }));
+            }
         }
     }
 
@@ -442,20 +458,25 @@ impl StudyView {
         let hounsfield = content
             .file_header()
             .is_some_and(|h| h.unit == viewer_engine::PixelUnit::Hounsfield);
+        let subtracts = how.mode == Mode::Less;
         let mut place = false;
         ui.horizontal(|ui| {
-            if segment(ui, height, "Subtract", true).clicked() {
-                new = None;
+            for mode in Mode::ALL {
+                let on = how.mode.is_like(mode);
+                if segment(ui, height, mode.name(), on).clicked() {
+                    new = (!on).then_some(How { mode, ..how });
+                }
             }
-            ui.colored_label(DIM, format!("Less {name}"));
+            ui.colored_label(DIM, name);
             ui.add_space(8.0);
-            let mut limited = how.limits.is_some();
-            ui.add_enabled_ui(hounsfield, |ui| {
+            let mut limited = how.limits.is_some() && subtracts;
+            ui.add_enabled_ui(hounsfield && subtracts, |ui| {
                 let hint = "Everything that is not between these limits becomes air";
                 let limits = ui.checkbox(&mut limited, "Only between limits");
                 if limits.on_hover_text(hint).clicked() {
-                    new = Some(super::less::How {
+                    new = Some(How {
                         limits: limited.then(Limits::default),
+                        ..how
                     });
                 }
             });
@@ -468,7 +489,8 @@ impl StudyView {
             )
             .clicked();
         });
-        if let Some(limits) = new.as_mut().and_then(|n| n.limits.as_mut()) {
+        let shown = new.as_mut().filter(|_| subtracts);
+        if let Some(limits) = shown.and_then(|n| n.limits.as_mut()) {
             ui.horizontal(|ui| {
                 for (name, [least, most]) in [
                     ("Image", &mut limits.image),
@@ -730,7 +752,7 @@ impl StudyView {
                 let hint = "Subtract a Series";
                 ui.label(hint);
                 controls::drop_down(ui, HEIGHT, Glyph::Down, hint, |ui| {
-                    self.less_entries(ui, cx.services);
+                    self.less_entries(ui, Mode::Less, cx.services);
                 });
                 return;
             };
@@ -964,8 +986,9 @@ impl StudyView {
         let width = shown.width(room.width() - 2.0 * stage.size.edge());
         let at = pos2(room.center().x, room.bottom() + HEIGHT + 4.0);
         let color = look::of_study(cx.place);
+        let usual = cx.settings.shutter;
         let float = self.float("navigator", at, Align2::CENTER_BOTTOM);
-        let clicked = float.show(ui, |ui| shown.ui(ui, content, width, color));
+        let clicked = float.show(ui, |ui| shown.ui(ui, content, width, color, usual));
         self.tools.navigator = Some(shown);
         if let Some(image) = clicked {
             self.apply(Command::GoTo(image));
@@ -1004,7 +1027,7 @@ impl StudyView {
             ui.heading(format!("{images} images"));
             ui.colored_label(theme::DIM, content.row.description.as_str());
             ui.add_space(6.0);
-            let clicked = shown.matrix(ui, content, room, color);
+            let clicked = shown.matrix(ui, content, room, color, cx.settings.shutter);
             ui.add_space(8.0);
             (clicked, ui.button("Close").clicked())
         });

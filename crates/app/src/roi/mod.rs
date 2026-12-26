@@ -85,7 +85,7 @@ pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
 pub use list::{WIDTH as LIST_WIDTH, kind};
-pub use paper::{Drawing, InLibrary, Sheet};
+pub use paper::{Drawing, InLibrary, InVolume, Sheet};
 pub use places::left_out;
 pub use settings::{Names, Settings};
 pub use worker::Answer;

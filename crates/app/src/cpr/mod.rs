@@ -142,6 +142,7 @@ impl Cpr {
             needs_gpu: self.has_gpu,
             room: (cx.settings.mpr.memory_mb << 20).saturating_sub(used),
             start: mpr::start(&cx.settings.mpr),
+            pet: &cx.settings.viewer.pet,
             post: &self.mail.as_ref()?.0,
         };
         Some(work(&mut self.windows, &env, &self.loaded))
@@ -203,8 +204,14 @@ impl Feature for Cpr {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
-        if let Command::OpenSeries(series) = command {
-            self.open(series, cx);
+        match command {
+            Command::OpenSeries(series) => self.open(series, cx),
+            Command::HandOn(tab, to) => {
+                if let Some(window) = self.windows.get_mut(&tab) {
+                    window.hand_on(to, cx.services);
+                }
+            }
+            _ => {}
         }
     }
 

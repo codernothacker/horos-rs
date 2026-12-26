@@ -7,7 +7,7 @@ pub mod writer;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use viewer_dicom_core::{DicomFile, EncodedStream};
+use viewer_dicom_core::{Cover, DicomFile, EncodedStream};
 use viewer_types::Pixels;
 use viewer_video::{Codec, Container, Film, FilmInfo, FilmStream, Limits};
 
@@ -93,6 +93,12 @@ pub fn use_file(file: &DicomFile) {
         for overlay in file.overlays(frame).unwrap_or_default() {
             let size = overlay.width as usize * overlay.height as usize;
             assert_eq!(overlay.mask.len(), size);
+        }
+        if let Ok(Some(shutter)) = file.shutter(frame)
+            && let Some(cover) = Cover::new(&shutter, [image.columns, image.rows], 1.0)
+        {
+            let covers = |p: &[u32; 4]| cover.hides([p[0], p[1]].map(f64::from));
+            assert!(cover.pieces().iter().all(covers));
         }
     }
 }

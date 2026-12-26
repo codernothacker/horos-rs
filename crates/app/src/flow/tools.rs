@@ -373,6 +373,7 @@ fn legs() -> Vec<Box<dyn Step>> {
             begin: |stage, app, _| {
                 let how = crate::viewer::less::How {
                     limits: Some(viewer_engine::Limits::default()),
+                    ..Default::default()
                 };
                 stage.view_mut(app)?.content_in(1)?.set_less(Some(how));
                 Ok(())
@@ -479,10 +480,10 @@ impl Step for Saved {
 }
 
 /// The view on another page, made of the files.
-struct Beside(
-    &'static str,
-    FeatureTab,
-    fn(&mut StudyView) -> Option<Request>,
+pub(super) struct Beside(
+    pub(super) &'static str,
+    pub(super) FeatureTab,
+    pub(super) fn(&mut StudyView) -> Option<Request>,
 );
 
 impl Step for Beside {

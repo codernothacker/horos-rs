@@ -60,6 +60,8 @@ mod window;
 pub use bar::show_fusion;
 pub use crop::Side;
 pub use cuts::{Action, Cut};
+#[cfg(test)]
+pub use fusion::Adding;
 pub use save::{Pixels, with_extension, write_beside, write_png};
 pub use scene::{Mode, Outline, Panel, Scene, Tool};
 pub use stereo::How;
@@ -374,6 +376,12 @@ impl Feature for Volume3d {
             Command::OpenRendering(series) => self.open(series, First::Mode(Mode::Volume), cx),
             Command::ShowBody(series, name) => self.show_body(series, name, cx),
             Command::OpenEndoscopy(series) => self.open(series, First::Inside, cx),
+            Command::HandOn(tab, to) => {
+                let scale = cx.services.tasks.bus.ctx().pixels_per_point();
+                if let Some(scene) = self.windows.get_mut(&tab).and_then(|w| w.scene_mut()) {
+                    scene.hand_on(to, scale, self.gfx.as_ref(), cx.services);
+                }
+            }
             _ => {}
         }
     }

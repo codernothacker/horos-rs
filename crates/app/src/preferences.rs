@@ -696,6 +696,13 @@ fn row(ui: &mut Ui, entry: &Entry, settings: &mut Settings, width: f32) -> bool 
             }
             What::Color(field) => ui.color_edit_button_rgb(field(settings)),
             What::Fields(field) => fields_ui(ui, field(settings)),
+            What::Set(all) => {
+                let set = button(ui, all.button, !(all.is_so)(settings));
+                if set.clicked() {
+                    (all.set)(settings);
+                }
+                set
+            }
             What::Page(_) => {
                 let open = button(ui, "Open\u{2026}", true);
                 go = open.clicked();

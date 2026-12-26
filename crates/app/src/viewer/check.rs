@@ -171,7 +171,18 @@ fn reference(
     };
     let params = display(viewport, &frame, table.as_ref(), layer);
     let mut params = params.ok_or("nothing to compare")?;
-    let render = |p: &_| viewer_render::reference::render(p, size).map_err(|e| e.to_string());
+    let render = |p: &_| {
+        let pixels = viewer_render::reference::render(p, size);
+        let mut pixels = pixels.map_err(|e| e.to_string())?;
+        if let Some((cover, view)) = cell.cover().zip(viewport.view()) {
+            cover.draw(
+                &mut pixels,
+                size,
+                &view.screen_to_pixel(size.map(f64::from)),
+            );
+        }
+        Ok::<_, String>(pixels)
+    };
     let pixels = render(&params)?;
     let mut rounded = Vec::new();
     if fused.is_some() && slice.is_some() {

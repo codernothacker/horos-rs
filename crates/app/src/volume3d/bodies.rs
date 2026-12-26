@@ -8,8 +8,8 @@ use super::draw::image_text;
 use super::gpu::{Gfx, SentBodies, Within};
 use super::scene::{Mode, Scene};
 use super::ui::{heading, small};
-use crate::roi::Rois;
 use crate::roi::solid::{Drawn, MOST_LISTED, Planes, Solid, Version, shape, solids};
+use crate::roi::{Drawing, Rois};
 use crate::theme;
 use eframe::egui::{
     self, Align2, AtomExt as _, Button, Color32, Painter, Rect, RichText, ScrollArea, Slider, Ui,
@@ -427,6 +427,30 @@ impl Scene {
                 theme::ANNOTATION,
             );
         }
+    }
+
+    /// The same for a page that writes the text itself, beside each of them in the picture.
+    pub(super) fn bodies_on_picture(&self) -> Vec<Drawing> {
+        let Some(planes) = &self.bodies.planes else {
+            return Vec::new();
+        };
+        let (camera, size) = (self.seen(), self.seen_size());
+        let (list, legend) = (self.bodies.list(), self.legend(false));
+        let seen = self.bodies.seen.iter();
+        let seen = seen.filter_map(|s| list.iter().find(|l| l.name == s.name));
+        // The legend has one line for each of these, or none at all.
+        let drawing = |((color, _), (i, solid)): (&(Color32, String), (usize, &Solid))| {
+            let corners = solid.corners(planes).into_iter();
+            let around = corners.map(|p| camera.pixel_of(size, p).ok()?);
+            Drawing::about_body(
+                around.flatten().collect(),
+                &solid.name,
+                format!("ROI {}", i + 1),
+                solid.value(),
+                [color.r(), color.g(), color.b()],
+            )
+        };
+        legend.iter().zip(seen.enumerate()).map(drawing).collect()
     }
 
     /// For screen readers and for the description of a file: nothing that somebody typed.

@@ -48,6 +48,8 @@ pub struct Settings {
     pub movie: movie::Settings,
     /// Pictures as files.
     pub images: movie::Settings,
+    /// Pictures as DICOM images.
+    pub captures: movie::Captures,
     pub control: control::Settings,
     /// Those that the user has changed.
     pub keys: keys::Settings,
@@ -80,6 +82,7 @@ impl Settings {
             meta_data: part(&all["meta_data"]),
             movie: part(&all["movie"]),
             images: part(&all["images"]),
+            captures: part(&all["captures"]),
             control: part(&all["control"]),
             keys: part(&all["keys"]),
         }

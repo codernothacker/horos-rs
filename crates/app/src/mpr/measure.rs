@@ -8,7 +8,7 @@ use super::look::reading;
 use super::scene::{Scene, position};
 use super::shapes::{self, Size, Values};
 use crate::feature::Request;
-use crate::roi::{area_text, length_text, number_text};
+use crate::roi::{Drawing, InVolume, area_text, length_text, number_text};
 use crate::tasks::{Message, Services, lock};
 use crate::theme;
 use crate::toolbar::floating::settle;
@@ -581,7 +581,7 @@ impl Scene {
     }
 
     /// The values inside an outline, once they are read: `Some(None)` when it has none there.
-    fn values_of(&self, m: &SpaceMeasure) -> Option<Option<Values>> {
+    fn values_of(&self, m: &SpaceMeasure, now: bool) -> Option<Option<Values>> {
         let over = self.over.as_ref().filter(|_| self.is_over());
         let layer = over.map_or(&self.base, |o| &o.layer);
         let volume = layer.volume.as_ref()?;
@@ -593,10 +593,12 @@ impl Scene {
         {
             return Some(known.values.clone());
         }
-        if self.measures.reads.get() >= READ {
-            return None;
+        if !now {
+            if self.measures.reads.get() >= READ {
+                return None;
+            }
+            self.measures.reads.update(|n| n + 1);
         }
-        self.measures.reads.update(|n| n + 1);
         // Those of volumes that are gone are not kept.
         read.retain(|_, r| r.from.strong_count() > 0);
         let side = shapes::directions(&m.points)?.map(|a| volume.grid().voxel_size_along(a));
@@ -611,13 +613,13 @@ impl Scene {
     }
 
     /// The lines about an outline: its size, and the values inside.
-    fn lines_of(&self, m: &SpaceMeasure) -> Vec<String> {
+    fn lines_of(&self, m: &SpaceMeasure, now: bool) -> Vec<String> {
         let mut lines: Vec<String> = Some(self.value_of(m)).into_iter().collect();
         lines.retain(|l| !l.is_empty());
         if !m.shape.is_some_and(shapes::is_area) {
             return lines;
         }
-        match self.values_of(m) {
+        match self.values_of(m, now) {
             Some(Some(values)) => {
                 lines.extend(statistics(&values));
                 if values.outside > 0 {
@@ -1114,7 +1116,7 @@ impl Scene {
             if let Some(Size::Area { around, .. }) = self.size_of(m) {
                 about += &format!("\nPerimeter {around:.1} mm");
             }
-            for line in self.lines_of(m).into_iter().skip(1) {
+            for line in self.lines_of(m, false).into_iter().skip(1) {
                 about += &format!("\n{line}");
             }
         }
@@ -1133,7 +1135,7 @@ impl Scene {
         for (m, lies) in self.seen(view) {
             let kind = Kind::of(&m).name();
             let value = match m.shape {
-                Some(_) => self.lines_of(&m).join(", "),
+                Some(_) => self.lines_of(&m, false).join(", "),
                 None => self.value_of(&m),
             };
             text += format!(". {kind} {value}").trim_end();
@@ -1148,6 +1150,45 @@ impl Scene {
             }
         }
         text
+    }
+
+    /// What stands beside one, without its name, and in which colour. `None` is that of its
+    /// line. `now` reads all values, however long it takes.
+    fn texts_of(&self, m: &SpaceMeasure, lies: Lies, now: bool) -> Vec<(String, Option<Color32>)> {
+        let lines = match m.shape {
+            Some(_) => self.lines_of(m, now),
+            None => vec![self.value_of(m)],
+        };
+        let mut text: Vec<_> = lines.into_iter().map(|t| (t, None)).collect();
+        text.extend(unsure(m).map(|t| (t, Some(theme::WARN))));
+        if m.slab > 0.0 {
+            let doubt = doubt(Kind::of(m));
+            text.push((format!("{:.1} mm slab: {doubt}", m.slab), Some(theme::WARN)));
+        }
+        if lies == Lies::Beside {
+            text.push(("Beside this plane".into(), Some(theme::DIM)));
+        }
+        text
+    }
+
+    /// What the window draws of them in a view, for a picture with this plane.
+    pub fn drawings(&self, view: View, plane: &PlaneGeometry) -> Vec<Drawing> {
+        let drawing = |(m, lies): (SpaceMeasure, Lies)| {
+            let line = shapes::line(&m).into_iter().map(|p| {
+                let (c, r, _) = plane.patient_to_pixel(p);
+                [c, r]
+            });
+            let text = self.texts_of(&m, lies, true).into_iter();
+            Drawing::in_volume(InVolume {
+                shape: m.shape,
+                line: line.collect(),
+                dashed: lies == Lies::Beside,
+                name: m.name.clone(),
+                values: text.map(|t| t.0).collect(),
+                color: [COLOR.r(), COLOR.g(), COLOR.b()],
+            })
+        };
+        self.seen(view).into_iter().map(drawing).collect()
     }
 
     /// Labels stay beside what is `taken`: the texts of the view.
@@ -1174,25 +1215,12 @@ impl Scene {
                 kind: Kind::of(&m),
             };
             let chosen = self.measures.chosen.as_ref() == Some(&m.uid);
-            let mut text: Vec<_> = match m.shape {
-                // Texts are what somebody has typed.
-                Some(SpaceShape::Text) if !names => vec!["Text".into()],
-                Some(_) => self.lines_of(&m),
-                None => vec![self.value_of(&m)],
-            }
-            .into_iter()
-            .map(|t| (t, None))
-            .collect();
+            let mut text = self.texts_of(&m, lies, false);
             if names && !m.name.is_empty() {
                 text.insert(0, (m.name.clone(), None));
-            }
-            text.extend(unsure(&m).map(|t| (t, Some(theme::WARN))));
-            if m.slab > 0.0 {
-                let doubt = doubt(drawn.kind);
-                text.push((format!("{:.1} mm slab: {doubt}", m.slab), Some(theme::WARN)));
-            }
-            if lies == Lies::Beside {
-                text.push(("Beside this plane".into(), Some(theme::DIM)));
+            } else if m.shape == Some(SpaceShape::Text) && !names {
+                // Texts are what somebody has typed.
+                text.insert(0, ("Text".into(), None));
             }
             let color = if chosen { CHOSEN } else { COLOR };
             draw(painter, &drawn, lies, color, &text, taken);

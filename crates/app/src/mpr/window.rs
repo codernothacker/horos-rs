@@ -13,6 +13,7 @@ use crate::feature::Planes as FirstPlanes;
 use crate::roi::AsOf;
 use crate::tasks::{Post, Services};
 use crate::viewer::fusion::{PATIENTS, other_patient};
+use crate::viewer::pet::PetDefaults;
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -47,6 +48,7 @@ pub struct Env<'a> {
     /// Main memory left for this window, bytes.
     pub room: u64,
     pub start: Start,
+    pub pet: &'a PetDefaults,
     pub post: &'a Post<Answer>,
 }
 
@@ -363,7 +365,7 @@ impl Window {
             && let Some(result) = job.poll()
         {
             let series = *series;
-            self.add(series, result);
+            self.add(series, result, env);
         }
         let ctx = env.services.tasks.bus.ctx();
         self.go_to_place();
@@ -383,6 +385,7 @@ impl Window {
         let mut scene = match opened {
             Opened::Volume(volume, note) => {
                 layer.look = Look::of(&volume);
+                env.pet.begin(&mut layer.look, &volume, false);
                 let planes = Planes::new(*volume.grid(), env.start);
                 layer.volume = Some(Arc::from(volume));
                 let mut scene = Scene::new(layer, None, planes, env.start);
@@ -482,7 +485,7 @@ impl Window {
         find(env.services, series, self.tab, request, env.post.clone());
     }
 
-    fn add(&mut self, series: SeriesId, result: Result<Opened, BuildError>) {
+    fn add(&mut self, series: SeriesId, result: Result<Opened, BuildError>, env: &Env) {
         let volume = match result {
             Ok(Opened::Volume(volume, _)) => volume,
             Ok(Opened::Time(_)) => {
@@ -524,6 +527,9 @@ impl Window {
             volume: Some(Arc::from(volume)),
             on_gpu: None,
         };
+        if let Some(volume) = &layer.volume {
+            env.pet.begin(&mut layer.look, volume, true);
+        }
         let Stage::Ready(scene) = &mut self.stage else {
             return;
         };

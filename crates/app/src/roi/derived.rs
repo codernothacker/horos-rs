@@ -238,43 +238,108 @@ fn save(
 /// patient, with the same name and ID in all files. Patients that the user has joined are not,
 /// as a new file has the name of only one of them.
 fn of_one_patient(order: &Order, library: &Library) -> Result<(), String> {
-    let unknown = || "an image is not in the study any more".to_owned();
-    let failed = |e: viewer_library::Error| e.to_string();
-    let files = library.study_files(order.study).map_err(failed)?;
-    let studies: HashMap<&Path, StudyId> =
-        files.iter().map(|f| (f.path.as_path(), f.study)).collect();
-    let mut of = HashSet::new();
+    let mut patients = Patients::new(library, order.study)?;
     for (i, place) in order.places.iter().enumerate() {
-        of.insert(library.image_file(place.image).map_err(failed)?.study);
-        let Some(view) = &order.view else {
-            continue;
-        };
-        let at = *view.images.get(i).ok_or_else(unknown)?;
-        for source in view.made.sources(at) {
-            let known = studies.get(source.path.as_path());
-            of.insert(*known.ok_or_else(unknown)?);
+        let own = library.image_file(place.image).map_err(|e| e.to_string())?;
+        patients.add(own.study);
+        if let Some(view) = &order.view {
+            let at = view.images.get(i).copied().ok_or_else(gone)?;
+            patients.add_sources(&view.made.sources(at))?;
         }
     }
     if let Some((series, _)) = order.view.as_ref().and_then(|v| v.made.other()) {
-        let files = library.series_files(series).map_err(failed)?;
+        patients.add_series(series)?;
+    }
+    patients.is_one()
+}
+
+fn gone() -> String {
+    "an image is not in the study any more".to_owned()
+}
+
+/// Whom the files name that a new image, or a new series, is made of.
+pub struct Patients<'a> {
+    library: &'a Library,
+    studies: Arc<HashMap<PathBuf, StudyId>>,
+    of: HashSet<StudyId>,
+}
+
+impl<'a> Patients<'a> {
+    pub fn new(library: &'a Library, study: StudyId) -> Result<Self, String> {
+        let files = library.study_files(study).map_err(|e| e.to_string())?;
+        Ok(Self {
+            library,
+            studies: Arc::new(files.into_iter().map(|f| (f.path, f.study)).collect()),
+            of: HashSet::new(),
+        })
+    }
+
+    /// The same files, and nobody yet.
+    pub fn nobody(&self) -> Self {
+        Self {
+            library: self.library,
+            studies: Arc::clone(&self.studies),
+            of: HashSet::new(),
+        }
+    }
+
+    pub fn add(&mut self, study: StudyId) {
+        self.of.insert(study);
+    }
+
+    pub fn add_sources(&mut self, sources: &[FrameRef]) -> Result<(), String> {
+        for source in sources {
+            self.of
+                .insert(*self.studies.get(&source.path).ok_or_else(gone)?);
+        }
+        Ok(())
+    }
+
+    /// Another series that is in the pixels.
+    pub fn add_series(&mut self, series: SeriesId) -> Result<(), String> {
+        let files = self.library.series_files(series);
+        let files = files.map_err(|e| e.to_string())?;
         if files.is_empty() {
             return Err("the other series is not in the library any more".into());
         }
-        of.extend(files.iter().map(|f| f.study));
+        self.of.extend(files.iter().map(|f| f.study));
+        Ok(())
     }
-    let mut patients = HashSet::new();
-    for study in of {
-        let row = library.separate_study(study).map_err(failed)?;
-        patients.insert(row.ok_or_else(unknown)?.patient_in_files);
+
+    /// Fails when the files name several.
+    pub fn is_one(&self) -> Result<(), String> {
+        let mut patients = HashSet::new();
+        for study in &self.of {
+            let row = self.library.separate_study(*study);
+            let row = row.map_err(|e| e.to_string())?;
+            patients.insert(row.ok_or_else(gone)?.patient_in_files);
+        }
+        match patients.len() {
+            0 | 1 => Ok(()),
+            _ => Err(
+                "the files name two patients, or one with different names, IDs or birth \
+                      dates, and these must not come into one series"
+                    .into(),
+            ),
+        }
     }
-    match patients.len() {
-        0 | 1 => Ok(()),
-        _ => Err(
-            "the files name two patients, or one with different names, IDs or birth \
-                  dates, and these must not come into one series"
-                .into(),
-        ),
+}
+
+/// Fails when the files of these series name several patients. For pictures that are made of the
+/// pixels of all of them.
+pub fn one_patient(
+    library: &Library,
+    series: impl IntoIterator<Item = Option<SeriesId>>,
+) -> Result<(), String> {
+    let mut patients = Patients {
+        library,
+        studies: Arc::default(),
+        of: HashSet::new(),
+    };
+    for series in series.into_iter().flatten() {
+        patients.add_series(series)?;
     }
+    patients.is_one()
 }
 
 /// Each file with the image that it was made of first.
@@ -294,7 +359,10 @@ fn write(
     // A mask, and the images of a slab, are needed more than once.
     let kept = Images::default();
     let other = match order.view.as_ref().and_then(|v| v.made.other()) {
-        Some((series, wanted)) => Others::read(library, series, wanted, &kept, shared)?,
+        Some((series, wanted)) => {
+            let stop = || shared.stop.load(Ordering::Acquire);
+            Others::read(library, series, wanted, &kept, &stop)?
+        }
         None => Others::default(),
     };
     let mut made_of = MadeOf::default();
@@ -386,7 +454,7 @@ struct One<'a> {
 
 /// The slices of another series whose values are in the images.
 #[derive(Default)]
-struct Others {
+pub struct Others {
     slices: Vec<(FrameRef, PlaneGeometry)>,
     /// From one to the next, mm.
     step: f64,
@@ -394,17 +462,18 @@ struct Others {
 }
 
 impl Others {
-    fn read(
+    /// `stop` says that nobody wants it any more.
+    pub fn read(
         library: &Library,
         series: SeriesId,
         wanted: &Wanted,
         source: &dyn FrameSource,
-        shared: &Shared,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Self, String> {
         let entries = library.frame_entries(series).map_err(|e| e.to_string())?;
         let mut slices = Vec::with_capacity(entries.len());
         for entry in entries {
-            if shared.stop.load(Ordering::Acquire) {
+            if stop() {
                 return Err("it was cancelled".into());
             }
             let header = source.header(&entry.source);
@@ -420,7 +489,7 @@ impl Others {
     }
 
     /// Values between two slices are made of both.
-    fn beside(&self, plane: Option<&PlaneGeometry>) -> Vec<FrameRef> {
+    pub fn beside(&self, plane: Option<&PlaneGeometry>) -> Vec<FrameRef> {
         let Some(plane) = plane else {
             return Vec::new();
         };
@@ -439,17 +508,17 @@ impl Others {
 
 /// What the files are called in DICOM. A mask is asked for with every image.
 #[derive(Default)]
-struct MadeOf(HashMap<FrameRef, About>);
+pub struct MadeOf(HashMap<FrameRef, About>);
 
 #[derive(Clone, Default)]
-struct About {
-    item: Option<InMemDicomObject>,
+pub struct About {
+    pub item: Option<InMemDicomObject>,
     /// Its Burned In Annotation.
-    named: Option<String>,
+    pub named: Option<String>,
 }
 
 impl MadeOf {
-    fn about(&mut self, source: &FrameRef) -> About {
+    pub fn about(&mut self, source: &FrameRef) -> About {
         let known = self.0.entry(source.clone());
         known.or_insert_with(|| about(source)).clone()
     }
@@ -693,6 +762,9 @@ impl One<'_> {
         if !self.loaded.overlays.is_empty() || self.loaded.overlay_error.is_some() {
             derivation += " The overlays of the original file are not in this one.";
         }
+        if header.shutter.is_some() || header.shutter_fault {
+            derivation += " The shutter of the original file is not in this one.";
+        }
         let title = match self.view {
             None if self.grown.is_some() => format!("Region growing: {}", self.title),
             None => format!("{PREFIX}{}", self.title),
@@ -850,11 +922,11 @@ fn item(file: &DicomFile, frame: u32) -> Option<InMemDicomObject> {
     Some(item)
 }
 
-fn put(obj: &mut InMemDicomObject, tag: Tag, vr: VR, value: PrimitiveValue) {
+pub fn put(obj: &mut InMemDicomObject, tag: Tag, vr: VR, value: PrimitiveValue) {
     obj.put(DataElement::new(tag, vr, value));
 }
 
-fn samples(obj: &mut InMemDicomObject, samples: u16, bits: u16) {
+pub fn samples(obj: &mut InMemDicomObject, samples: u16, bits: u16) {
     for (tag, value) in [
         (tags::SAMPLES_PER_PIXEL, samples),
         (tags::BITS_ALLOCATED, bits),

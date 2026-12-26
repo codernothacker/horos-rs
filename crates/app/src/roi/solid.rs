@@ -15,7 +15,7 @@ use std::sync::Arc;
 use viewer_library::{Library, SeriesId, StudyId};
 use viewer_roi::{Bodies, Roi, SeriesVolume, bodies, volume_over_series};
 use viewer_roi_tools::ImageKey;
-use viewer_types::PlaneGeometry;
+use viewer_types::{PlaneGeometry, Vec3};
 
 /// More of them are not listed.
 pub const MOST_LISTED: usize = 200;
@@ -160,6 +160,28 @@ impl Solid {
             Ok(volume) => about(volume, self.by_hand, self.generated),
             Err(why) => vec![format!("No volume: {why}.")],
         }
+    }
+
+    /// The corners of a box in the patient that its outlines are in.
+    pub fn corners(&self, planes: &Planes) -> Vec<Vec3> {
+        let mut ends = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        for (image, roi) in &self.rois {
+            let Some(Some(plane)) = planes.in_file.get(*image) else {
+                continue;
+            };
+            for at in super::paper::around(roi) {
+                let p = plane.pixel_to_patient(at[0], at[1]);
+                for i in 0..3 {
+                    ends[0][i] = ends[0][i].min(p[i]);
+                    ends[1][i] = ends[1][i].max(p[i]);
+                }
+            }
+        }
+        if ends[0][0] > ends[1][0] {
+            return Vec::new();
+        }
+        let corner = |c: usize| std::array::from_fn(|i| ends[c >> i & 1][i]);
+        (0..8).map(corner).collect()
     }
 
     /// `12.345 cm³`

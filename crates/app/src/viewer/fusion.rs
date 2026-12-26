@@ -1,7 +1,9 @@
 //! Fusion: another series laid over the images of a tile, for example PET on CT.
 
 use super::cell::Cell;
+use super::less::Mode;
 use super::marked::Marked;
+use super::pet::PetDefaults;
 use super::tile::{Content, Tile};
 use super::{Answer, StudyView, is_shown};
 use crate::feature::Planes;
@@ -36,6 +38,8 @@ pub struct Over {
     /// Moved in the patient by the user, mm.
     pub moved: Vec3,
     pet_over_ct: bool,
+    /// Nobody has changed its look yet, and the settings for PET were not used.
+    is_new: bool,
     stage: Stage,
 }
 
@@ -109,10 +113,25 @@ impl Over {
         matches!(self.stage, Stage::Ready(_) | Stage::Failed(_))
     }
 
+    pub(super) fn begin_as_pet(&mut self, pet: &PetDefaults) {
+        let Stage::Ready(volume) = &self.stage else {
+            return;
+        };
+        if let Some(look) = self.look.as_mut()
+            && std::mem::take(&mut self.is_new)
+        {
+            pet.begin(look, volume, true);
+        } else if let Some(look) = &mut self.look {
+            look.least = pet.least_of(volume);
+        }
+    }
+
     fn ready(&mut self, volume: Arc<SeriesVolume>) {
         let mut look = Look::on_top(&volume, self.pet_over_ct);
+        self.is_new = true;
         if let Some(saved) = self.saved.take() {
             look.restore(&saved);
+            self.is_new = false;
         }
         self.look = Some(look);
         self.stage = Stage::Ready(volume);
@@ -170,13 +189,14 @@ impl Wanted {
         (self.moved != [0.0; 3]).then_some(self.moved)
     }
 
-    /// The values at the pixels of an image, not a number where the volume has none. Only
-    /// where the pixels of both are of the same size and direction, and with what speaks
-    /// against it although the user wants it.
+    /// The values at the pixels of an image, not a number where the volume has none, and with
+    /// what speaks against it although the user wants it. `alike` is only where the pixels of
+    /// both are of the same size and direction.
     pub fn values(
         &self,
         of: &FrameHeader,
         size: [u32; 2],
+        alike: bool,
     ) -> Result<(Vec<f32>, Option<Refusal>), String> {
         let space = SeriesGeometry {
             study_uid: of.file.study_uid.clone(),
@@ -194,13 +214,13 @@ impl Wanted {
         let along = |a: Vec3, b: Vec3| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>().abs();
         // A tenth of a pixel at the edge of 500.
         let same = |a, b| along(a, b) > 1.0 - 2e-8;
-        if !same(plane.row_dir, first.row_dir) || !same(plane.col_dir, first.col_dir) {
+        if alike && !(same(plane.row_dir, first.row_dir) && same(plane.col_dir, first.col_dir)) {
             return Err("The images of the two series lie at an angle to each other.".into());
         }
         let differ = super::less::differ;
         let sizes = differ("The pixels", plane.col_spacing, first.col_spacing)
             .or_else(|| differ("The pixels", plane.row_spacing, first.row_spacing));
-        if let Some(why) = sizes {
+        if let Some(why) = sizes.filter(|_| alike) {
             return Err(format!("{why}."));
         }
         // Where the volume is moved to the right, the image is further left in it.
@@ -222,7 +242,7 @@ impl Wanted {
             let whole = [of.width, of.height];
             if size != whole {
                 // A corner alone, asked for the header only. The rest can be covered.
-                self.values(of, whole)?;
+                self.values(of, whole, alike)?;
                 return Ok((values, refusal));
             }
             return Err(super::less::BEYOND.into());
@@ -483,6 +503,15 @@ pub fn other_patient(row: &SeriesRow) -> Option<PatientId> {
 pub const PATIENTS: &str =
     "The files of the two series name different patients, or one with different names or IDs.";
 
+/// What is to be done with it.
+#[derive(Clone, Copy)]
+enum Drop {
+    Show,
+    Fuse,
+    Mpr,
+    Join(Mode),
+}
+
 /// A series that was dropped on another one.
 pub struct Dropped {
     tile: usize,
@@ -544,6 +573,7 @@ impl StudyView {
             by_choice: saved.by_choice,
             moved: saved.moved,
             pet_over_ct,
+            is_new: false,
             stage: Stage::Asked(request),
         };
         if let Some(volume) = self.volumes.get(&id).and_then(Weak::upgrade) {
@@ -645,19 +675,22 @@ impl StudyView {
         let Some((tile, refusal, top, base)) = asked else {
             return;
         };
-        let less = self.tiles[tile]
-            .content()
-            .is_some_and(|c| c.less().is_some());
-        let (not_done, anyway, hint) = match less {
-            false => (
+        let less = self.tiles[tile].content().and_then(Content::less);
+        let (not_done, anyway, hint) = match less.map(|h| h.mode) {
+            None => (
                 "laid over",
                 "Lay over anyway",
                 "The images then stay marked as fused by your choice",
             ),
-            true => (
+            Some(Mode::Less) => (
                 "subtracted from",
                 "Subtract anyway",
                 "The images then stay marked as subtracted by your choice",
+            ),
+            Some(_) => (
+                "joined with",
+                "Join anyway",
+                "The images then stay marked as joined by your choice",
             ),
         };
         let mut answer = None;
@@ -739,6 +772,7 @@ impl StudyView {
             self.dropped = None;
             return;
         };
+        let grey = self.tiles[tile].content().and_then(Content::has_colours) == Some(false);
         let mut done = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut chosen = None;
         let area = egui::Area::new(ui.scope_id().with("dropped"))
@@ -750,12 +784,18 @@ impl StudyView {
                     ui.set_max_width(320.0);
                     ui.colored_label(theme::DIM, format!("{top} on {}", base.1));
                     ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
-                    for (i, text) in ["Show it here", "Fusion: lay it over", "Fusion in MPR"]
-                        .into_iter()
-                        .enumerate()
-                    {
+                    let mut entry = |ui: &mut Ui, text: &str, what: Drop| {
                         if ui.selectable_label(false, text).clicked() {
-                            chosen = Some(i);
+                            chosen = Some(what);
+                        }
+                    };
+                    entry(ui, "Show it here", Drop::Show);
+                    entry(ui, "Fusion: lay it over", Drop::Fuse);
+                    entry(ui, "Fusion in MPR", Drop::Mpr);
+                    if grey {
+                        ui.separator();
+                        for mode in Mode::ALL {
+                            entry(ui, mode.name(), Drop::Join(mode));
                         }
                     }
                     ui.separator();
@@ -764,9 +804,13 @@ impl StudyView {
             });
         done |= !new && area.response.clicked_elsewhere();
         match chosen {
-            Some(0) => self.show_series(tile, series, services),
-            Some(1) => self.fuse(tile, series, services),
-            Some(_) => {
+            Some(Drop::Show) => self.show_series(tile, series, services),
+            Some(Drop::Fuse) => self.fuse(tile, series, services),
+            Some(Drop::Join(mode)) => {
+                self.active = tile;
+                self.join_series(series, mode, services);
+            }
+            Some(Drop::Mpr) => {
                 use crate::feature::{Command, Kind, Request};
                 services.ask(Request::To(Kind::Mpr, Command::Fuse(base.0, series)));
             }

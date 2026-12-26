@@ -7,9 +7,9 @@ use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{Align, Align2, Color32, Galley, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationField, AnnotationInput, AnnotationLine, Corner, FitLine, FrameHeader, Identity,
-    Rect as Area, ViewTransform, Viewport, annotation_field, annotation_lines, fit_text,
-    header_edge_labels, person_name, scale_bar,
+    AnnotationField, AnnotationInput, AnnotationLine, COVERED_BY_FILE, Corner, FitLine,
+    FrameHeader, Identity, Rect as Area, ViewTransform, Viewport, annotation_field,
+    annotation_lines, fit_text, header_edge_labels, person_name, scale_bar,
 };
 
 /// Text that stays readable on any image, white ones too.
@@ -187,6 +187,8 @@ pub struct ImageText<'a> {
     pub repeated: bool,
     /// Which phase of a series in time, on every image.
     pub phase: Option<String>,
+    /// The file has a shutter that hides a part of the image.
+    pub covered: bool,
     /// The value under the pointer.
     pub probe: Option<String>,
     /// Lines above the others at the bottom left.
@@ -298,8 +300,20 @@ impl ImageText<'_> {
                 corner.clear();
             }
         }
-        bottom_left.splice(0..0, self.more.iter().cloned());
+        // What it says must be readable as a whole, for example why there is no SUV.
+        let more = self.more.iter().flat_map(|l| {
+            let parts = whole_lines(painter, &l.text, size, inner.width());
+            let rank = l.rank;
+            let parts = parts.into_iter();
+            parts.map(move |text| AnnotationLine { text, rank })
+        });
+        bottom_left.splice(0..0, more);
         let phase = self.phase.clone();
+        // Left out last, after everything but who it is and which image.
+        bottom_left.extend(self.covered.then(|| AnnotationLine {
+            text: COVERED_BY_FILE.into(),
+            rank: 1,
+        }));
         bottom_left.extend(phase.map(|text| AnnotationLine { text, rank: 0 }));
         // The value under the pointer comes last, so that the lines above it do not move.
         let probe = self.probe.as_ref();
@@ -444,6 +458,11 @@ impl ImageText<'_> {
             pos2(across.max, self.line.min(rect.bottom() - edge)),
         );
         let mut lines = Vec::new();
+        // On every image too: nobody else says that a part of it is missing.
+        lines.extend(
+            self.covered
+                .then(|| (COVERED_BY_FILE.to_owned(), Weight::Medium, dim)),
+        );
         let input = AnnotationInput {
             header: self.header,
             viewport: self.viewport,
@@ -530,10 +549,21 @@ impl ImageText<'_> {
             more.push(day + &series);
             more.extend(annotation_field(AnnotationField::ImageTime, &input));
         }
+        let first = more.len();
         more.extend(self.more.iter().map(|l| l.text.clone()));
+        let last = more.len();
         more.extend(self.probe.clone().filter(|p| !p.trim().is_empty()));
         for (i, words) in more.into_iter().enumerate() {
-            let galley = line(&words, body, Weight::Medium, dim, room);
+            let mut galley = line(&words, body, Weight::Medium, dim, room);
+            if (first..last).contains(&i) && galley.elided {
+                // Over several lines, when there is room.
+                let font = look::text(body, Weight::Medium);
+                let whole = painter.layout(words, font, dim, room.max(20.0));
+                let place = Rect::from_min_size(pos2(left, top), whole.size());
+                if out.is_free(place) && place.bottom() < inner.bottom() {
+                    galley = whole;
+                }
+            }
             let mut place = Rect::from_min_size(pos2(left, top), galley.size());
             if i == 0 && !self.repeated {
                 // The name of the series tells what was computed, so it is not left out as long
@@ -584,8 +614,9 @@ impl ImageText<'_> {
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
         let at = inner.right_bottom() - vec2(self.right, 0.0);
         out.put(at, Align2::RIGHT_BOTTOM, line(&number, BODY, white), white);
-        if let Some(phase) = &self.phase {
-            let galley = line(phase, BODY, white);
+        let covered = self.covered.then_some(COVERED_BY_FILE);
+        for words in self.phase.as_deref().into_iter().chain(covered) {
+            let galley = line(words, BODY, white);
             let place = Align2::RIGHT_BOTTOM.anchor_size(at, galley.size());
             let place = out.make_room(place, -1.0, inner);
             out.put(place.right_bottom(), Align2::RIGHT_BOTTOM, galley, white);

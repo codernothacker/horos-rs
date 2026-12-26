@@ -3,7 +3,7 @@
 
 use super::controls::Panel;
 use super::flat::Shades;
-use super::less::How;
+use super::less::{How, Mode};
 use super::order::By;
 use super::slab::Slab;
 use super::{Content, StudyView};
@@ -16,12 +16,13 @@ use dicom_dictionary_std::tags;
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use std::path::Path;
+use std::sync::Arc;
 use viewer_dicom_core::DicomFile;
 use viewer_engine::{
-    CancelToken, Channel, Command, FrameSource, Kernel, Limits, LoadedFrame, SlabKind,
+    CancelToken, Channel, Command, FrameSource, Kernel, Limits, LoadedFrame, Primary, SlabKind,
 };
 use viewer_roi_tools::Tool;
-use viewer_types::Pixels;
+use viewer_types::{Pixels, Window};
 
 pub(super) fn program(folder: &Path, study: &str, series: &[&str]) -> Program {
     let mut p = with_data(folder, data::STUDIES, data::make);
@@ -369,7 +370,9 @@ fn collected(p: &mut Program, what: What) -> Result<Collected, String> {
         what,
         every: 1,
         same_part: true,
+        shutter: true,
         smooth: true,
+        made: None,
     };
     let source = crate::films::source();
     collect(
@@ -631,6 +634,109 @@ fn a_changed_series_is_saved_with_its_values_and_places() {
     assert_eq!(made_of(file), 3);
 }
 
+/// The same two series, multiplied and as colours of one image.
+#[test]
+fn two_series_are_multiplied_or_become_colours_of_one_image() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-4002", &["With contrast"]);
+    let id = study(&mut p).id;
+    go(&mut p, 10);
+    let file = values(&mut p);
+    let window = Window {
+        center: 100.0,
+        width: 400.0,
+    };
+    active(&mut p).apply(Command::SetWindowValues(window));
+    let join = |p: &mut Program, mode: Mode| {
+        let of = study(p).series_named("Without contrast").unwrap();
+        app(p).with_view(id, |v, s| v.join_series(of, mode, s));
+        settle(p);
+    };
+    join(&mut p, Mode::Less);
+    let less = values(&mut p);
+
+    join(&mut p, Mode::Times);
+    says(&mut p, "Multiplied by CT Without contrast");
+    // The button is called after what is on.
+    p.run_steps(3);
+    p.get_by_label_contains("Multiplied: tools");
+    let product = values(&mut p);
+    let mut seen = 0;
+    for ((product, image), less) in product.iter().zip(&file).zip(&less) {
+        if less.is_finite() {
+            let wanted = image * (image - less);
+            assert!(
+                (product - wanted).abs() <= wanted.abs() * 1e-5,
+                "{product} {wanted}"
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 1000);
+    let header = Arc::clone(&active(&mut p).shown().unwrap().1.header);
+    assert_eq!(header.unit, viewer_engine::PixelUnit::Unspecified);
+
+    // With the window that the image had before, not with that of the product.
+    let theirs = Window {
+        center: 0.0,
+        width: 2000.0,
+    };
+    study(&mut p)
+        .over_in(0, |over| over.look.as_mut().unwrap().window = theirs)
+        .unwrap();
+    join(&mut p, Mode::Colour(Primary::Red, None));
+    says(&mut p, "CT Without contrast in red");
+    p.run_steps(3);
+    p.get_by_label_contains("In red: tools");
+    // The window of a CT is a LINEAR one: 100 and 400 is from -100 to 299, both included.
+    let exact = Window {
+        center: 99.5,
+        width: 399.0,
+    };
+    says(&mut p, "The image in the other colours, WL: 100 WW: 399");
+    let light = |v: f32, w: Window| {
+        let part = (f64::from(v) - w.center) / w.width + 0.5;
+        (part.clamp(0.0, 1.0) * 255.0).round() as i32
+    };
+    let colours = |p: &mut Program| {
+        let frame = &active(p).shown().unwrap().1.frame;
+        let Pixels::Rgba8(all) = &frame.pixels else {
+            panic!("the image is grey")
+        };
+        all.as_chunks::<4>().0.to_vec()
+    };
+    let red = colours(&mut p);
+    for ((pixel, image), less) in red.iter().zip(&file).zip(&less) {
+        let grey = light(*image, exact);
+        assert_eq!([pixel[1], pixel[2]].map(i32::from), [grey; 2]);
+        if less.is_finite() {
+            let other = light(image - less, theirs);
+            assert!((i32::from(pixel[0]) - other).abs() <= 1);
+        }
+    }
+    join(&mut p, Mode::Colour(Primary::Blue, None));
+    let blue = colours(&mut p);
+    assert!(blue.iter().zip(&red).all(|(b, r)| b[2] == r[0]));
+
+    // It comes back with the view, and paper has the same.
+    let saved_view = study(&mut p).save();
+    let written = serde_json::to_string(&saved_view).unwrap();
+    let again: super::SavedView = serde_json::from_str(&written).unwrap();
+    // The values of the other series are read again.
+    assert_eq!(serde_json::to_string(&again).unwrap(), written);
+    let changes = again.pictures()[0].as_ref().unwrap().changes.clone();
+    assert_eq!(changes.told().as_deref(), Some("a series as a colour"));
+    let one = collected(&mut p, What::Image).unwrap();
+    is_as_on_the_screen(&mut p, &one.pictures[0], &["in blue"]);
+
+    // The series ends it, and the values and the window are those of the file.
+    app(&mut p).with_view(id, |v, _| v.end_fusion(0));
+    settle(&mut p);
+    assert_eq!(values(&mut p), file);
+    let now = active(&mut p).viewport.windowing().unwrap().window;
+    assert_eq!(now, window);
+}
+
 /// CT with contrast, less one without, after the patient has moved.
 #[test]
 fn one_series_is_taken_off_another_one_at_the_same_place() {
@@ -683,6 +789,7 @@ fn one_series_is_taken_off_another_one_at_the_same_place() {
     };
     let how = How {
         limits: Some(limits),
+        ..How::default()
     };
     active(&mut p).set_less(Some(how));
     settle(&mut p);

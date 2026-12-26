@@ -255,7 +255,11 @@ fn plist() -> String {
 }
 
 /// The glass over a part of a tile, compared with the CPU.
-struct Glass(&'static str, usize, [f32; 2]);
+pub(super) struct Glass(
+    pub(super) &'static str,
+    pub(super) usize,
+    pub(super) [f32; 2],
+);
 
 impl Step for Glass {
     fn name(&self) -> String {

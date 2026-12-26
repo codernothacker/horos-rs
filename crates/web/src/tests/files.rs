@@ -200,6 +200,80 @@ fn several_frames_of_one_image() {
     assert_eq!(reply.status, 404);
 }
 
+/// The large image of the page and all drawn pictures, but not the files.
+#[test]
+fn a_shutter_of_the_file_covers_what_is_drawn() {
+    let house = House::new();
+    let mut object = slice(4, 1, 1);
+    let text = |tag, text: &str| DataElement::new(tag, VR::IS, text);
+    object.put(DataElement::new(tags::SHUTTER_SHAPE, VR::CS, "RECTANGULAR"));
+    // Rows 3 to 6 and columns 2 to 5 of 8, counted from 1.
+    object.put(text(tags::SHUTTER_UPPER_HORIZONTAL_EDGE, "3"));
+    object.put(text(tags::SHUTTER_LOWER_HORIZONTAL_EDGE, "6"));
+    object.put(text(tags::SHUTTER_LEFT_VERTICAL_EDGE, "2"));
+    object.put(text(tags::SHUTTER_RIGHT_VERTICAL_EDGE, "5"));
+    let shade = PrimitiveValue::from(0x4D4D_u16);
+    object.put(DataElement::new(
+        tags::SHUTTER_PRESENTATION_VALUE,
+        VR::US,
+        shade,
+    ));
+    let is_free = |i: usize| (2..6).contains(&(i / 8)) && (1..5).contains(&(i % 8));
+    let stored: Vec<u16> = (0..64)
+        .map(|i| if is_free(i) { 1500 } else { 3000 })
+        .collect();
+    let pixels = PrimitiveValue::U16(stored.clone().into());
+    object.put(DataElement::new(tags::PIXEL_DATA, VR::OW, pixels));
+    let whole = file(object, uids::EXPLICIT_VR_LITTLE_ENDIAN);
+    let study = house.import(std::slice::from_ref(&whole));
+
+    let all = house.log_in("all");
+    let series = house.series(4);
+    let target = format!("/api/studies/{}/series/{series}/frames/0", study.0);
+    let reply = all.get(&target);
+    let (pixels, covered) = reply.body[52..].split_at(128);
+    assert_eq!(reply.body[15] & 12, 4);
+    for (i, value) in pixels.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!(covered[i / 8] >> (i % 8) & 1 == 0, is_free(i), "{i}");
+        // Those that are covered do not even go to the browser.
+        assert!(is_free(i) || u16::from_le_bytes(*value) == 0, "{i}");
+    }
+    assert_eq!(covered[8..], [0x4D]);
+    assert!(include_str!("../pages/app.js").contains(viewer_engine::COVERED_BY_FILE));
+
+    let uid = study_uid(4);
+    let one = format!("/dicom-web/studies/{uid}/series/{uid}.1/instances/{uid}.1.1");
+    let wado =
+        format!("/wado?requestType=WADO&studyUID={uid}&seriesUID={uid}.1&objectUID={uid}.1.1");
+    let png = "Accept: image/png\r\n";
+    for target in [
+        format!("{one}/rendered"),
+        format!("{one}/rendered?window=0,5000,linear"),
+        format!("{one}/frames/1/rendered"),
+        format!("{wado}&contentType=image%2Fpng"),
+    ] {
+        let reply = house.dicomweb("all", &target, png);
+        let decoder = png::Decoder::new(std::io::Cursor::new(reply.body));
+        let mut reader = decoder.read_info().unwrap();
+        let mut dots = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut dots).unwrap();
+        for (i, dot) in dots.as_chunks::<3>().0.iter().enumerate() {
+            assert_eq!(*dot == [0x4D; 3], !is_free(i), "{target} {i} {dot:?}");
+        }
+    }
+
+    // The file and its pixels stay as they are.
+    let frames = house.dicomweb("all", &format!("{one}/frames/1"), "");
+    let stored: Vec<u8> = stored.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(parts(&frames)[0].1, stored);
+    let taken = house.dicomweb(
+        "all",
+        &format!("{wado}&contentType=application%2Fdicom"),
+        "",
+    );
+    assert_eq!(taken.body, whole);
+}
+
 /// Implicit VR: sequences without an end in each other, 200 000 of them.
 fn nested() -> Vec<u8> {
     let one = [

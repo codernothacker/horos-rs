@@ -41,6 +41,9 @@ mod pair;
 mod pair_tests;
 #[cfg(test)]
 mod patients_tests;
+pub mod pet;
+#[cfg(test)]
+mod pet_tests;
 mod phases;
 #[cfg(test)]
 mod phases_tests;
@@ -52,6 +55,9 @@ mod scrolling;
 mod scrolling_tests;
 mod session;
 mod settings;
+pub mod shutter;
+#[cfg(test)]
+mod shutter_tests;
 mod single;
 pub mod slab;
 #[cfg(test)]
@@ -118,6 +124,8 @@ pub enum ViewRequest {
     /// Something in the library is different now, so the study list reads it again.
     LibraryChanged,
     SaveSettings,
+    /// The image in front, without names, to the clipboard.
+    Copy,
     /// The window with this view covers the screen, and the main window shows nothing else.
     FullScreen(bool),
     /// To the list of studies.
@@ -578,6 +586,7 @@ impl StudyView {
                         }
                         if before.is_none() {
                             content.middle_soon = !has_a_place && content.may_begin_inside();
+                            content.pet_soon = true;
                             new = Some((content.row.id, i));
                         }
                         if let Some((_, kept)) = before {
@@ -825,6 +834,49 @@ impl StudyView {
         }
     }
 
+    /// The image in front as a picture for the clipboard.
+    pub fn copy(&mut self, named: bool) -> Option<feature::Command> {
+        match self.movie(1.0)? {
+            feature::Command::Movie {
+                study,
+                series,
+                shown: Some(shown),
+            } => Some(feature::Command::Copy {
+                study,
+                series,
+                shown,
+                named,
+            }),
+            _ => None,
+        }
+    }
+
+    /// How the view shows its images, for pictures of the study.
+    pub fn shown_as(&mut self) -> Option<Box<crate::movie::Shown>> {
+        match self.movie(1.0)? {
+            feature::Command::Movie { shown, .. } => shown,
+            _ => None,
+        }
+    }
+
+    /// The image in front with its ROIs as a DICOM image in the study.
+    pub fn capture(&mut self, mark: bool) -> Option<feature::Command> {
+        match self.movie(1.0)? {
+            feature::Command::Movie {
+                study,
+                series,
+                shown,
+            } => Some(feature::Command::Capture {
+                study,
+                series: Some(series),
+                shown,
+                which: (crate::movie::Extent::Image, crate::movie::Pictures::Range),
+                mark,
+            }),
+            _ => None,
+        }
+    }
+
     /// Asks for all elements of that image. None without images.
     pub fn meta_data(&self) -> Option<feature::Command> {
         let (series, image) = self.front()?;
@@ -928,6 +980,7 @@ impl StudyView {
         if std::mem::take(&mut self.library_changed) {
             cx.requests.push(ViewRequest::LibraryChanged);
         }
+        self.begin_pets(&cx.settings.pet);
         self.follow_protocol(cx);
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {

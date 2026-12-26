@@ -320,3 +320,40 @@ fn each_picture_is_of_its_phase() {
     assert!(!to.join("Movie").exists());
     close(&mut p, tab);
 }
+
+/// Paper, e-mail and a file say which phase the picture shows, and not which one is wanted.
+#[test]
+fn a_picture_of_a_phase_says_which_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open_all(&mut p, Command::OpenRendering);
+    go(&mut p, tab, 2);
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let library = app(&mut p).library().unwrap().clone();
+    let text = "Phase 3 of 5: 300 ms";
+    let s = scene(&mut p, tab);
+    let (study, base) = s.ids.unwrap();
+    let drawing = s.drawing(&gfx, 1.0, None).unwrap();
+    assert!(drawing.about.kind.contains(text), "{}", drawing.about.kind);
+    let made = crate::made::Made::of_volume(drawing, study, base);
+    let all = made.collect(&library, &Default::default()).unwrap();
+    let words = &all.pictures[0].header.joined.as_ref().unwrap().words;
+    assert!(words.contains(text), "{words}");
+
+    let drawing = scene(&mut p, tab).drawing(&gfx, 1.0, None).unwrap();
+    app(&mut p).with_features(|f, cx| {
+        let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+        scene.save_in_study(drawing, &gfx, &cx.services, (study, base))
+    });
+    until(&mut p, "the file", settled);
+    let all = library.series(study).unwrap();
+    let new = all.iter().find(|s| s.description == "3D pictures").unwrap();
+    let files = library.series_files(new.id).unwrap();
+    let file = DicomFile::open(&files[0].path).unwrap();
+    let tag = dicom_dictionary_std::tags::DERIVATION_DESCRIPTION;
+    let said = file.data_set().element(tag).unwrap().to_str().unwrap();
+    assert!(said.contains(text), "{said}");
+}

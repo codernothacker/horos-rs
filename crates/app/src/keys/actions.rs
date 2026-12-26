@@ -263,6 +263,24 @@ const EVERYWHERE: &[Line] = &[
         "Export to TIFF\u{2026}",
         &[(COMMAND.plus(Modifiers::ALT), Key::E)],
     ),
+    (
+        "dicom.picture",
+        "Save Image with ROIs as DICOM\u{2026}",
+        &[],
+    ),
+    (
+        "dicom.key",
+        "Save as DICOM SC and Mark as Key Image\u{2026}",
+        &[],
+    ),
+    (
+        "dicom.marked",
+        "Export ROI and Key Images as a DICOM Series\u{2026}",
+        &[],
+    ),
+    ("copy", "Copy Image", &[]),
+    ("copy.named", "Copy Image with the Patient's Name", &[]),
+    ("show_file", "Show in the Folder\u{2026}", &[]),
     ("mail", "Send by E-mail\u{2026}", &[]),
     ("burn", "Burn\u{2026}", &[]),
     ("anonymize", "Anonymize\u{2026}", &[]),
@@ -394,6 +412,7 @@ const VIEW: &[Line] = &[
     ("magnifier", "Magnifying glass", &[(NONE, Key::Z)]),
     ("smooth", "Smooth pixels", &[(NONE, Key::S)]),
     ("overlays", "Overlays", &[(NONE, Key::O)]),
+    ("shutter", "Shutter", &[]),
     ("annotations", "Text on the images", &[]),
     ("annotations.next", "Next kind of text on the images", &[]),
     (

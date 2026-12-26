@@ -9,6 +9,7 @@ use crate::print::printer::SIZES;
 use crate::roi::Names;
 use crate::settings::Settings;
 use crate::settings::file::Group;
+use crate::viewer::pet::{ALONE, ON_TOP, OPACITIES};
 use crate::viewer::{Level, MouseTool, SyncBy};
 
 pub struct Entry {
@@ -102,6 +103,14 @@ pub enum What {
     /// Fields of DICOM files, see [`Comments`].
     Fields(fn(&mut Settings) -> &mut Vec<String>),
     Page(Page),
+    /// Several settings at once.
+    Set(Set),
+}
+
+pub struct Set {
+    pub button: &'static str,
+    pub is_so: fn(&Settings) -> bool,
+    pub set: fn(&mut Settings),
 }
 
 const LEVELS: [Level; 5] = [
@@ -191,6 +200,17 @@ macro_rules! choice {
     };
 }
 
+/// One of the names of a list.
+macro_rules! table {
+    ($name:literal, $words:literal, $names:ident, $($field:ident).+) => {
+        entry(Section::Images, $name, $words, "", What::Choice(Choice {
+            names: $names,
+            get: |s| $names.iter().position(|n| *n == s.$($field).+).unwrap_or(0),
+            set: |s, i| s.$($field).+ = $names[i].into(),
+        }))
+    };
+}
+
 macro_rules! page {
     ($section:ident, $name:literal, $words:literal, $hint:literal, $page:ident) => {
         entry(
@@ -252,10 +272,36 @@ pub static ENTRIES: &[Entry] = &[
     switch!(Images, "Leave out names and IDs", "anonymous demonstration teaching identity",
         "On the images on the screen. The files keep them.", viewer.hide_identity),
     switch!(Images, "Drawings that come with the images", "overlays", "", viewer.overlays),
+    switch!(Images, "Use the shutters of the files", "cover collimation black surroundings",
+        "What a file wants to be covered is covered. No value is changed.", viewer.shutter),
     switch!(Images, "Smooth pixels", "interpolation bilinear", "Otherwise they are squares.",
         viewer.smooth),
     switch!(Images, "Use the VOI LUT of the files", "window lookup table",
         "Otherwise the window level and width of the files.", viewer.use_voi_lut),
+    entry(Section::Images, "Colours, window and opacity of PET",
+        "horos osirix defaults positron nuclear inverse",
+        "Inverted grey alone, the lower end of the window stays at 0, and over other images the \
+         logarithmic opacity.",
+        What::Set(Set {
+            button: "As in Horos",
+            is_so: |s| s.viewer.pet.is_as_in_horos(),
+            set: |s| s.viewer.pet.set_as_in_horos(),
+        })),
+    switch!(Images, "PET begins with a window in SUV", "positron nuclear uptake",
+        "Where the files say what is needed for it. Otherwise with the window of the file.",
+        viewer.pet.in_suv),
+    number!(Images, "This window begins at", "PET SUV minimum lower",
+        "Also the lower end that stays while the window is dragged.",
+        viewer.pet.from: f64, [0.0, 100.0], 0.05, " SUV"),
+    number!(Images, "This window ends at", "PET SUV maximum upper", "",
+        viewer.pet.to: f64, [0.1, 1000.0], 0.05, " SUV"),
+    switch!(Images, "Dragging moves only the upper end of the window of PET",
+        "window level width minimum fixed SUV", "", viewer.pet.fixed_minimum),
+    table!("Colours of PET alone", "color table CLUT inverse black white", ALONE, viewer.pet.alone),
+    table!("Colours of PET over other images", "color table CLUT fusion", ON_TOP,
+        viewer.pet.on_top),
+    table!("Opacity of PET over other images", "fusion blending transparency table", OPACITIES,
+        viewer.pet.opacity),
     switch!(Images, "Lines where the active image cuts the others", "reference cross", "",
         viewer.reference_lines),
     switch!(Images, "Lines of its first and last image too", "reference", "",
@@ -366,6 +412,12 @@ pub static ENTRIES: &[Entry] = &[
         &["As on the screen", "As in the file"], PICTURE_HEIGHTS, images.height),
     switch!(Export, "Text on pictures", "annotations", "", images.text),
     switch!(Export, "ROIs and overlays on pictures", "", "", images.overlays),
+    choice!(Export, "Size of pictures saved as DICOM", "secondary capture roi height", "",
+        &["As on the screen", "As in the file"], PICTURE_HEIGHTS, captures.height),
+    switch!(Export, "Text on pictures saved as DICOM", "secondary capture annotations",
+        "A viewer writes its own texts over them.", captures.text),
+    switch!(Export, "Overlays on pictures saved as DICOM", "secondary capture", "",
+        captures.overlays),
     page!(Network, "Nodes and listener", "pacs dicom locations ae title port tls", "", Nodes),
     page!(Network, "Automatic queries", "auto query retrieve pacs", "", Auto),
     page!(Network, "Web server", "portal browser sharing accounts password", "", Web),
@@ -381,7 +433,7 @@ impl Entry {
     /// None for what has a page of its own.
     pub fn group(&self) -> Option<Group> {
         match self.what {
-            What::Page(_) => None,
+            What::Page(_) | What::Set(_) => None,
             _ if self.computer => Some(Group::Computer),
             _ => Some(Group::Listed),
         }
@@ -412,7 +464,7 @@ impl Entry {
                     false => names.join(" / "),
                 }
             }
-            What::Page(_) => String::new(),
+            What::Page(_) | What::Set(_) => String::new(),
         }
     }
 
@@ -428,7 +480,7 @@ impl Entry {
             What::Choice(c) => (c.set)(settings, (c.get)(usual)),
             What::Color(field) => *field(settings) = *field(&mut usual.clone()),
             What::Fields(field) => *field(settings) = field(&mut usual.clone()).clone(),
-            What::Page(_) => {}
+            What::Page(_) | What::Set(_) => {}
         }
     }
 
@@ -460,7 +512,7 @@ impl Entry {
                 }
             }
             What::Fields(field) => Comments::tidy(field(settings)),
-            What::Switch(_) | What::Choice(_) | What::Page(_) => {}
+            What::Switch(_) | What::Choice(_) | What::Page(_) | What::Set(_) => {}
         }
     }
 
@@ -498,7 +550,7 @@ impl Entry {
                 .map(|i| with(&|s| field(s)[i] = (field(s)[i] + 0.5) % 1.0))
                 .collect(),
             What::Fields(field) => vec![with(&|s| field(s).push("0018,0015".into()))],
-            What::Page(_) => Vec::new(),
+            What::Page(_) | What::Set(_) => Vec::new(),
         }
     }
 }

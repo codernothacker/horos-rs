@@ -1,12 +1,13 @@
 //! Windows, colours and units of a volume.
 
+use crate::viewer::pet::drag_upper;
 use serde::{Deserialize, Serialize};
 use std::ops::Index;
 use std::sync::{PoisonError, RwLock};
 pub use viewer_engine::DisplayUnit as Unit;
 use viewer_engine::{
-    PixelUnit, WindowPreset, color_table, color_table_names, find_opacity_table, opacity_table,
-    own_color_tables, own_windows, usual_presets,
+    PixelUnit, WindowPreset, Windowing, color_table, color_table_names, find_opacity_table,
+    opacity_table, own_color_tables, own_windows, usual_presets,
 };
 use viewer_mpr::{Sample, SeriesVolume, Warning};
 use viewer_render::Clut;
@@ -206,6 +207,8 @@ pub struct Look {
     /// How it grows, as the number of an [`opacity_table`]; evenly without one. Only together
     /// with `by_value`.
     pub opacity_table: Option<u16>,
+    /// The lower end of the window stays here while it is dragged. Not kept in files.
+    pub least: Option<f64>,
 }
 
 impl Default for Look {
@@ -221,6 +224,7 @@ impl Default for Look {
             clut: 0,
             by_value: false,
             opacity_table: None,
+            least: None,
         }
     }
 }
@@ -265,6 +269,7 @@ impl Look {
             clut: 0,
             by_value: false,
             opacity_table: None,
+            least: None,
         }
     }
 
@@ -319,6 +324,16 @@ impl Look {
     /// As in the 2D viewer: right widens, up raises the level, and the speed follows the
     /// width.
     pub fn drag(&mut self, dx: f64, dy: f64) {
+        if let Some(least) = self.least {
+            let exact = Windowing {
+                window: self.window,
+                function: self.voi,
+            }
+            .to_exact();
+            self.window = drag_upper(exact.window, least, dy);
+            self.voi = exact.function;
+            return;
+        }
         let speed = self.window.width.abs().max(1e-6) / 256.0;
         // The linear function of DICOM has no narrower one.
         let least = if self.voi == VoiFunction::Linear {

@@ -107,6 +107,14 @@ impl Rois {
         self.editor.selection().iter().copied().collect()
     }
 
+    /// Of those on the active image.
+    pub fn first_selected(&self) -> Option<Arc<Roi>> {
+        let key = self.active_canvas()?.key;
+        let here = |id: &&RoiId| self.document.image_of(**id) == Some(key);
+        let id = self.editor.selection().iter().find(here)?;
+        self.document.get(*id).cloned()
+    }
+
     /// The image that all selected ROIs are on, with its description.
     fn selected_on(&self) -> Option<(Vec<RoiId>, ImageInfo)> {
         let ids = self.selected();
@@ -488,7 +496,7 @@ impl Rois {
         self.edit(ui, |r, ids, _| edit::merge_brushes(&mut r.document, ids));
     }
 
-    pub(super) fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
+    pub fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
         let (at, now) = ui.input(|i| (i.pointer.latest_pos(), i.time));
         self.say(text, at.unwrap_or(ui.max_rect().center()), now);
     }
@@ -520,18 +528,19 @@ impl Rois {
     // Copies
 
     /// Copy and paste arrive as events and not as keys. Call it when nothing else wants them.
-    pub fn clipboard_keys(&mut self, ui: &Ui) {
-        if self.tool().is_none() {
-            return;
-        }
+    /// True when something was to be copied and no ROI is selected: as in Horos it is the image.
+    pub fn clipboard_keys(&mut self, ui: &Ui) -> bool {
+        let (uses, mut image) = (self.tool().is_some(), false);
         for event in ui.input(|i| i.events.clone()) {
             match event {
-                egui::Event::Copy => self.copy(ui),
+                egui::Event::Copy if uses && !self.editor.selection().is_empty() => self.copy(ui),
+                egui::Event::Copy => image = true,
                 // Whatever the text is: ROIs are copied with one.
-                egui::Event::Paste(_) => self.paste(ui, Placement::PatientPosition),
+                egui::Event::Paste(_) if uses => self.paste(ui, Placement::PatientPosition),
                 _ => {}
             }
         }
+        image
     }
 
     /// Their values also go to the clipboard of the system, as text.

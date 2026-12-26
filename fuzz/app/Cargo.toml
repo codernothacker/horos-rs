@@ -9,6 +9,7 @@ publish = false
 
 # As in crates/app/Cargo.toml.
 [dependencies]
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 viewer-fuzz = { path = ".." }
 libfuzzer-sys = "=0.4.13"
 viewer-types = { path = "../../crates/types" }

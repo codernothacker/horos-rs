@@ -21,6 +21,7 @@ pub enum Icon {
     Stop,
     FullScreen,
     Overlay,
+    Shutter,
     Smooth,
     Help,
     Print,
@@ -197,6 +198,11 @@ impl Symbol for Icon {
                 painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
                 painter.circle_stroke(at(-1.5, 0.0), 3.2, stroke);
                 open(vec![at(2.0, 2.5), at(5.0, 4.5)]);
+            }
+            Icon::Shutter => {
+                painter.rect_filled(frame, 1.0, color);
+                let free = Rect::from_center_size(center, frame.size() * vec2(0.5, 0.45));
+                painter.rect_filled(free, 1.0, theme::IMAGE);
             }
             Icon::Smooth => {
                 // Steps, and the curve through them.

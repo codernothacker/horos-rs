@@ -69,11 +69,15 @@ pub(super) enum Tool {
     Rotate,
     Invert,
     Overlays,
+    Shutter,
     Smooth,
     Print,
     /// Of the window.
     Close,
 }
+
+const SHUTTER: &str =
+    "Shutter: covers what is outside of the selected ROI, or of the shutter of the file";
 
 /// The name of the dock, for the sheet that chooses its tools.
 pub const DOCK: &str = "dock";
@@ -98,7 +102,7 @@ pub(super) enum InDock {
     Do(Tool),
 }
 
-const DOCKED: [Item<InDock>; 29] = {
+const DOCKED: [Item<InDock>; 30] = {
     const fn docked(what: InDock, key: &'static str, name: &'static str, rank: u8) -> Item<InDock> {
         // Those without a rank are only offered.
         let place = if rank > 0 {
@@ -154,6 +158,7 @@ const DOCKED: [Item<InDock>; 29] = {
             0,
         ),
         docked(D::Do(Tool::Overlays), "overlays", "Overlays", 0),
+        docked(D::Do(Tool::Shutter), "shutter", "Shutter", 0),
         docked(D::Do(Tool::Smooth), "smooth", "Smooth", 0),
         docked(D::Do(Tool::Print), "print", "Print", 0),
     ]
@@ -171,7 +176,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 33] = {
+const ENTRIES: [Entry<Tool>; 34] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -204,6 +209,7 @@ const ENTRIES: [Entry<Tool>; 33] = {
         item(T::Rotate, "rotate", "Rotate 90", 6),
         item(T::Invert, "invert", "Invert", 10),
         item(T::Overlays, "overlays", "Overlays", 4),
+        item(T::Shutter, "shutter", "Shutter", 4),
         item(T::Smooth, "smooth", "Smooth", 3),
         item(T::Print, "print", "Print", 9),
         Entry::Item(Item {
@@ -392,6 +398,10 @@ impl StudyView {
         cx: &mut ViewContext,
     ) {
         let on = item.active;
+        let joined = self.active().and_then(Content::less).unwrap_or_default();
+        let joined = joined.mode.title();
+        let of_joined =
+            format!("{joined}: tools for a subtraction, and for two series in one image");
         let mut show = |glyph, name: &str, hint: &str| {
             widgets::dock_tool(ui, size, glyph, on, name, hint, "").clicked()
         };
@@ -459,10 +469,7 @@ impl StudyView {
                         (Panel::Fusion, Glyph::Layers, "Fusion", "Tools for a fusion")
                     }
                     InDock::Filter => (Panel::Filter, Glyph::Brush, "Filter", "Tools for filters"),
-                    InDock::Subtract => {
-                        let hint = "Tools for a subtraction";
-                        (Panel::Subtract, Glyph::Contrast, "Subtraction", hint)
-                    }
+                    InDock::Subtract => (Panel::Subtract, Glyph::Contrast, joined, &*of_joined),
                     InDock::Phases => {
                         let hint = "4D Player: the phases of this series";
                         (Panel::Phases, Glyph::Clock, "Phases", hint)
@@ -506,6 +513,7 @@ impl StudyView {
             Tool::FlipHorizontal => (Glyph::Sort, "Flip left to right (H)", false),
             Tool::FlipVertical => (Glyph::Sort, "Flip top to bottom (V)", false),
             Tool::Overlays => (Glyph::Text, "Overlays (O)", cx.settings.overlays),
+            Tool::Shutter => (Glyph::Box, SHUTTER, self.is_shutter_on(cx.settings)),
             Tool::Smooth => {
                 let on = self.active().map_or(self.smooth, Content::is_smooth);
                 (Glyph::Brush, "Smooth pixels (S)", on)
@@ -526,6 +534,7 @@ impl StudyView {
                 cx.settings.overlays = !on;
                 cx.requests.push(ViewRequest::SaveSettings);
             }
+            Tool::Shutter => self.toggle_shutter(ui, cx.settings),
             Tool::Smooth => self.toggle_smooth(cx),
             Tool::Print => self.print(cx),
             _ => self.apply(Command::Reset),
@@ -658,6 +667,13 @@ impl StudyView {
                 if bar::switch(ui, "Overlays", Icon::Overlay, on, hint).clicked() {
                     cx.settings.overlays = !on;
                     cx.requests.push(ViewRequest::SaveSettings);
+                }
+                return;
+            }
+            Tool::Shutter => {
+                let on = self.is_shutter_on(cx.settings);
+                if bar::switch(ui, "Shutter", Icon::Shutter, on, SHUTTER).clicked() {
+                    self.toggle_shutter(ui, cx.settings);
                 }
                 return;
             }

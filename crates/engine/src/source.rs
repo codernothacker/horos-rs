@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use viewer_dicom_core::dicom_object::Tag;
-use viewer_dicom_core::{DicomFile, ImageSides, Overlay, SpacingSource, SuvBasis, VoiLutFunction};
+use viewer_dicom_core::{
+    Cover, DicomFile, ImageSides, Overlay, Shutter, ShutterShape, SpacingSource, SuvBasis,
+    VoiLutFunction,
+};
 use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
 use crate::acquisition::AcquisitionInfo;
@@ -104,10 +107,16 @@ pub struct FrameHeader {
     /// Factor from the returned pixel values to SUVbw, when it is known. It is 1 when they
     /// are SUV already.
     pub suv_factor: Option<f64>,
+    /// Of a PET: why there is no factor.
+    pub suv_fault: Option<Arc<str>>,
     /// Windows of the file, in the unit of the returned pixel values.
     pub presets: Vec<WindowPreset>,
     /// The pixels are decoded to colour.
     pub color: bool,
+    /// What the file wants to be covered. The values below it are as in the file.
+    pub shutter: Option<Arc<Shutter>>,
+    /// It has one that cannot be used.
+    pub shutter_fault: bool,
     pub acquisition: AcquisitionInfo,
     /// Several images were made into this one. Never set by a [`FrameSource`].
     pub slab: Option<SlabFacts>,
@@ -137,6 +146,13 @@ pub enum JoinedHow {
     Less,
     /// Only what lies between limits is left of the difference.
     LessWithinLimits,
+    /// The image is multiplied by it.
+    Times,
+    /// It is one of the three colours of the image.
+    Colour,
+    /// The image itself was computed, as a plane through a volume or a picture of one. The
+    /// words say what it is, and there may be one series in it or two.
+    Computed,
 }
 
 impl Default for FrameHeader {
@@ -155,8 +171,11 @@ impl Default for FrameHeader {
             slice_location: None,
             unit: PixelUnit::Unspecified,
             suv_factor: None,
+            suv_fault: None,
             presets: Vec::new(),
             color: false,
+            shutter: None,
+            shutter_fault: false,
             acquisition: AcquisitionInfo::default(),
             slab: None,
             edits: None,
@@ -343,6 +362,7 @@ struct OpenFile {
     header: Arc<FileHeader>,
     /// Factor to SUVbw, and whether the values are SUVbw already.
     suv: Option<(f64, bool)>,
+    suv_fault: Option<Arc<str>>,
 }
 
 type Opening = Arc<OnceLock<Result<Arc<OpenFile>, LoadError>>>;
@@ -405,6 +425,52 @@ impl DicomSource {
             .map(|(factor, _)| factor)
     }
 
+    /// The first frame of a file that is not on the disk.
+    pub fn decode_bytes(&self, bytes: Vec<u8>) -> Result<LoadedFrame, LoadError> {
+        let file = DicomFile::from_bytes(bytes).map_err(LoadError::decode)?;
+        self.load(&OpenFile::new(file), 0, &CancelToken::default())
+    }
+
+    fn load(
+        &self,
+        open: &OpenFile,
+        frame: u32,
+        cancel: &CancelToken,
+    ) -> Result<LoadedFrame, LoadError> {
+        let header = self.frame_header(open, frame)?;
+        cancel.check()?;
+        let mut decoded = open.file.decode_frame(frame).map_err(LoadError::decode)?;
+        cancel.check()?;
+        if let (Some(factor), Pixels::Gray(values)) = (self.conversion(open), &decoded.pixels) {
+            if factor != 1.0 {
+                let scale = |v: &f32| (f64::from(*v) * factor) as f32;
+                decoded.pixels = Pixels::Gray(values.iter().map(scale).collect());
+            }
+            decoded.default_window = decoded
+                .default_window
+                .map(|w| suv_window(w, decoded.voi_function, factor).window);
+            decoded.voi_function = VoiFunction::LinearExact;
+            // Its input is the stored unit, not SUV.
+            decoded.voi_lut = None;
+        }
+        let mut loaded = LoadedFrame::new(decoded, Arc::new(header));
+        match open.file.overlays(frame) {
+            Ok(mut overlays) => {
+                let shutter = loaded.header.shutter.as_ref();
+                let shapes = shutter.map_or(&[][..], |s| &s.shapes);
+                // This one is no drawing.
+                let is_shutter = |o: &Overlay| {
+                    let same = |s: &_| matches!(s, ShutterShape::Bitmap(b) if b.group == o.group);
+                    shapes.iter().any(same)
+                };
+                overlays.retain(|o| !is_shutter(o));
+                loaded.overlays = overlays;
+            }
+            Err(e) => loaded.overlay_error = Some(e.to_string()),
+        }
+        Ok(loaded)
+    }
+
     fn frame_header(&self, open: &OpenFile, frame: u32) -> Result<FrameHeader, LoadError> {
         let info = open.file.frame_info(frame).map_err(LoadError::decode)?;
         let image = open.file.image().map_err(LoadError::decode)?;
@@ -435,6 +501,19 @@ impl DicomSource {
             }
         }
         let aspect = open.numbers(Tag(0x0028, 0x0034));
+        let pixel_aspect = match (info.spacing, aspect.as_slice()) {
+            (Some(s), _) => s.row / s.column,
+            (None, [v, h]) if *v > 0.0 && *h > 0.0 => v / h,
+            _ => 1.0,
+        };
+        let shutter = open.file.shutter(frame).map(|s| {
+            let fits = |s: &Shutter| Cover::fault(s, [image.columns, image.rows], pixel_aspect);
+            match s {
+                Some(s) if fits(&s).is_some() => (None, true),
+                s => (s.map(Arc::new), false),
+            }
+        });
+        let (shutter, shutter_fault) = shutter.unwrap_or((None, true));
         Ok(FrameHeader {
             file: Arc::clone(&open.header),
             frame,
@@ -446,11 +525,7 @@ impl DicomSource {
             spacing_at_detector: info
                 .spacing
                 .is_some_and(|s| s.source == SpacingSource::ImagerPixelSpacing),
-            pixel_aspect: match (info.spacing, aspect.as_slice()) {
-                (Some(s), _) => s.row / s.column,
-                (None, [v, h]) if *v > 0.0 && *h > 0.0 => v / h,
-                _ => 1.0,
-            },
+            pixel_aspect,
             slice_thickness: info.slice_thickness.filter(|t| *t > 0.0),
             slice_location: open.numbers(Tag(0x0020, 0x1041)).first().copied(),
             unit: match conversion {
@@ -461,8 +536,11 @@ impl DicomSource {
                 Some(_) => Some(1.0),
                 None => open.suv.map(|(factor, _)| factor),
             },
+            suv_fault: open.suv_fault.clone(),
             presets,
             color: image.photometric.is_color(),
+            shutter,
+            shutter_fault,
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
             slab: None,
             edits: None,
@@ -482,32 +560,12 @@ impl FrameSource for DicomSource {
     fn decode(&self, frame: &FrameRef, cancel: &CancelToken) -> Result<LoadedFrame, LoadError> {
         cancel.check()?;
         let open = self.open(&frame.path)?;
-        let header = self.frame_header(&open, frame.frame)?;
-        cancel.check()?;
-        let mut decoded = open.file.decode_frame(frame.frame).map_err(|e| {
+        let loaded = self.load(&open, frame.frame, cancel);
+        if matches!(loaded, Err(LoadError::Decode(_))) {
             // The file may have been replaced since its header was read.
             self.forget(&frame.path);
-            LoadError::decode(e)
-        })?;
-        cancel.check()?;
-        if let (Some(factor), Pixels::Gray(values)) = (self.conversion(&open), &decoded.pixels) {
-            if factor != 1.0 {
-                let scale = |v: &f32| (f64::from(*v) * factor) as f32;
-                decoded.pixels = Pixels::Gray(values.iter().map(scale).collect());
-            }
-            decoded.default_window = decoded
-                .default_window
-                .map(|w| suv_window(w, decoded.voi_function, factor).window);
-            decoded.voi_function = VoiFunction::LinearExact;
-            // Its input is the stored unit, not SUV.
-            decoded.voi_lut = None;
         }
-        let mut loaded = LoadedFrame::new(decoded, Arc::new(header));
-        match open.file.overlays(frame.frame) {
-            Ok(overlays) => loaded.overlays = overlays,
-            Err(e) => loaded.overlay_error = Some(e.to_string()),
-        }
-        Ok(loaded)
+        loaded
     }
 }
 
@@ -527,6 +585,12 @@ fn suv_window(window: Window, function: VoiFunction, factor: f64) -> Windowing {
 impl OpenFile {
     fn new(file: DicomFile) -> Self {
         let m = file.metadata();
+        let suv = (m.modality.as_deref() == Some("PT")).then(|| file.suv_factor());
+        let (suv, suv_fault) = match suv {
+            None => (None, None),
+            Some(Ok(s)) => (Some((s.factor, s.basis == SuvBasis::AlreadySuv)), None),
+            Some(Err(e)) => (None, Some(e.to_string().into())),
+        };
         let mut open = Self {
             header: Arc::new(FileHeader {
                 study_uid: m.study_instance_uid.clone(),
@@ -554,10 +618,8 @@ impl OpenFile {
                 lossy: m.lossy,
                 lossy_ratio: m.lossy_ratio,
             }),
-            suv: (m.modality.as_deref() == Some("PT"))
-                .then(|| file.suv_factor().ok())
-                .flatten()
-                .map(|s| (s.factor, s.basis == SuvBasis::AlreadySuv)),
+            suv,
+            suv_fault,
             file,
         };
         let cine = open.cine();

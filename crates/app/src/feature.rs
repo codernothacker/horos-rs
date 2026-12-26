@@ -14,11 +14,12 @@ use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::fusion::other_patient;
 use crate::viewer::{SavedView, ViewId};
-use crate::{mail, metadata, movie};
+use crate::{made, mail, metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Arc;
 use viewer_engine::Windowing;
 use viewer_library::{ImageId, SeriesId, SeriesRow, StudyId};
 use viewer_mpr::View;
@@ -346,6 +347,27 @@ pub enum Command {
         shown: Option<Box<movie::Shown>>,
         format: movie::Format,
     },
+    /// The same pictures as DICOM images in their study.
+    Capture {
+        study: StudyId,
+        series: Option<SeriesId>,
+        shown: Option<Box<movie::Shown>>,
+        which: (movie::Extent, movie::Pictures),
+        /// The new images are to be key images.
+        mark: bool,
+    },
+    /// The image in front as a picture for the clipboard, with the patient's name or without.
+    Copy {
+        study: StudyId,
+        series: SeriesId,
+        shown: Box<movie::Shown>,
+        named: bool,
+    },
+    /// Pictures that a window for volumes has made, for the pages of [`Command::Print`] and
+    /// [`Command::Images`].
+    Made(Arc<made::Made>),
+    /// The window with this tab makes such a picture of what is in front.
+    HandOn(u32, made::To),
     /// Another command of this kind, for pictures that go into an e-mail and not into a folder.
     ForMail(Box<Command>),
     /// Studies for an e-mail. With what asks for pictures of them, if that is possible.
@@ -475,6 +497,12 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
             shown: None,
         };
         services.ask(Request::To(Kind::Print, command));
+    }
+    let marked = Button::new("Export ROI and Key Images as a DICOM Series\u{2026}");
+    if ui.add_enabled(studies.len() == 1, marked).clicked()
+        && let [study] = studies
+    {
+        services.ask(movie::ask_marked(*study, None));
     }
     let report = Button::new("Reports…");
     if ui.add_enabled(studies.len() == 1, report).clicked()

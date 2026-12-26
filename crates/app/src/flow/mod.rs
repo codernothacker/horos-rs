@@ -19,6 +19,7 @@ mod formats;
 mod fused3d;
 mod grow;
 mod guest;
+mod handout;
 mod handover;
 mod home;
 mod images;
@@ -32,6 +33,7 @@ mod network;
 mod output;
 mod pacs;
 mod persons;
+mod pet;
 mod phases;
 mod plugins;
 mod print;
@@ -43,6 +45,7 @@ mod script;
 mod serve;
 mod settings;
 mod share;
+mod shutter;
 mod space3d;
 mod tools;
 mod video;
@@ -533,11 +536,14 @@ impl Flow {
             FlowPart::Migrate => migrate::steps(),
             FlowPart::Metadata => metadata::steps(),
             FlowPart::Movie => movie::steps(),
+            FlowPart::Handout => handout::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
             FlowPart::Measure => measure::steps(restarts),
             FlowPart::Regions => regions::steps(),
             FlowPart::Contours => contours::steps(),
+            FlowPart::Shutter => shutter::steps(),
+            FlowPart::Pet => pet::steps(),
             FlowPart::Grow => grow::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),

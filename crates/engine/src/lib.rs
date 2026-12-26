@@ -19,6 +19,7 @@ mod adjust;
 mod annotation;
 mod cine;
 mod color_table;
+mod cover;
 mod dimension;
 mod edits;
 mod filter;
@@ -26,6 +27,7 @@ mod fit;
 mod layout;
 mod less;
 mod loader;
+mod mix;
 mod order;
 mod own;
 mod pair;
@@ -58,6 +60,7 @@ pub use annotation::{
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names, named_color_table};
+pub use cover::{COVERED, COVERED_BY_FILE, Cover, Covering};
 pub use dimension::{Dimension, DimensionKind, Split, split_positions};
 pub use edits::{Channel, Edits, Mask, Tint, edited, in_grey, moved_plane};
 pub use filter::{Kernel, LARGEST_WEIGHT, filtered};
@@ -65,6 +68,7 @@ pub use fit::{Corner, FitLine, Fitted, fit_text};
 pub use layout::{Grid, Rect, Tiling};
 pub use less::{Limits, OUTSIDE, less_series};
 pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
+pub use mix::{Primary, Steps, series_as_colour, times_series};
 pub use order::{SortBy, SortKey, sorted};
 pub use own::{
     ColorStop, LONGEST_NAME, MOST_OWN, Own, OwnColorTable, OwnOpacityTable, OwnWindow, Texts,
@@ -97,7 +101,7 @@ pub use true_size::{
 pub use unit::{DisplayUnit, usual_presets};
 pub use usual::usual_range;
 pub use view::{Affine2, ViewTransform};
-pub use viewer_dicom_core::{ImageSides, Overlay};
+pub use viewer_dicom_core::{ImageSides, Overlay, Shutter, ShutterShape};
 pub use viewport::{
     Clut, Command, ImageInfo, Interpolation, ViewState, Viewport, WindowChoice, WindowPreset,
     Windowing, Zoom,

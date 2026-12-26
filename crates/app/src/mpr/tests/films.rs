@@ -221,3 +221,35 @@ fn the_menu_makes_a_rotation() {
     assert!(new.description.contains("turning"), "{}", new.description);
     assert_eq!(library.frames(new.id).unwrap().len(), 4);
 }
+
+/// All phases are one series of one patient, as every other picture.
+#[test]
+fn phases_of_two_patients_are_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3002, "Cine");
+    let other = series(&mut p, 3000, "Straight");
+    let to = folder.path().join("films");
+    std::fs::create_dir(&to).unwrap();
+    for file in [false, true] {
+        app(&mut p).with_features(|features, cx| {
+            let scene = features.mpr.window_mut(tab).unwrap().scene_mut().unwrap();
+            scene.filming.route = Route::Phases;
+            let mut order = scene.sequence(1 << 30).unwrap();
+            order.on_top = Some(other);
+            match file {
+                false => scene.saving.start(order, cx.services),
+                true => {
+                    let fonts = FontDefinitions::default();
+                    let movie = scene.movie_to(to.clone(), Format::Png, fonts, 1.0);
+                    scene.saving.start_movie(order, movie, cx.services);
+                }
+            }
+        });
+        until(&mut p, "an answer", |a| idle(a, tab));
+        let said = scene(&mut p, tab).saving.said.take().unwrap();
+        let said = said.unwrap_err();
+        assert!(said.contains("the files name two patients"), "{said}");
+    }
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+}

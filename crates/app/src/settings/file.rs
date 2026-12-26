@@ -60,6 +60,7 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("viewer.reference_lines", Listed, ""),
     ("viewer.reference_ends", Listed, ""),
     ("viewer.overlays", Listed, ""),
+    ("viewer.shutter", Listed, ""),
     ("viewer.smooth", Listed, ""),
     ("viewer.rois.shown", Listed, ""),
     ("viewer.rois.values", Listed, ""),
@@ -79,6 +80,13 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("viewer.cine_rate", Listed, ""),
     ("viewer.mouse.left", Listed, ""),
     ("viewer.mouse.right", Listed, ""),
+    ("viewer.pet.in_suv", Listed, ""),
+    ("viewer.pet.from", Listed, ""),
+    ("viewer.pet.to", Listed, ""),
+    ("viewer.pet.alone", Listed, ""),
+    ("viewer.pet.on_top", Listed, ""),
+    ("viewer.pet.opacity", Listed, ""),
+    ("viewer.pet.fixed_minimum", Listed, ""),
     ("viewer.scout", Listed, ""),
     ("viewer.use_voi_lut", Listed, ""),
     ("viewer.magnifier.factor", Listed, ""),
@@ -136,11 +144,14 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("images.height", Listed, ""),
     ("images.text", Listed, ""),
     ("images.overlays", Listed, ""),
+    ("captures.height", Listed, ""),
+    ("captures.text", Listed, ""),
+    ("captures.overlays", Listed, ""),
     ("keys", Keys, ""),
 ];
 
 /// The parts, for the user.
-const PARTS: [(&str, &str); 11] = [
+const PARTS: [(&str, &str); 12] = [
     ("program", "Program"),
     ("viewer", "Images and ROIs"),
     ("browser", "List of studies"),
@@ -151,6 +162,7 @@ const PARTS: [(&str, &str); 11] = [
     ("meta_data", "Meta-data"),
     ("movie", "Films"),
     ("images", "Pictures"),
+    ("captures", "Pictures as DICOM"),
     ("keys", "Keyboard shortcuts"),
 ];
 

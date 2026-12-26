@@ -6,6 +6,7 @@ use std::path::Path;
 pub const EXPLICIT: &str = "1.2.840.10008.1.2.1";
 pub const JPEG: &str = "1.2.840.10008.1.2.4.50";
 pub const CT_CLASS: &str = "1.2.840.10008.5.1.4.1.1.2";
+pub const CR_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1";
 pub const MR_CLASS: &str = "1.2.840.10008.5.1.4.1.1.4";
 pub const DX_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1.1";
 pub const US_CLASS: &str = "1.2.840.10008.5.1.4.1.1.6.1";

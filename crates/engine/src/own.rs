@@ -202,7 +202,7 @@ impl OwnOpacityTable {
 type Formula = fn(f64) -> f64;
 
 /// Those of Horos, by their formulas.
-const STANDARD: [(&str, Formula); 3] = [
+const STANDARD: [(&str, Formula); 5] = [
     ("Logarithmic Table", |v| (1.0 + 9.0 * v).log10()),
     ("Logarithmic Inverse Table", |v| {
         1.0 - (1.0 + 9.0 * (1.0 - v)).log10()
@@ -216,6 +216,9 @@ const STANDARD: [(&str, Formula); 3] = [
             0.05 + (x - 180.0) / 75.0 * 0.95
         }
     }),
+    // The other two of the blending modes of the 2D viewer.
+    ("High-Low-High Table", |v| (2.0 * v - 1.0).abs()),
+    ("Low-High-Low Table", |v| 1.0 - (2.0 * v - 1.0).abs()),
 ];
 
 /// A window with a name, for the images of one modality whose values have one unit.
@@ -779,7 +782,7 @@ mod tests {
         assert_eq!((red[255], blue[255]), ([255, 0, 0, 255], [0, 0, 255, 255]));
         assert_eq!(opacity_table(half).unwrap().1[128], 128);
         assert_eq!(opacity_table(quarter).unwrap().1[128], 64);
-        assert_eq!(opacity_tables().len(), 4);
+        assert_eq!(opacity_tables().len(), STANDARD.len() + 1);
         // The same as before is the same again.
         install([255, 0, 0], 0.5);
         assert!(std::ptr::eq(

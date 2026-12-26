@@ -2109,3 +2109,52 @@ fn the_ruler_is_as_long_as_its_label_says() {
         }
     }
 }
+
+/// The page for the paper writes names and warnings itself, so the picture comes without text.
+#[test]
+fn a_picture_for_the_paper_is_that_of_the_screen_without_text() {
+    use crate::made::To;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let s = scene(&mut p, tab);
+    // Not while a picture is on its way.
+    s.look_from(ViewFrom::Left);
+    s.mode = Mode::Volume;
+    let ask = Command::HandOn(tab, To::Paper);
+    app(&mut p).request(Request::To(Kind::Volume3d, ask));
+    p.step();
+    let refused = scene(&mut p, tab).saving.said.clone();
+    assert!(refused.unwrap().unwrap_err().contains("not finished"));
+    assert!(app(&mut p).features.print.pages.is_empty());
+    until(&mut p, "the picture", settled);
+
+    let (screen, [width, height]) = screen(&mut p, tab);
+    let ask = Command::HandOn(tab, To::Paper);
+    app(&mut p).request(Request::To(Kind::Volume3d, ask));
+    until(&mut p, "the pages", |a| {
+        let pages = &a.features.print.pages;
+        pages.values().last().is_some_and(|p| p.settled())
+    });
+    let library = app(&mut p).library().unwrap().clone();
+    let page = app(&mut p).features.print.pages.values().last().unwrap();
+    assert_eq!((page.trouble(), page.pages()), (None, 1));
+    let made = page.made.clone().unwrap();
+    let all = made.collect(&library, &Default::default()).unwrap();
+    let picture = &all.pictures[0];
+    let header = &picture.header;
+    assert_eq!([header.width, header.height], [width, height]);
+    // A length in a projection is not one in the patient.
+    assert_eq!((header.pixel_spacing, header.geometry), (None, None));
+    let maker = picture.maker.as_ref().unwrap();
+    let frame = maker.make(&viewer_engine::DicomSource::default(), &Default::default());
+    let viewer_types::Pixels::Rgba8(rgba) = &frame.unwrap().frame.pixels else {
+        panic!("no colours");
+    };
+    let same = |(a, b): (&[u8], &[u8])| (0..3).all(|i| a[i].abs_diff(b[i]) <= 1);
+    assert!(rgba.chunks(4).zip(screen.chunks(4)).all(same));
+    assert!(rgba.chunks(4).any(|v| v[0] > 100));
+}

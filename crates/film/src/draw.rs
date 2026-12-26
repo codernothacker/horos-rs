@@ -6,7 +6,7 @@ use crate::paper::{Rect, Surface};
 use crate::text::Mask;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
-use viewer_engine::{Affine2, CancelToken, LoadedFrame};
+use viewer_engine::{Affine2, CancelToken, Cover, LoadedFrame};
 use viewer_render::{Clut, DisplayParams, Interpolation, Layer, Overlay, ViewTransform, reference};
 use viewer_types::{Frame, Pixels, VoiFunction, Window};
 
@@ -76,6 +76,8 @@ pub(crate) struct ImageOp {
     pub invert: bool,
     pub clut: Option<Clut>,
     pub nearest: bool,
+    /// Above the image and its drawings.
+    pub cover: Option<Cover>,
     /// For a view of the size of `rect`, both in mm.
     pub view: viewer_engine::ViewTransform,
 }
@@ -466,7 +468,7 @@ impl ImageOp {
             let y = row as f64 + (part as f64 + 0.5) / samples;
             let mm = surface.mm([x, y]);
             let center = to_pixel.apply([mm[0] - self.rect.x, mm[1] - self.rect.y]);
-            let line = reference::render(&self.params(center, zoom), [width, 1])?;
+            let line = self.render(center, zoom, [width, 1])?;
             for (sum, colors) in sums.iter_mut().zip(line.chunks_exact(n)) {
                 for color in colors {
                     *sum = std::array::from_fn(|i| sum[i] + color[i]);
@@ -490,12 +492,32 @@ impl ImageOp {
             at.y + at.height / 2.0 - self.rect.y,
         ];
         let center = self.to_pixel().apply(middle);
-        let colors = reference::render(&self.params(center, self.view.zoom / step), size);
+        let colors = self.render(center, self.view.zoom / step, size);
         let light = |c: &[_; 3]| {
             let [r, g, b] = c.map(f64::from);
             0.3 * r + 0.59 * g + 0.11 * b
         };
         colors.unwrap_or_default().iter().map(light).collect()
+    }
+
+    /// Dots as they are seen: the image with its drawings, and the shutter over them.
+    fn render(
+        &self,
+        center: [f64; 2],
+        zoom: f64,
+        size: [u32; 2],
+    ) -> Result<Vec<[f64; 3]>, viewer_render::RenderError> {
+        let params = self.params(center, zoom);
+        let mut colors = reference::render(&params, size)?;
+        if let Some(cover) = &self.cover {
+            let to_pixel = params.view.screen_to_pixel(size.map(f64::from));
+            let to_pixel = Affine2 {
+                m: to_pixel.m,
+                t: to_pixel.t,
+            };
+            cover.draw(&mut colors, size, &to_pixel);
+        }
+        Ok(colors)
     }
 
     /// The same as the viewer gives to the graphics card.

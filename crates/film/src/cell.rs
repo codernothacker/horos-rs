@@ -8,10 +8,10 @@ use crate::text::{Mask, Typesetter};
 use std::borrow::Cow;
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Clut, Corner, FitLine,
-    Fitted, FrameHeader, FrameMaker, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area,
-    ViewTransform, Viewport, Zoom, annotation_lines, color_table, fit_text, header_edge_labels,
-    scale_bar,
+    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, COVERED, COVERED_BY_FILE,
+    Clut, Corner, Covering, FitLine, Fitted, FrameHeader, FrameMaker, Identity, ImageInfo,
+    Interpolation, JoinedHow, LoadedFrame, Rect as Area, ViewTransform, Viewport, Zoom,
+    annotation_lines, color_table, fit_text, header_edge_labels, scale_bar,
 };
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
@@ -49,6 +49,9 @@ pub struct Picture {
     /// Names and texts of ROIs that are left out because they may name the patient. The page
     /// says so.
     pub withheld: usize,
+    /// The shutter that is on. What it covers is not seen, drawings of the file included. One of
+    /// the user is said on the image.
+    pub shutter: Option<Covering>,
 }
 
 /// Puts text on a surface.
@@ -206,7 +209,10 @@ pub(crate) fn compose(
         return false;
     };
     writer.fill(rect, BLACK, 1.0);
-    let image = Box::new(image(rect, &viewport, view, loaded, layout.overlays));
+    let mut image = Box::new(image(rect, &viewport, view, loaded, layout.overlays));
+    let shutter = picture.shutter.as_ref();
+    image.cover = shutter.and_then(|s| s.cover(&loaded.header));
+    let covered = shutter.filter(|_| image.cover.is_some()).map(|s| s.by_hand);
     let place_of_image = writer.ops.len();
     outline(writer, rect);
 
@@ -217,6 +223,7 @@ pub(crate) fn compose(
         &view,
         rect,
         !picture.marks.is_empty(),
+        covered,
     );
     let drawn = Drawn {
         rect,
@@ -243,16 +250,8 @@ pub(crate) fn compose(
     true
 }
 
-/// What will be missing of the drawings of the user. The image is not read for this.
-pub(crate) fn unseen(
-    texts: &mut Typesetter,
-    rect: Rect,
-    picture: &Picture,
-    layout: &Layout,
-) -> Unseen {
-    if picture.marks.is_empty() {
-        return Unseen::default();
-    }
+/// The viewport with what the header says of the image.
+fn with_header(picture: &Picture) -> Viewport {
     let header = &*picture.header;
     let info = ImageInfo {
         size: [header.width, header.height],
@@ -264,9 +263,30 @@ pub(crate) fn unseen(
         usual: None,
         fractional: false,
     };
-    let viewport = picture
-        .viewport
-        .showing(picture.viewport.state().frame, info);
+    let frame = picture.viewport.state().frame;
+    picture.viewport.showing(frame, info)
+}
+
+/// As [`compose`] places the image. It is not read for this.
+pub(crate) fn seen(rect: Rect, picture: &Picture, layout: &Layout) -> Option<ViewTransform> {
+    let header = &*picture.header;
+    let scale = scale(header, layout.scaling);
+    let size = [rect.width, rect.height];
+    view(&with_header(picture), header, scale, size)
+}
+
+/// What will be missing of the drawings of the user. The image is not read for this.
+pub(crate) fn unseen(
+    texts: &mut Typesetter,
+    rect: Rect,
+    picture: &Picture,
+    layout: &Layout,
+) -> Unseen {
+    if picture.marks.is_empty() {
+        return Unseen::default();
+    }
+    let header = &*picture.header;
+    let viewport = with_header(picture);
     let scale = scale(header, layout.scaling);
     let Some(view) = view(&viewport, header, scale, [rect.width, rect.height]) else {
         return Unseen {
@@ -274,12 +294,15 @@ pub(crate) fn unseen(
             no_room: 0,
         };
     };
+    let shutter = picture.shutter.as_ref();
+    let covered = shutter.filter(|s| s.cover(header).is_some());
+    let covered = covered.map(|s| s.by_hand);
     let drawn = Drawn {
         rect,
         header,
         view: &view,
         size: text_size(rect),
-        notes: &notes(header, scale, &view, rect, true),
+        notes: &notes(header, scale, &view, rect, true, covered),
     };
     let marks = Place {
         rect,
@@ -298,13 +321,14 @@ pub(crate) fn text_size(rect: Rect) -> f64 {
     (rect.width.min(rect.height) / 28.0).clamp(1.4, 2.7)
 }
 
-/// What has to be said about an image.
+/// What has to be said about an image. `covered` is whether the user did it, and not the file.
 fn notes(
     header: &FrameHeader,
     scale: Scale,
     view: &ViewTransform,
     rect: Rect,
     marks: bool,
+    covered: Option<bool>,
 ) -> Vec<Cow<'static, str>> {
     let to_paper = view.pixel_to_screen([rect.width, rect.height]);
     // Anything of the image beyond the edges?
@@ -323,7 +347,9 @@ fn notes(
         out(*x, rect.width) || out(*y, rect.height)
     });
     let mut notes: Vec<Cow<'static, str>> = Vec::new();
+    let computed = header.joined.as_ref().map(|j| j.how) == Some(JoinedHow::Computed);
     match scale {
+        Scale::Unknown if computed => notes.push("Not to scale: no single scale in it".into()),
         Scale::Unknown => notes.push("Not to scale: size of the pixels unknown".into()),
         Scale::TrueAtDetector => {
             notes.push("True size at the detector, not in the patient".into());
@@ -338,8 +364,12 @@ fn notes(
     }
     notes.extend(header.done_to_it().into_iter().map(Cow::Owned));
     let edits = header.edits.as_ref().is_some_and(|e| e.changes_pixels());
-    if marks && (edits || header.joined.is_some()) {
+    if marks && (edits || header.joined.is_some() && !computed) {
         notes.push("ROIs measure the values before these changes".into());
+    }
+    if let Some(by_hand) = covered {
+        let text = if by_hand { COVERED } else { COVERED_BY_FILE };
+        notes.push(text.into());
     }
     if cut {
         notes.push("Part of the image".into());
@@ -424,6 +454,7 @@ fn image(
         invert: state.invert,
         clut: table.map(|t| viewer_render::Clut(*t)),
         nearest: state.interpolation == Interpolation::Nearest,
+        cover: None,
         view,
     }
 }

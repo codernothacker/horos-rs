@@ -8,6 +8,7 @@ use super::save;
 use super::window::Window;
 use super::work::Kind;
 use crate::look::Glyph;
+use crate::made;
 use crate::mpr::bar::{self, item, row};
 use crate::mpr::draw::Drag;
 use crate::mpr::icons::Icon as PlaneIcon;
@@ -353,6 +354,25 @@ fn files(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve, f: &Frame) {
         })
         .response
         .on_disabled_hover_text("As soon as there is a path");
+        ui.separator();
+        if let Some(to) = made::buttons(ui, "The curved view", ready, &made::ALL) {
+            bar::hand_on(
+                scene,
+                save::curved_picture(scene, curve),
+                to,
+                f.env.services,
+            );
+            ui.close();
+        }
+        if let Some(to) = made::buttons(ui, "The cross sections in sight", ready, &made::ALL) {
+            bar::hand_on(
+                scene,
+                save::sections_picture(scene, curve),
+                to,
+                f.env.services,
+            );
+            ui.close();
+        }
         let text = "The curved view has no place in the patient, so nothing can be measured in \
                     its image. Cross sections have one. All are marked as derived and not for \
                     diagnostic use.";

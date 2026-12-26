@@ -6,11 +6,13 @@
 use super::film::Phases;
 use super::gpu::{Looks, display, plain_frame, slab};
 use super::look::{CLUTS, Opacity};
-use super::scene::{Scene, Show, name};
+use super::scene::{Scene, Show, name, plain_name};
 use crate::feature::Request;
 use crate::films;
+use crate::made::Made;
 use crate::movie::{self, Format, Names, Size, Sizes, Target, Trouble};
 use crate::print::typesetter;
+use crate::roi::derived::one_patient;
 use crate::tasks::{Message, Services};
 use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
 use dicom_core::value::DataSetSequence;
@@ -56,7 +58,10 @@ pub struct Flat {
 }
 
 /// Values without a place: a picture that is not flat. NaN where nothing is known.
-pub type Bent = Box<dyn FnOnce(&AtomicBool) -> Result<([u32; 2], Vec<f32>), String> + Send>;
+pub type Bent = Box<dyn Fn(&Stopped) -> Result<([u32; 2], Vec<f32>), String> + Send>;
+
+/// Whether nobody wants the images any more.
+pub type Stopped<'a> = dyn Fn() -> bool + Sync + 'a;
 
 pub enum Content {
     /// With the distance from one to the next when they are parallel and even.
@@ -77,6 +82,8 @@ pub struct Order {
     pub study: StudyId,
     /// The files that name the patient and the study.
     pub source: SeriesId,
+    /// The other series, if it is in the pixels.
+    pub on_top: Option<SeriesId>,
     pub frame_of_reference: Option<String>,
     /// What it shows.
     pub title: String,
@@ -323,6 +330,7 @@ fn draw(
             header: Arc::new(header),
             maker: None,
             viewport,
+            shutter: None,
             marks: [].into(),
             withheld: 0,
         })
@@ -423,6 +431,65 @@ fn save(
     result
 }
 
+/// A file that names the patient, and the study that it belongs to. Fails when the files of the
+/// series on top name another one.
+fn source_of(library: &Library, order: &Order) -> Result<(DicomFile, StudyId), String> {
+    let series = order.source;
+    one_patient(library, [Some(series), order.on_top])?;
+    let files = library.series_files(series).map_err(|e| e.to_string())?;
+    let file = files.iter().find(|f| f.has_pixels);
+    let file = file.ok_or("the files of the series are gone")?;
+    let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
+    // Not the one that it may be merged into.
+    Ok((source, file.study))
+}
+
+/// The pictures of an order in the colours of the window, as DICOM files that nobody keeps: for
+/// paper and e-mail. With the study that they belong to.
+pub fn painted(
+    order: &Order,
+    library: &Library,
+    stopped: &Stopped,
+) -> Result<(Vec<Vec<u8>>, StudyId), String> {
+    let (source, study) = source_of(library, order)?;
+    let writer = Writer {
+        source: &source,
+        layers: &order.layers,
+        looks: &order.looks,
+        thickness: order.thickness,
+        mode: order.mode,
+        step: None,
+        frame_of_reference: order.frame_of_reference.as_deref(),
+        title: &order.title,
+        image_type: order.image_type,
+        derivation: order.derivation,
+        marks: &order.marks,
+        series: &new_uid()?,
+        first: 1,
+        painted: true,
+        phases: None,
+    };
+    let pictures = match &order.content {
+        Content::Bent(make) => {
+            let (size, values) = make(stopped)?;
+            vec![writer.colours(0, None, size, vec![values])?]
+        }
+        Content::Phases(_) => {
+            return Err("all phases together can only be a movie or a series".into());
+        }
+        Content::Flat(all, _) => {
+            let one = |(i, flat): (usize, &Flat)| {
+                if stopped() {
+                    return Err("it was cancelled".to_owned());
+                }
+                writer.colours(i, Some(flat), flat.size, writer.layers_of(flat)?)
+            };
+            all.iter().enumerate().map(one).collect::<Result<_, _>>()?
+        }
+    };
+    Ok((pictures, study))
+}
+
 fn write(
     order: Order,
     library: &Library,
@@ -436,15 +503,7 @@ fn write(
         kind => format!("the files cannot be written: {kind}"),
     };
     std::fs::create_dir_all(folder).map_err(failed)?;
-    let (source, study) = {
-        let files = library.series_files(order.source);
-        let files = files.map_err(|e| e.to_string())?;
-        let file = files.iter().find(|f| f.has_pixels);
-        let file = file.ok_or("the files of the series are gone")?;
-        let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
-        // Not the one that it may be merged into.
-        (source, file.study)
-    };
+    let (source, study) = source_of(library, &order)?;
     let (flat, step, bent, phases) = match order.content {
         Content::Flat(all, step) => (all, step, None, None),
         Content::Bent(make) => (Vec::new(), None, Some(make), None),
@@ -469,7 +528,7 @@ fn write(
     };
     let file = |i: usize| folder.join(format!("{i:04}.dcm"));
     if let Some(make) = bent {
-        let (size, values) = make(&shared.stop)?;
+        let (size, values) = make(&|| shared.stop.load(Ordering::Acquire))?;
         let bytes = writer.values(0, None, size, &values)?;
         std::fs::write(file(0), bytes).map_err(failed)?;
         return Ok((vec![file(0)], study));
@@ -607,7 +666,8 @@ pub fn decimals(values: &[f64]) -> String {
 }
 
 impl Writer<'_> {
-    fn flat(&self, i: usize, image: &Flat) -> Result<Vec<u8>, String> {
+    /// The values of each layer in a plane.
+    fn layers_of(&self, image: &Flat) -> Result<Vec<Vec<f32>>, String> {
         let mut layers = Vec::new();
         for (volume, way) in self.layers {
             let geometry = way.plane(&image.plane);
@@ -625,9 +685,14 @@ impl Writer<'_> {
             let values = values.map_err(|e| e.to_string())?;
             layers.push(values.into_iter().map(|v| v as f32).collect::<Vec<_>>());
         }
+        Ok(layers)
+    }
+
+    fn flat(&self, i: usize, image: &Flat) -> Result<Vec<u8>, String> {
+        let layers = self.layers_of(image)?;
         match layers.as_slice() {
             [values] if !self.painted => self.values(i, Some(image), image.size, values),
-            _ => self.colours(i, image, layers),
+            _ => self.colours(i, Some(image), image.size, layers),
         }
     }
 
@@ -844,7 +909,13 @@ impl Writer<'_> {
     }
 
     /// Two series over each other have no values, only colours.
-    fn colours(&self, i: usize, flat: &Flat, layers: Vec<Vec<f32>>) -> Result<Vec<u8>, String> {
+    fn colours(
+        &self,
+        i: usize,
+        flat: Option<&Flat>,
+        size: [u32; 2],
+        layers: Vec<Vec<f32>>,
+    ) -> Result<Vec<u8>, String> {
         let dark = |over: usize| {
             let look = if over == 0 {
                 self.looks.base.invert ^ self.looks.base_inverted
@@ -860,18 +931,18 @@ impl Writer<'_> {
                 .iter_mut()
                 .filter(|v| v.is_nan())
                 .for_each(|v| *v = dark);
-            plain_frame(flat.size, values)
+            plain_frame(size, values)
         });
         let frames: Vec<_> = frames.collect();
         let tables = self.looks.tables(|i, opacity| CLUTS[i].table(opacity));
         let clut = |i: usize, opacity: Opacity| -> &Clut { tables.get(i, opacity) };
-        let params = display(&frames, flat.size, self.looks, clut).ok_or("nothing is shown")?;
-        let pixels = reference::render(&params, flat.size).map_err(|e| e.to_string())?;
+        let params = display(&frames, size, self.looks, clut).ok_or("nothing is shown")?;
+        let pixels = reference::render(&params, size).map_err(|e| e.to_string())?;
         let bytes = pixels.iter().flatten();
         let mut bytes: Vec<u8> = bytes.map(|v| (v * 255.0).round() as u8).collect();
         // Values have an even length.
         bytes.resize(bytes.len().next_multiple_of(2), 0);
-        let (mut obj, instance) = self.object(i, Some(flat), flat.size, "OT", "RGB")?;
+        let (mut obj, instance) = self.object(i, flat, size, "OT", "RGB")?;
         let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
             obj.put(DataElement::new(tag, vr, value));
         };
@@ -959,6 +1030,7 @@ impl Scene {
             mode: SlabMode::Mean,
             study: self.saving.study?,
             source: self.base.series,
+            on_top: shown_over.map(|o| o.layer.series),
             frame_of_reference: base.space().frame_of_reference_uid,
             title,
             image_type: "DERIVED\\SECONDARY\\MPR",
@@ -989,6 +1061,34 @@ impl Scene {
         let grid = self.planes.get().grid();
         let flat = seen(grid, &out.plane, out.size).ok_or("nothing of the volume is in sight")?;
         self.planes_order(view, vec![flat], None)
+    }
+
+    /// For pictures that leave the program.
+    pub fn picture_marks(&self) -> Vec<String> {
+        let mut marks = self.about_colours();
+        marks.extend(self.notices_with(plain_name));
+        marks
+    }
+
+    /// These views as they are on the screen, with what is measured in them, for paper and
+    /// e-mail.
+    pub fn picture_of(&self, views: &[View]) -> Result<Made, String> {
+        let one = |view: &View| {
+            let mut order = self.one_plane(*view)?;
+            let all = match &order.content {
+                Content::Flat(all, _) => all.iter(),
+                _ => return Err("the view is not flat".to_owned()),
+            };
+            let drawings = all.map(|flat| self.drawings(*view, &flat.plane)).collect();
+            order.marks = self.picture_marks();
+            Ok((order, drawings))
+        };
+        let orders: Vec<_> = views.iter().map(one).collect::<Result<_, _>>()?;
+        let title = match &orders[..] {
+            [(order, _)] => order.title.clone(),
+            all => format!("{} planes of an MPR", all.len()),
+        };
+        Ok(Made::of_planes(title, orders))
     }
 
     pub(super) fn planes_order(

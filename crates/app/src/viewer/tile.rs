@@ -15,6 +15,7 @@ use super::made::Recipe;
 use super::magnifier::Lens;
 use super::mouse::{Buttons, Drag, Scrolling};
 use super::order::{By, SavedOrder};
+use super::pet::PetDefaults;
 use super::phases::{InTile, KeptPhase};
 use super::remade::Joined;
 use super::settings::Annotations;
@@ -94,6 +95,10 @@ pub struct Content {
     pub(super) sort_soon: Option<(By, bool)>,
     /// To be used when the image is known.
     pub(super) window_soon: Option<OpeningWindow>,
+    /// A PET begins as the settings say.
+    pub(super) pet_soon: bool,
+    /// Those settings, for a PET.
+    pub(super) pet: Option<PetDefaults>,
     /// To begin in the middle, if the first image turns out to be empty.
     pub(super) middle_soon: bool,
     /// ROIs lie on the images.
@@ -286,6 +291,8 @@ impl Content {
             windows: Vec::new(),
             sort_soon: None,
             window_soon: None,
+            pet_soon: false,
+            pet: None,
             middle_soon: false,
             has_rois: false,
             crowded: Vec::new(),
@@ -662,6 +669,7 @@ impl Content {
             .all(|(i, cell)| done(self.cell_state(*cell, *i)))
             && self.sort_soon.is_none()
             && self.changes.flatten == self.changes.flat.is_some()
+            && !self.awaits_windows()
             && !self.phases.waits()
     }
 
@@ -979,6 +987,8 @@ impl Content {
             if let Some(viewport) = &viewport {
                 cell.update_overlay(input.settings.overlays, viewport, input.gfx);
             }
+            let (shutters, usual) = (&self.changes.shutter, input.settings.shutter);
+            cell.update_cover(|header| shutters.of(header, usual));
             let drawn = viewport
                 .as_ref()
                 .is_some_and(|v| cell.paint(ui, *rect, v, over, input.gfx));
@@ -1144,6 +1154,13 @@ impl Content {
                     .into(),
                 color: theme::WARN,
             });
+            let covered = (cell_shown.covered_by() == Some(true)).then(|| Mark {
+                text: viewer_engine::COVERED.into(),
+                hint: "\u{201c}Shutter\u{201d} switches it off. No value is changed: ROIs measure \
+                       what is below it too."
+                    .into(),
+                color: theme::ANNOTATION,
+            });
             let mut down = *down;
             let edits = shown.and_then(|o| o.frame.header.edits.as_ref());
             let edits = edits.map(|e| self.edit_marks(e)).unwrap_or_default();
@@ -1173,7 +1190,8 @@ impl Content {
                 .into_iter()
                 .chain(changed)
                 .chain(preview)
-                .chain(slab);
+                .chain(slab)
+                .chain(covered);
             let marks = marks.chain(less).chain(edits).chain(crowded);
             for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
@@ -1321,6 +1339,21 @@ impl Content {
         if settings.overlays {
             more.extend(cell.overlay_problem().map(|text| line(text.into(), 1)));
         }
+        let fault = cell
+            .on_screen()
+            .is_some_and(|o| o.frame.header.shutter_fault);
+        if fault && settings.shutter {
+            more.push(line("The shutter of the file cannot be used".into(), 1));
+        }
+        let no_suv = cell.on_screen().and_then(|o| {
+            let header = &o.frame.header;
+            let why = header
+                .suv_fault
+                .as_ref()
+                .filter(|_| header.joined.is_none())?;
+            Some(line(format!("No SUV: {why}"), 1))
+        });
+        more.extend(no_suv);
         let Some(o) = cell.on_screen() else {
             return;
         };
@@ -1333,10 +1366,10 @@ impl Content {
             let slab = slab.map_or(String::new(), |s| format!(" ({})", s.short_text()));
             // Both values, so that nobody takes one for the other.
             let edits = o.frame.header.edits.as_ref().map(|e| e.short_text());
-            let less = self.changes.less.is_some();
+            let less = self.changes.less.map(|h| h.mode.done().to_owned());
             let flat = match self.changes.flat.is_some() {
                 true => Some("flattened".to_owned()),
-                false => less.then(|| "subtracted".to_owned()),
+                false => less,
             };
             let edits = [flat, edits]
                 .into_iter()
@@ -1371,6 +1404,7 @@ impl Content {
             // All phases side by side are one series too: the tile that is used says it.
             repeated: at > 0 || (self.held && !input.active),
             phase,
+            covered: cell.covered_by() == Some(false),
             probe,
             more,
             taken,
@@ -1410,9 +1444,10 @@ impl Content {
                 State::Shown => {}
                 State::Failed(reason) => {
                     let c = &self.changes;
-                    let less = c.less.is_some() || (c.mask.is_some() && self.slab.is_none());
-                    let title = if less {
-                        format!("No subtraction for image {number} of {count}")
+                    let mask = c.mask.is_some() && self.slab.is_none();
+                    let less = c.less.map(|h| h.mode.result());
+                    let title = if let Some(what) = less.or(mask.then_some("subtraction")) {
+                        format!("No {what} for image {number} of {count}")
                     } else if self.slab.is_some() {
                         format!("No thick slab from image {number} of {count} on")
                     } else {

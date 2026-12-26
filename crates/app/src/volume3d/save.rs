@@ -6,6 +6,8 @@ use super::draw;
 use super::gpu::{Gfx, Paint, Picture};
 use super::scene::{Mode, Scene};
 use super::stereo::How;
+use crate::made::{self, Made};
+use crate::roi::derived::one_patient;
 use crate::tasks::{Bus, Message, Services};
 use crate::{feature::Request, theme};
 use dicom_core::value::DataSetSequence;
@@ -20,7 +22,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use viewer_dicom_core::{DicomFile, ImageSides, SIDES_UNKNOWN, sides_are_unknown};
-use viewer_library::{Library, Received, SeriesId, StudyId};
+use viewer_library::{ImageId, Library, Received, SeriesId, StudyId};
 use viewer_render::{RenderError, headless};
 
 const SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
@@ -47,6 +49,9 @@ pub struct Drawing {
     scale: f32,
     shapes: Vec<ClippedPrimitive>,
     textures: Vec<TexturesDelta>,
+    /// What is measured in it and which bodies there are, for those who write the text
+    /// themselves.
+    pub drawings: Vec<crate::roi::Drawing>,
     pub about: About,
 }
 
@@ -58,6 +63,8 @@ pub struct About {
     /// the same everywhere.
     pub directions: Option<[String; 2]>,
     pub marks: Vec<String>,
+    /// The measurements that are drawn in it.
+    pub measured: Option<String>,
     /// The series on top, which the picture is made of too.
     pub top: Option<Referenced>,
     /// Name of the patient and series are in the pixels.
@@ -89,6 +96,7 @@ impl Sources {
             let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
             Ok::<_, String>((source, file.study))
         };
+        one_patient(library, [Some(series), top.map(|t| t.0)])?;
         let (base, study) = open(series)?;
         let top = top.map(|t| open(t.0)).transpose()?;
         Ok(Self {
@@ -235,6 +243,26 @@ impl Scene {
             textures.push(output.textures_delta);
             shapes = output.shapes;
         }
+        let mut drawings = self.bodies_on_picture();
+        drawings.extend(self.drawn_on_picture());
+        if beside {
+            self.swap_eyes();
+            let mut other = self.bodies_on_picture();
+            other.extend(self.drawn_on_picture());
+            self.swap_eyes();
+            // One that leaves the picture of an eye would go on in that of the other one.
+            let is_inside = |d: &crate::roi::Drawing| d.is_inside(each);
+            drawings.retain(is_inside);
+            other.retain(is_inside);
+            drawings.extend(other.into_iter().map(|d| d.moved_right(f64::from(each[0]))));
+        }
+        let rendering = match self.seen_mode() {
+            Mode::Volume if self.shows_measures() => {
+                Some("Rendering: ends of lengths depend on what is shown".to_owned())
+            }
+            Mode::Volume => Some("Rendering: not for measurements".to_owned()),
+            _ => None,
+        };
         let letters = self.letters();
         let parallel = self.pixel_mm().is_some() && !self.volume.sides_unknown();
         let directions = parallel.then(|| [letters.right.to_string(), letters.bottom.to_string()]);
@@ -248,7 +276,9 @@ impl Scene {
             scale,
             shapes: ctx.tessellate(shapes, scale),
             textures,
+            drawings,
             about: About {
+                measured: self.measures_text(),
                 kind: match (&self.endo, stereo) {
                     (Some(_), _) => format!("3D Endoscopy: {}", mode.hint()),
                     _ => format!("{}. {}", mode.hint(), self.side()),
@@ -265,12 +295,33 @@ impl Scene {
                 marks: both
                     .into_iter()
                     .chain(self.bodies_text())
+                    .chain(rendering)
                     .chain(marks)
                     .collect(),
                 top,
                 named: patient.is_some(),
             },
         })
+    }
+
+    /// The picture for the pages for paper and e-mail, which write the names and all else
+    /// beside it themselves.
+    pub fn hand_on(
+        &mut self,
+        to: made::To,
+        scale: f32,
+        gfx: Option<&Arc<Gfx>>,
+        services: Services,
+    ) {
+        let drawing = gfx.and_then(|gfx| self.drawing(gfx, scale, None));
+        self.saving.said = match (drawing, self.ids) {
+            (Some(drawing), Some((study, series))) => {
+                made::hand_on(Made::of_volume(drawing, study, series), to, services);
+                None
+            }
+            (None, _) => Some(Err("The picture is not finished yet.".into())),
+            _ => Some(Err("The study of this volume is not known.".into())),
+        };
     }
 
     /// Asks for a file and writes the picture of now into it.
@@ -287,7 +338,10 @@ impl Scene {
             .set_file_name("3d-picture.png")
             .save_file();
         let dialog: Pin<Box<dyn Future<Output = _> + Send>> = Box::pin(dialog);
+        let series = [self.ids.map(|i| i.1), drawing.about.top.map(|t| t.0)];
+        let library = services.library.clone();
         self.save_with(gfx, services, move |gfx, _| {
+            one_patient(&library, series)?;
             let Some(file) = pollster::block_on(dialog) else {
                 return Ok(None);
             };
@@ -378,6 +432,16 @@ impl Drawing {
                 rows.flat_map(|(l, r)| [l, r]).flatten().copied().collect()
             }
             _ => red_cyan(&left, &right),
+        })
+    }
+
+    /// Only the picture, for those who write the text themselves. Waits for the adapter.
+    pub fn bare(&self) -> Result<Pixels, RenderError> {
+        let picture = self.picture(wgpu::TextureFormat::Rgba8Unorm)?;
+        let pixels = picture.as_chunks::<4>().0.iter();
+        Ok(Pixels {
+            rgb: pixels.flat_map(|p| [p[0], p[1], p[2]]).collect(),
+            size: self.size,
         })
     }
 
@@ -916,7 +980,7 @@ pub fn capture(
     number: u32,
 ) -> Result<Vec<u8>, String> {
     let mut derivation = format!("{} of a volume made of the images.", about.kind);
-    for mark in &about.marks {
+    for mark in about.marks.iter().chain(&about.measured) {
         derivation += &format!(" {mark}.");
     }
     let words = Words {
@@ -981,9 +1045,17 @@ pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), St
 /// The same for one that is written. The library moves it. The study is the one that the
 /// source image itself belongs to, and not one that it was merged into.
 pub fn take_file(library: &Library, path: &Path, study: StudyId) -> Result<(), String> {
+    take_image(library, path, study).map(|_| ())
+}
+
+/// The same, and says which image it is now.
+pub fn take_image(library: &Library, path: &Path, study: StudyId) -> Result<ImageId, String> {
     let received = library.import_received(path).map_err(|e| e.to_string());
     match received? {
-        Received::Imported { study: there, .. } if there == study => Ok(()),
+        Received::Imported {
+            study: there,
+            image,
+        } if there == study => Ok(image),
         Received::Imported { .. } => {
             Err("the library has put it into another study, because the patient differs".into())
         }

@@ -13,6 +13,7 @@ use crate::mpr::measure::{
     Change, Kind, Store, depth, free, range, sizes, space_of, unsure, value,
 };
 use crate::mpr::shapes;
+use crate::roi::{Drawing, InVolume};
 use crate::theme;
 use eframe::egui::{
     self, Align2, Button, Color32, ColorImage, Painter, Pos2, Rect, RichText, Role, ScrollArea,
@@ -364,6 +365,64 @@ impl Scene {
         kept.chain(&all[old..]).cloned().collect()
     }
 
+    /// What stands beside one, without its name.
+    fn texts_of(&self, m: &SpaceMeasure) -> Vec<(String, Option<Color32>)> {
+        let mut text = vec![(self.value_of(m), None)];
+        text.retain(|t| !t.0.is_empty());
+        if m.slab > 0.0 {
+            let made = format!("Made in a {:.1} mm slab", m.slab);
+            text.push((made, Some(theme::WARN)));
+        }
+        text.extend(unsure(m).map(|t| (t, Some(theme::WARN))));
+        if let (false, Some(phase)) = (self.is_of_now(m), m.phase) {
+            text.push((format!("Of phase {}", phase + 1), Some(theme::DIM)));
+        }
+        text
+    }
+
+    fn is_dashed(&self, m: &SpaceMeasure) -> bool {
+        unsure(m).is_some() || !self.is_of_now(m)
+    }
+
+    /// The measurements for a page that writes the text itself, in pixels of the picture.
+    /// Without those that are not wholly in front of the eye.
+    pub(super) fn drawn_on_picture(&self) -> Vec<Drawing> {
+        let (camera, size) = (self.seen(), self.seen_size());
+        let drawing = |m: SpaceMeasure| {
+            let line = shapes::line(&m);
+            let line = line.iter().map(|p| camera.pixel_of(size, *p).ok()?);
+            Some(Drawing::in_volume(InVolume {
+                shape: m.shape,
+                line: line.collect::<Option<_>>()?,
+                dashed: self.is_dashed(&m),
+                name: m.name.clone(),
+                values: self.texts_of(&m).into_iter().map(|t| t.0).collect(),
+                color: [COLOR.r(), COLOR.g(), COLOR.b()],
+            }))
+        };
+        self.drawn_measures()
+            .into_iter()
+            .filter_map(drawing)
+            .collect()
+    }
+
+    /// For the description of a file: what is measured in the picture, without what somebody
+    /// has typed.
+    pub(super) fn measures_text(&self) -> Option<String> {
+        const NAMED: usize = 8;
+        let all = self.drawn_measures();
+        let one = |m: &SpaceMeasure| {
+            let texts = self.texts_of(m).into_iter().map(|t| t.0);
+            let texts = [Kind::of(m).name().to_owned()].into_iter().chain(texts);
+            texts.collect::<Vec<_>>().join(", ")
+        };
+        let mut words: Vec<String> = all.iter().take(NAMED).map(one).collect();
+        if all.len() > NAMED {
+            words.push(format!("and {} more", all.len() - NAMED));
+        }
+        (!words.is_empty()).then(|| format!("Measured in the picture: {}", words.join("; ")))
+    }
+
     /// The picture has something whose ends depend on what the rendering shows.
     pub fn shows_measures(&self) -> bool {
         !self.measures.hidden && !self.measured().is_empty()
@@ -390,26 +449,13 @@ impl Scene {
             let Some(points) = points else {
                 continue;
             };
-            let doubt = unsure(&m);
-            let mut text = vec![(self.value_of(&m), None)];
-            text.retain(|t| !t.0.is_empty());
-            if text.is_empty() && !names {
-                text.push((Kind::of(&m).name().into(), None));
-            }
+            let mut text = self.texts_of(&m);
             if names && !m.name.is_empty() {
                 text.insert(0, (m.name.clone(), None));
+            } else if self.value_of(&m).is_empty() {
+                text.insert(0, (Kind::of(&m).name().into(), None));
             }
-            if m.slab > 0.0 {
-                text.push((
-                    format!("Made in a {:.1} mm slab", m.slab),
-                    Some(theme::WARN),
-                ));
-            }
-            text.extend(doubt.clone().map(|t| (t, Some(theme::WARN))));
             let now = self.is_of_now(&m);
-            if let (false, Some(phase)) = (now, m.phase) {
-                text.push((format!("Of phase {}", phase + 1), Some(theme::DIM)));
-            }
             let chosen = self.measures.chosen.as_ref() == Some(&m.uid);
             let color = if chosen { CHOSEN } else { COLOR };
             let color = if now {
@@ -418,7 +464,7 @@ impl Scene {
                 color.gamma_multiply(0.5)
             };
             let ends = m.shape.is_none_or(|s| s == SpaceShape::Text);
-            line(painter, &points, ends, color, doubt.is_some() || !now);
+            line(painter, &points, ends, color, self.is_dashed(&m));
             label(painter, place.rect, &points, color, &text, taken);
         }
         if let Some(begun) = &self.measures.begun

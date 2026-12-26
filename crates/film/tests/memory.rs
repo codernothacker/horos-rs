@@ -106,6 +106,7 @@ fn a_row_of_mammograms_does_not_need_all_of_them() {
         maker: None,
         marks: [].into(),
         withheld: 0,
+        shutter: None,
     });
     let layout = Layout {
         grid: Grid::new(1, 8),

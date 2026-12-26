@@ -1,8 +1,10 @@
 //! Which images are printed, and how each is shown.
 
 use crate::films;
+use crate::made::Made;
 use crate::roi::{Drawing, Sheet, is_roi_series};
 use crate::viewer::remade::{OneOf, Remade};
+use crate::viewer::shutter::Shutters;
 use crate::viewer::{SavedPicture, SavedView, marked};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -38,8 +40,12 @@ pub struct Order {
     pub every: usize,
     /// Enlarged images stay enlarged. Otherwise all of each image is shown.
     pub same_part: bool,
+    /// The shutters of files are on, where a tile has no choice of its own.
+    pub shutter: bool,
     /// For series that no tile shows.
     pub smooth: bool,
+    /// Pictures of a window for volumes, instead of all of these.
+    pub made: Option<Arc<Made>>,
 }
 
 /// An image of a series, from 0.
@@ -61,6 +67,8 @@ pub struct Collected {
     pub unreadable: usize,
     /// Which image each of the pictures is.
     pub places: Vec<Place>,
+    /// What makes each of the pictures, and its place there. None for those of the files.
+    pub made: Vec<Option<(Arc<Remade>, usize)>>,
     /// Number and description of each series.
     pub series: Vec<(Option<i32>, String)>,
     /// The images that cannot be read.
@@ -94,6 +102,9 @@ pub fn collect(
     cancel: &CancelToken,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Collected, String> {
+    if let Some(made) = &order.made {
+        return made.collect(library, cancel);
+    }
     let tiles = order.shown.as_ref().map(SavedView::pictures);
     let tiles = tiles.unwrap_or_default();
     let active = order.shown.as_ref().map_or(0, SavedView::active);
@@ -308,7 +319,15 @@ pub fn collect(
                         rois_here += rois.map_or(0, |r| r.count_on(image, frame));
                     }
                     collected.places.push(of_series);
+                    let shutter = match part.tile {
+                        Some(tile) => tile.changes.shutter.of(&header, order.shutter),
+                        None => Shutters::of_file(&header, order.shutter),
+                    };
+                    let made = part.made.as_ref();
+                    let made = made.map(|made| (Arc::clone(made), *place));
+                    collected.made.push(made);
                     collected.pictures.push(Picture {
+                        shutter,
                         source: entry.source.clone(),
                         header,
                         maker: part.made.as_ref().map(|made| {

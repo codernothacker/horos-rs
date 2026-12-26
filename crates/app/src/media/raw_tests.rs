@@ -25,7 +25,11 @@ fn study(p: &mut Program, id: &str) -> StudyId {
 }
 
 fn export(p: &mut Program, folder: &Path, name: &str, patient: bool) -> Outcome {
-    let study = study(p, ID);
+    export_of(p, folder, name, patient, ID)
+}
+
+fn export_of(p: &mut Program, folder: &Path, name: &str, patient: bool, id: &str) -> Outcome {
+    let study = study(p, id);
     let library = app(p).library().unwrap();
     let series = collect(library, &What::Studies(vec![study])).unwrap();
     let order = Order {
@@ -249,4 +253,28 @@ fn what_was_exported_can_be_imported() {
     assert_eq!(before.len(), 12);
     assert!((before[1].0[0] - before[0].0[0] - DISTANCE).abs() < 1e-9);
     assert!(before == after);
+}
+
+/// Five series have one, each of another shape, and the last one has none.
+#[test]
+fn values_below_a_shutter_are_there_and_the_text_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, make_test_data::shutter::make);
+    fs::create_dir(folder.path().join("out")).unwrap();
+    let done = export_of(&mut p, folder.path(), "set", false, "EX-9910");
+    assert_eq!(done.files.len(), 6, "{:?}", done.files);
+    let mut said = Vec::new();
+    for name in fs::read_dir(folder.path().join("out/set")).unwrap() {
+        let path = name.unwrap().path();
+        if path.extension().is_some_and(|e| e == "mhd") {
+            let text = lines(&path);
+            let shutter = text.iter().find_map(|l| l.strip_prefix("Shutter = "));
+            said.extend(shutter.map(ToOwned::to_owned));
+            // The first pixel is covered by all of them.
+            let bytes = fs::read(path.with_extension("raw")).unwrap();
+            assert_eq!(bytes[..2], 400_i16.to_le_bytes());
+        }
+    }
+    let line = "The file has a shutter. These are all values, also those below it.";
+    assert_eq!(said, [line; 5]);
 }

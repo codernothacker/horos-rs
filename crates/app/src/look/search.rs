@@ -141,6 +141,7 @@ const OTHER_WORDS: &[(&str, &str)] = &[
     ("Burn", "cd dvd disc"),
     ("Convolution Filters", "sharpen smooth blur edge kernel"),
     ("Subtraction", "dsa angiography mask"),
+    ("Join a Series", "multiply rgb red green blue channel merge"),
     ("BW / RGB", "colour color grey gray convert"),
     ("Navigator Panel", "thumbnails strip overview"),
     ("SUV", "bq pet unit"),

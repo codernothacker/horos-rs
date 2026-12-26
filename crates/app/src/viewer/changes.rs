@@ -2,8 +2,9 @@
 //! filters, another place in the patient. The files stay as they are.
 
 use super::flat::Flat;
-use super::less::{How, SavedLess};
+use super::less::{How, Mode, SavedLess};
 use super::made::Recipe;
+use super::shutter::Shutters;
 use super::tile::Content;
 use super::{StudyView, Tile};
 use serde::{Deserialize, Serialize};
@@ -30,8 +31,10 @@ pub struct Changes {
     pub flat: Option<Flat>,
     /// As soon as the series on top is there.
     pub flatten: bool,
-    /// The series on top is taken off.
+    /// The series on top is taken off, or joined in another way.
     pub less: Option<How>,
+    /// It covers and changes no value.
+    pub shutter: Shutters,
 }
 
 /// It stays in memory while others are shown.
@@ -91,6 +94,7 @@ pub struct SavedChanges {
     file_unit: bool,
     flat: bool,
     less: SavedLess,
+    pub shutter: Shutters,
 }
 
 impl SavedChanges {
@@ -100,8 +104,12 @@ impl SavedChanges {
         if self.flat {
             all.push("flattened fusion");
         }
-        if self.less.how().is_some() {
-            all.push("subtraction of a series");
+        if let Some(how) = self.less.how() {
+            all.push(match how.mode {
+                Mode::Less => "subtraction of a series",
+                Mode::Times => "multiplication by a series",
+                Mode::Colour(..) => "a series as a colour",
+            });
         }
         if self.gray.is_some() || self.tint.is_some() {
             all.push("converted colours");
@@ -389,6 +397,7 @@ impl Content {
             (self.changes.flat, self.changes.flatten) = (None, false);
             self.changes.less = None;
         }
+        self.take_windows();
         if self.changes.flatten
             && self.changes.flat.is_none()
             && self.shown().is_some()
@@ -427,6 +436,7 @@ impl Content {
             file_unit: c.file_unit,
             flat: c.flatten,
             less: SavedLess::new(c.less),
+            shutter: c.shutter.clone(),
         }
     }
 
@@ -456,6 +466,7 @@ impl Content {
             flat: None,
             flatten: saved.flat,
             less: saved.less.how(),
+            shutter: saved.shutter.clone(),
         };
     }
 }

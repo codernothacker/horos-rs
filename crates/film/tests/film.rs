@@ -678,3 +678,66 @@ fn film_is_black_around_the_images_and_its_text_is_white() {
     let inside = cell.inset(1.0);
     assert!(part(&dark_dots, inside) == part(&light_dots, inside));
 }
+
+/// Free are the columns 10 to 29 and the rows 20 to 39 of a white image of 100 x 100 pixels.
+#[test]
+fn a_shutter_covers_the_image_on_paper_and_says_whose_it_is() {
+    let mut source = Source::default();
+    let image = Image {
+        value: |_, _| 1000.0,
+        ..Image::default()
+    };
+    let plain = source.add(&image);
+    let [w, h] = [plain.header.width, plain.header.height].map(f64::from);
+    let by_hand = viewer_engine::Covering::by_hand([w / 4.0, w / 2.0], [h / 4.0, h / 2.0]);
+    let of_file = viewer_engine::Covering {
+        by_hand: false,
+        ..by_hand.clone()
+    };
+    let with = |shutter: Option<viewer_engine::Covering>| {
+        let picture = Picture {
+            shutter,
+            ..plain.clone()
+        };
+        let page = film(
+            Layout {
+                text: false,
+                ..Layout::default()
+            },
+            vec![picture],
+        );
+        let surface = page.paper().surface([100.0; 2]);
+        let cell = page.on_page(0).next().unwrap().1;
+        (draw(&page, 0, surface, &source, 100), cell)
+    };
+    let (plain, cell) = with(None);
+    let (covered, _) = with(Some(of_file));
+    let (by_hand, _) = with(Some(by_hand));
+    // A square image in the middle of its cell.
+    let side = cell.width.min(cell.height);
+    let corner = [
+        cell.x + (cell.width - side) / 2.0,
+        cell.y + (cell.height - side) / 2.0,
+    ];
+    let area = |x: f64, y: f64, size: f64| Rect {
+        x: corner[0] + x * side,
+        y: corner[1] + y * side,
+        width: size * side,
+        height: size * side,
+    };
+    let (inside, beside) = (area(0.27, 0.27, 0.2), area(0.6, 0.27, 0.2));
+    assert!(part(&plain, beside).iter().all(|p| *p == [255; 3]));
+    for dots in [&covered, &by_hand] {
+        assert!(part(dots, inside) == part(&plain, inside));
+        assert!(part(dots, beside).iter().all(|p| *p == [0; 3]));
+    }
+    // Both are written in white at the bottom, the one set by hand with more words.
+    let below = Rect {
+        y: cell.y + 0.8 * cell.height,
+        height: 0.2 * cell.height,
+        ..cell
+    };
+    let light = |dots| part(dots, below).iter().filter(|p| p[0] > 200).count();
+    let (long, short) = (light(&by_hand), light(&covered));
+    assert!(short > 10 && long > short + 10, "{long} {short}");
+}

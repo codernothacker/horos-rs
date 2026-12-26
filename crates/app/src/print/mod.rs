@@ -19,6 +19,7 @@ mod work;
 
 use crate::browser::Activity;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::made::Made;
 use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
 use crate::theme;
@@ -163,6 +164,18 @@ impl Print {
         }
     }
 
+    /// The page for pictures of a window for volumes. Only their tab holds them, so there is no
+    /// such page any more after the next start.
+    fn open_made(&mut self, made: Arc<Made>, cx: &FeatureContext) {
+        let tab = self.last + 1;
+        self.rois = None;
+        self.open(tab, made.study, None, cx);
+        if let Some(page) = self.pages.get_mut(&tab) {
+            page.take_made(made);
+        }
+        cx.services.ask(Request::Show(FeatureTab(Kind::Print, tab)));
+    }
+
     fn open(&mut self, tab: u32, study: StudyId, shown: Option<SavedView>, cx: &FeatureContext) {
         let Some(post) = self.mail.as_ref().map(|m| m.0.clone()) else {
             return;
@@ -224,6 +237,10 @@ impl Feature for Print {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        if let Command::Made(made) = command {
+            self.open_made(made, cx);
+            return;
+        }
         if let Command::Print { study, shown } = command {
             let tab = self.last + 1;
             self.open(tab, study, shown.map(|s| *s), cx);
@@ -291,7 +308,7 @@ impl Feature for Print {
         let open = self
             .pages
             .iter()
-            .filter(|(tab, _)| !self.closed.contains(tab));
+            .filter(|(tab, page)| !self.closed.contains(tab) && page.made.is_none());
         let pages = open.map(|(tab, page)| {
             let (what, series) = match page.what {
                 What::Shown => ("shown", None),

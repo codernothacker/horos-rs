@@ -4,6 +4,9 @@
 //! diagnostic use" are in all of them. Patients are only named when somebody asks for it, each
 //! time anew.
 
+mod capture;
+#[cfg(test)]
+mod capture_tests;
 mod files;
 mod page;
 #[cfg(test)]
@@ -11,12 +14,13 @@ mod tests;
 mod work;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::handout::Copied;
 use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
 use crate::theme;
 use eframe::egui::Ui;
 use page::Step;
-pub use page::{Extent, MoviePage, Purpose, Shown};
+pub use page::{Extent, MoviePage, Pictures, Purpose, Shown};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,6 +60,26 @@ impl Default for Settings {
     }
 }
 
+/// The choices of the last pictures that became DICOM images.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Captures {
+    pub height: Height,
+    /// Off at first, as every viewer writes its own texts over those in the pixels.
+    pub text: bool,
+    pub overlays: bool,
+}
+
+impl Default for Captures {
+    fn default() -> Self {
+        Self {
+            height: Height::View,
+            text: false,
+            overlays: true,
+        }
+    }
+}
+
 /// Results of work on other threads, with the number of the tab.
 pub struct Answer(u32, Step);
 
@@ -70,6 +94,9 @@ pub struct Movie {
     dialog: Dialog,
     /// Every thread that writes has a copy.
     writing: Arc<()>,
+    /// The image that is to go to the clipboard. The last one counts.
+    copying: Option<MoviePage>,
+    pub copied: Option<Result<Copied, String>>,
     /// Those of the study that is asked for, if a viewer shows it.
     pub rois: Option<Sheet>,
 }
@@ -82,6 +109,8 @@ impl Default for Movie {
             mail: None,
             dialog,
             writing: Arc::default(),
+            copying: None,
+            copied: None,
             rois: None,
         }
     }
@@ -142,6 +171,18 @@ pub fn ask_images(study: StudyId, series: Option<SeriesId>, format: Format) -> R
     Request::To(Kind::Movie, command)
 }
 
+/// Pictures with their ROIs as DICOM images in the study: the key images and those with ROIs.
+pub fn ask_marked(study: StudyId, shown: Option<Box<Shown>>) -> Request {
+    let command = Command::Capture {
+        study,
+        series: None,
+        shown,
+        which: (Extent::Study, Pictures::KeysAndRois),
+        mark: false,
+    };
+    Request::To(Kind::Movie, command)
+}
+
 impl Movie {
     /// Before each frame: compares the films with the ROIs of the studies that are open.
     pub fn look_at_rois<'a>(
@@ -163,6 +204,7 @@ impl Feature for Movie {
 
     fn title(&self, tab: u32) -> String {
         match self.pages.get(&tab) {
+            Some(page) if page.is_for_study() => "Save as DICOM".into(),
             Some(page) if !page.is_movie() => "Export Images".into(),
             _ => self.name().into(),
         }
@@ -174,8 +216,16 @@ impl Feature for Movie {
 
     fn logic(&mut self, cx: &mut FeatureContext) {
         while let Some(Answer(tab, step)) = self.mail.as_ref().and_then(|m| m.1.try_recv().ok()) {
-            if let Some(page) = self.pages.get_mut(&tab) {
+            let copying = self.copying.as_mut().filter(|p| p.number == tab);
+            if let Some(page) = self.pages.get_mut(&tab).or(copying) {
                 page.receive(step, cx);
+            }
+        }
+        if let Some(page) = &mut self.copying {
+            page.logic(cx);
+            if let Some(copied) = page.copy(cx) {
+                self.copied = Some(copied);
+                self.copying = None;
             }
         }
         for (tab, page) in &mut self.pages {
@@ -199,11 +249,21 @@ impl Feature for Movie {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let mark = matches!(command, Command::Capture { mark: true, .. });
+        let copy = match &command {
+            Command::Copy { named, .. } => Some(*named),
+            _ => None,
+        };
         let (command, for_mail) = match command {
             Command::ForMail(command) => (*command, true),
             command => (command, false),
         };
+        let made = match &command {
+            Command::Made(made) => Some(Arc::clone(made)),
+            _ => None,
+        };
         let (purpose, study, series, shown) = match command {
+            Command::Made(made) => (Purpose::Images(Format::Jpeg), made.study, None, None),
             Command::Movie {
                 study,
                 series,
@@ -215,6 +275,24 @@ impl Feature for Movie {
                 shown,
                 format,
             } => (Purpose::Images(format), study, series, shown),
+            Command::Capture {
+                study,
+                series,
+                shown,
+                which,
+                ..
+            } => (Purpose::Study(which.0, which.1), study, series, shown),
+            Command::Copy {
+                study,
+                series,
+                shown,
+                ..
+            } => (
+                Purpose::Images(Format::Png),
+                study,
+                Some(series),
+                Some(shown),
+            ),
             _ => return,
         };
         let Some((post, _)) = &self.mail else {
@@ -226,9 +304,19 @@ impl Feature for Movie {
         let rois = self.rois.take();
         let shown = shown.map(|s| *s);
         let mut page = MoviePage::new(
-            self.last, purpose, study, series, shown, rois, post, writing, cx,
+            self.last, purpose, study, series, shown, rois, made, post, writing, cx,
         );
-        page.for_mail = for_mail;
+        (page.for_mail, page.mark) = (for_mail, mark);
+        if let Some(named) = copy {
+            page.for_copy = true;
+            let form = &mut page.form;
+            // As on the screen, and the name is among the texts.
+            (form.patient, form.height) = (named, Height::View);
+            form.text = named || cx.settings.viewer.annotations;
+            form.overlays = cx.settings.viewer.overlays;
+            self.copying = Some(page);
+            return;
+        }
         self.pages.insert(self.last, page);
         let tab = FeatureTab(Kind::Movie, self.last);
         cx.services.ask(Request::Show(tab));
@@ -258,7 +346,7 @@ impl Feature for Movie {
     }
 
     fn settled(&self) -> bool {
-        self.pages.values().all(MoviePage::settled)
+        self.copying.is_none() && self.pages.values().all(MoviePage::settled)
     }
 
     fn state(&self) -> String {

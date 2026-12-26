@@ -29,7 +29,8 @@ Tests:
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
                      measure, pacs, network, share, serve, mpr, combine, tools, volume3d, fly, cpr,
                      print, media, report, migrate, metadata, movie, video, home, data,
-                     formats, databases, settings, persons, plugins, output, arrange or phases.
+                     formats, databases, settings, persons, plugins, output, handout, arrange or
+                     phases.
                      Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
@@ -86,6 +87,7 @@ pub enum FlowPart {
     Migrate,
     Metadata,
     Movie,
+    Handout,
     /// After a lost graphics device.
     Restart,
     Roi,
@@ -94,6 +96,10 @@ pub enum FlowPart {
     /// What is made of ROIs: histogram, plot, layers, and files for Horos.
     Regions,
     Contours,
+    /// What is covered around the images.
+    Shutter,
+    /// The settings for PET, and two series in one image.
+    Pet,
     /// Growing and changing pixels in all phases of a series.
     Grow,
     /// The steps of a file.
@@ -279,11 +285,14 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "migrate" => FlowPart::Migrate,
                         "metadata" => FlowPart::Metadata,
                         "movie" => FlowPart::Movie,
+                        "handout" => FlowPart::Handout,
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
                         "measure" => FlowPart::Measure,
                         "regions" => FlowPart::Regions,
                         "contours" => FlowPart::Contours,
+                        "shutter" => FlowPart::Shutter,
+                        "pet" => FlowPart::Pet,
                         "grow" => FlowPart::Grow,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,

@@ -213,6 +213,7 @@ impl Mpr {
             needs_gpu: self.has_gpu,
             room,
             start: start(&cx.settings.mpr),
+            pet: &cx.settings.viewer.pet,
             post,
         };
         Some(work(self.windows.get_mut(&tab)?, &env))
@@ -230,6 +231,7 @@ impl Mpr {
                 needs_gpu: self.has_gpu,
                 room,
                 start: start(&cx.settings.mpr),
+                pet: &cx.settings.viewer.pet,
                 post,
             };
             self.windows
@@ -306,6 +308,12 @@ impl Feature for Mpr {
                     window.begin_with(planes);
                 }
             }
+            Command::HandOn(tab, to) => {
+                if let Some(scene) = self.windows.get_mut(&tab).and_then(|w| w.scene_mut()) {
+                    let made = scene.picture_of(&[scene.active]);
+                    bar::hand_on(scene, made, to, cx.services);
+                }
+            }
             Command::ShowPosition(series, at) => {
                 for window in self.windows.values_mut() {
                     window.show_position(series, at);
@@ -337,6 +345,7 @@ impl Feature for Mpr {
                 needs_gpu: self.has_gpu,
                 room,
                 start: start(&cx.settings.mpr),
+                pet: &cx.settings.viewer.pet,
                 post,
             },
             hide_identity: cx.settings.viewer.hide_identity,
@@ -425,6 +434,7 @@ impl Feature for Mpr {
             needs_gpu: self.has_gpu,
             room,
             start: start(&cx.settings.mpr),
+            pet: &cx.settings.viewer.pet,
             post,
         };
         for window in saved {

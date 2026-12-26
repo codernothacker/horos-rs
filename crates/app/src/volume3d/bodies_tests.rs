@@ -159,6 +159,36 @@ fn saved_rois_are_a_body_that_can_be_measured() {
     assert!(marks.contains("ROI 1  4.021 cm\u{b3}"), "{marks}");
     assert!(!marks.contains("Ring"), "{marks}");
 
+    // So do paper and e-mail, which write the text beside the picture themselves.
+    let marks = |names| -> Vec<(Vec<[f64; 2]>, String)> {
+        let marks = drawing.drawings.iter().flat_map(|d| d.marks(names));
+        let label = |m| match m {
+            viewer_film::Mark::Label { around, lines, .. } => Some((around, lines.join("|"))),
+            _ => None,
+        };
+        marks.flatten().filter_map(label).collect()
+    };
+    assert_eq!(marks(false)[0].1, "ROI 1|4.021 cm\u{b3}");
+    let named = marks(true);
+    assert_eq!(named[0].1, "Ring|4.021 cm\u{b3}");
+    let point = marks(false)[1].1.clone();
+    assert!(named.len() == 3 && point.contains("HU"), "{named:?}");
+    // The text of the body lies around its outlines, which end 8 mm beside its axis.
+    let s = scene(&mut p, tab);
+    let sides = [-RADIUS, RADIUS].map(|by| pixel_of(s, [AXIS[0] + by, AXIS[1], 106.0])[0]);
+    let columns = named[0].0.iter().map(|p| p[0]);
+    let ends = [
+        columns.clone().fold(f64::MAX, f64::min),
+        columns.fold(0.0, f64::max),
+    ];
+    for (found, wanted) in ends.iter().zip(sides) {
+        assert!((found - wanted).abs() < 1.0, "{ends:?} {sides:?}");
+    }
+    let measured = drawing.about.measured.clone().unwrap();
+    assert!(measured.contains("Point") && measured.contains(&point.replace("|", ", ")));
+    let made = crate::made::Made::of_volume(drawing, StudyId(1), series);
+    assert!(made.is_measured);
+
     // In a projection there is none, and the picture says so.
     scene(&mut p, tab).mode = Mode::Mip;
     p.step();

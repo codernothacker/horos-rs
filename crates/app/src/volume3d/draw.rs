@@ -465,6 +465,8 @@ pub fn saved(
     patient: Option<&str>,
     marks: &[String],
 ) {
+    // The picture for the other eye can be beside it.
+    let painter = &painter.with_clip_rect(rect);
     let place = Place {
         rect,
         scale: pixels_per_point,

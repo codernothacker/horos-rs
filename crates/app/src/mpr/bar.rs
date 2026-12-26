@@ -11,6 +11,8 @@ use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
 use crate::look::Glyph;
+use crate::made::{self, Made, To};
+use crate::tasks::Services;
 use crate::theme;
 use crate::toolbar::floating::{self, About, Row, Stage, Way};
 use crate::toolbar::{self, Entry, Item, Place};
@@ -348,6 +350,17 @@ pub fn add_images(scene: &mut Scene, order: Result<super::save::Order, String>, 
     }
 }
 
+/// Shows the page for the paper or the e-mail, or says why not.
+pub fn hand_on(scene: &mut Scene, made: Result<Made, String>, to: To, services: Services) {
+    scene.saving.said = match made {
+        Ok(made) => {
+            made::hand_on(made, to, services);
+            None
+        }
+        Err(e) => Some(Err(format!("There is no picture: {e}."))),
+    };
+}
+
 /// The plane of the active view, or many parallel to it, as derived images.
 fn files(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
     file_menu(ui, |ui| {
@@ -377,6 +390,18 @@ fn files(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
                 ui.close();
             }
         });
+        ui.separator();
+        let pictures = [
+            (format!("The {named} plane"), vec![view]),
+            ("The three planes".to_owned(), View::ALL.to_vec()),
+        ];
+        for (what, views) in pictures {
+            if let Some(to) = made::buttons(ui, &what, ready, &made::ALL) {
+                let made = scene.picture_of(&views);
+                hand_on(scene, made, to, f.env.services);
+                ui.close();
+            }
+        }
         let text = "Distances from the crosshair. The images have the part of the plane that is \
                     in sight, the slab and the window of the view, without lines and text. They \
                     are marked as derived and not for diagnostic use.";

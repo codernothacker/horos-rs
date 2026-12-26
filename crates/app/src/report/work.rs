@@ -443,7 +443,9 @@ fn key_images(
         what: What::KeyImagesOfPatient,
         every: 1,
         same_part: false,
+        shutter: true,
         smooth: true,
+        made: None,
     };
     let collected = collect(
         library,

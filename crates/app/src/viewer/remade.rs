@@ -134,7 +134,7 @@ impl Remade {
         let mut all = Vec::new();
         all.extend(r.slab.map(|s| format!("{} of {}", s.kind.name(), s.images)));
         all.extend(r.flat.as_ref().map(|_| "flattened".to_owned()));
-        all.extend(r.less.as_ref().map(|l| format!("less {}", l.name)));
+        all.extend(r.less.as_ref().map(|l| l.how.mode.with(&l.name)));
         all.push(r.edits.name());
         all.retain(|t| !t.is_empty());
         if all.is_empty() {

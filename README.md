@@ -15,7 +15,8 @@ Arm64 are attached to the runs of `installer.yml`.
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
   tables, key images, cine, measurements and ROIs, region growing, brush; convolution filters, also
   your own; subtraction of a mask image, with its shift found or set by hand, or of another series;
-  conversion between colour and grey; sorting and turning round a series; navigator and 3D position
+  multiplying two series, or one of them as the red, green or blue of the other; conversion
+  between colour and grey; sorting and turning round a series; navigator and 3D position
   panels; changed images saved as derived DICOM series; magnifying glass
 - Series in time: phases by trigger time, temporal position or repeated places, with a slider, as a
   film, all phases side by side, and with other series that follow the phase
@@ -30,6 +31,10 @@ Arm64 are attached to the runs of `installer.yml`.
 - True size in mm on the monitor, from what Windows knows about it or after you have measured it
   with a ruler. Projections and images without a pixel size say that they have none.
   "100 % (pixel by pixel)" is another size: one pixel of the monitor for each of the image
+- Shutters: what a file wants to be covered is covered, on the screen, on paper, on films, in
+  pictures and in the web pages, and says so; or you cover what is around a ROI. The values stay.
+  MPR, curved MPR and 3D are made of all values, also those below a shutter, and do not say so
+- PET: with which window in SUV, which colours and which opacity it begins, also as in Horos
 - How it looks is up to you: hanging protocols, workspaces that bring back what was open for a
   patient, keys, colour and opacity tables, windows, and the places of the texts on the images
 - ROIs: groups, locking, filling in those that are missing between slices, volumes; calibration of
@@ -114,7 +119,6 @@ windows.
 
 ## What Horos has and this does not
 
-- Viewer: shutters
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of GIF, JPEG 2000, PICT and Analyze files; automatic cleaning
 - Changing the metadata of files; other languages than English

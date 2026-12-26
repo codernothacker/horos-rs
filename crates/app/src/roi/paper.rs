@@ -11,7 +11,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 use viewer_engine::{CancelToken, FrameSource};
 use viewer_film::{Ends, Mark};
-use viewer_library::{ImageId, Library, StudyId};
+use viewer_library::{ImageId, Library, SpaceShape, StudyId};
 use viewer_roi::{Channel, Point, Roi, Shape};
 use viewer_roi_tools::ImageKey;
 
@@ -45,6 +45,8 @@ pub struct Drawing {
     outline: Vec<Mark>,
     around: Vec<[f64; 2]>,
     name: Option<String>,
+    /// Without the name, something that nobody has typed.
+    instead: Option<String>,
     values: Vec<String>,
     color: [u8; 3],
     moved: Option<[f64; 2]>,
@@ -52,11 +54,99 @@ pub struct Drawing {
     pub is_text: bool,
 }
 
+/// Something that was measured or drawn in a volume, in pixels of the picture.
+pub struct InVolume {
+    pub shape: Option<SpaceShape>,
+    /// The whole line. An arrow begins with its head.
+    pub line: Vec<[f64; 2]>,
+    /// It lies beside the plane, or its place is not certain.
+    pub dashed: bool,
+    /// What somebody has typed. It is nowhere else.
+    pub name: String,
+    pub values: Vec<String>,
+    pub color: [u8; 3],
+}
+
 fn pair(p: Point) -> [f64; 2] {
     [p.x, p.y]
 }
 
 impl Drawing {
+    pub fn in_volume(m: InVolume) -> Self {
+        let (color, width, alpha) = (m.color, 1.6, 1.0);
+        let is_arrow = m.shape == Some(SpaceShape::Arrow);
+        let outline = match m.line[..] {
+            [at] => Mark::Ring {
+                at,
+                width,
+                color,
+                alpha,
+            },
+            _ => Mark::Line {
+                // The one on paper is at the end.
+                points: match is_arrow {
+                    true => m.line.iter().rev().copied().collect(),
+                    false => m.line.clone(),
+                },
+                closed: false,
+                ends: if is_arrow { Ends::Arrow } else { Ends::Plain },
+                dashed: m.dashed,
+                width,
+                color,
+                alpha,
+            },
+        };
+        Self {
+            outline: vec![outline],
+            around: m.line,
+            name: Some(m.name).filter(|n| !n.is_empty()),
+            instead: None,
+            values: m.values,
+            color,
+            moved: None,
+            is_text: m.shape == Some(SpaceShape::Text),
+        }
+    }
+
+    /// The text about a body, which is in the picture already, `around` it.
+    pub fn about_body(
+        around: Vec<[f64; 2]>,
+        name: &str,
+        instead: String,
+        value: String,
+        color: [u8; 3],
+    ) -> Self {
+        Self {
+            outline: Vec::new(),
+            around,
+            name: Some(name.to_owned()).filter(|n| !n.is_empty()),
+            instead: Some(instead),
+            values: vec![value],
+            color,
+            moved: None,
+            is_text: false,
+        }
+    }
+
+    /// All of it is in a picture of this size.
+    pub fn is_inside(&self, size: [u32; 2]) -> bool {
+        let inside = |p: &[f64; 2]| (0..2).all(|i| (0.0..f64::from(size[i])).contains(&p[i]));
+        self.around.iter().all(inside)
+    }
+
+    /// The same in a picture that begins further to the left.
+    pub fn moved_right(mut self, by: f64) -> Self {
+        for mark in &mut self.outline {
+            match mark {
+                Mark::Line { points, .. } => points.iter_mut().for_each(|p| p[0] += by),
+                Mark::Ring { at, .. } | Mark::Text { at, .. } => at[0] += by,
+                _ => {}
+            }
+        }
+        self.around.iter_mut().for_each(|p| p[0] += by);
+        self
+    }
+
     /// `to_image` turns a way in points on the screen into one on the image.
     fn new(
         entry: &Entry,
@@ -141,6 +231,7 @@ impl Drawing {
             outline,
             around: around(roi),
             name: Some(roi.name.clone()).filter(|n| !n.is_empty()),
+            instead: None,
             values,
             color: if dark {
                 [usual.r(), usual.g(), usual.b()]
@@ -158,7 +249,8 @@ impl Drawing {
             return None;
         }
         let mut marks = self.outline.clone();
-        let name = self.name.iter().filter(|_| names);
+        let name = self.name.as_ref().filter(|_| names);
+        let name = name.or(self.instead.as_ref()).into_iter();
         let lines: Vec<String> = name.chain(&self.values).cloned().collect();
         if !lines.is_empty() {
             marks.push(Mark::Label {
@@ -177,7 +269,7 @@ impl Drawing {
 }
 
 /// The points that the values stay away from.
-fn around(roi: &Roi) -> Vec<[f64; 2]> {
+pub(super) fn around(roi: &Roi) -> Vec<[f64; 2]> {
     match &roi.shape {
         Shape::Brush(mask) => {
             let (x, y, w, h) = mask.bounds();

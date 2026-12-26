@@ -3,7 +3,9 @@
 
 use super::draw::Drag;
 use super::gpu::{Detail, Gfx, LayerJob, Looks, OnGpu, Pictures, Wanted, slab};
-use super::look::{Look, SavedLook, Unit, first_opacity, notes, short_notes, unit_of};
+use super::look::{
+    Look, SavedLook, Unit, first_opacity, notes, opacity_text, short_notes, unit_of,
+};
 use super::measure::Measures;
 use super::save::Saving;
 use super::turns::{Planes, SavedPlanes};
@@ -35,6 +37,12 @@ impl Layer {
     pub fn unit(&self) -> Option<Unit> {
         self.volume.as_deref().map(unit_of)
     }
+}
+
+/// The modality, which nobody has typed.
+pub fn plain_name(layer: &Layer) -> String {
+    let modality = layer.volume.as_ref().and_then(|v| v.modality());
+    format!("{} series", modality.unwrap_or("Other"))
 }
 
 /// The series over the base.
@@ -567,6 +575,24 @@ impl Scene {
         base.into_iter().chain(over)
     }
 
+    /// What a picture in colours has to say besides [`Self::notices`], without a word that
+    /// somebody has typed: windows, and which series is on top.
+    pub fn about_colours(&self) -> Vec<String> {
+        let window = |l: &Layer| Some(l.unit()?.window(l.look.window));
+        let windows = self.layers().filter_map(window);
+        let windows = windows.collect::<Vec<_>>().join(", ");
+        let mut all = vec![windows];
+        if let Some(over) = self.over.as_ref().filter(|_| self.show == Show::Both) {
+            all.push(format!(
+                "Two series: {} on top of {}, {}",
+                plain_name(&over.layer),
+                plain_name(&self.base),
+                opacity_text(over.opacity, &over.layer.look)
+            ));
+        }
+        all
+    }
+
     pub fn looks(&self) -> Option<Looks> {
         let of = |layer: &Layer| {
             let inverted = layer.volume.as_ref()?.inverted();
@@ -670,6 +696,11 @@ impl Scene {
 
     /// What the reader has to know, in full sentences.
     pub fn notices(&self) -> Vec<String> {
+        self.notices_with(|layer| layer.name.clone())
+    }
+
+    /// The same with other words for the series, whose names somebody has typed.
+    pub fn notices_with(&self, name: impl Fn(&Layer) -> String) -> Vec<String> {
         let mut all = Vec::new();
         let several = self.over.is_some();
         let mut add = |layer: &Layer| {
@@ -678,7 +709,7 @@ impl Scene {
             };
             for text in notes(volume).into_iter().chain(tilt(volume)) {
                 all.push(if several {
-                    format!("{}: {text}", layer.name)
+                    format!("{}: {text}", name(layer))
                 } else {
                     text
                 });

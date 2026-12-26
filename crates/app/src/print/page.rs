@@ -9,6 +9,7 @@ use super::{Answer, Settings};
 use crate::browser::series_title;
 use crate::feature::{FeatureContext, Request};
 use crate::films;
+use crate::made::Made;
 use crate::pacs::widgets::{
     Answered, button, count, hint, main_button, named, page, page_look, part, question, title, warn,
 };
@@ -18,9 +19,9 @@ use crate::theme;
 use crate::viewer::SavedView;
 use eframe::egui::text::FontDefinitions;
 use eframe::egui::{
-    self, Color32, ColorImage, ComboBox, DragValue, Frame, Margin, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportId, WidgetInfo,
-    pos2, vec2,
+    self, Color32, ColorImage, ComboBox, DragValue, Frame, Label, Margin, RadioButton, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    ViewportId, WidgetInfo, pos2, vec2,
 };
 use egui_system_font_provider::SystemFontProvider;
 use std::path::PathBuf;
@@ -123,6 +124,8 @@ pub struct PrintPage {
     /// The images are read as long as the tab is open.
     _held: FilesHeld,
     pub shown: Option<SavedView>,
+    /// Pictures of a window for volumes, and nothing else is printed.
+    pub made: Option<Arc<Made>>,
     series: Option<Result<Vec<SeriesRow>, String>>,
 
     // The choices.
@@ -142,6 +145,7 @@ pub struct PrintPage {
     checks: u32,
     pub wants_certificate: Option<CertificateFile>,
     smooth: bool,
+    shutter: bool,
 
     collecting: Option<Collecting>,
     /// What the images were collected for.
@@ -216,6 +220,7 @@ impl PrintPage {
                 None => What::AllSeries,
             },
             shown,
+            made: None,
             every: 1,
             same_part: true,
             patient: !viewer.hide_identity,
@@ -227,6 +232,7 @@ impl PrintPage {
             checks: 0,
             wants_certificate: None,
             smooth: viewer.smooth,
+            shutter: viewer.shutter,
             collecting: None,
             asked: None,
             orders: 0,
@@ -273,6 +279,16 @@ impl PrintPage {
             page.ask_printer(cx, |printing, _| Step::Usual(printing.usual()));
         }
         page
+    }
+
+    /// Prints these pictures instead of images of the study.
+    pub fn take_made(&mut self, made: Arc<Made>) {
+        [self.form.rows, self.form.columns] = made.grid();
+        self.form.landscape = self.form.columns > self.form.rows;
+        // Those of the window are measurements, and they are drawn like ROIs.
+        self.rois = true;
+        self.what = What::Shown;
+        self.made = Some(made);
     }
 
     /// Runs on another thread and answers this tab.
@@ -544,7 +560,7 @@ impl PrintPage {
                     return;
                 };
                 if let Some(sheet) = printer.dicom.clone() {
-                    let exact = self.form.true_size;
+                    let exact = self.true_size();
                     let open = move |stop: &CancelToken| dicom::open(&printer, &sheet, exact, stop);
                     return self.run(cx, None, open);
                 }
@@ -797,6 +813,11 @@ impl PrintPage {
         out
     }
 
+    /// What the user has chosen, where there is one.
+    fn true_size(&self) -> bool {
+        self.form.true_size && self.made.as_ref().is_none_or(|m| m.has_scale)
+    }
+
     /// Why the printer cannot be used like this.
     fn refused(&self) -> Option<String> {
         if self.dicom().is_some() && !self.patient {
@@ -806,7 +827,7 @@ impl PrintPage {
                     .into(),
             );
         }
-        let printer = self.printer.as_ref().filter(|_| self.form.true_size)?;
+        let printer = self.printer.as_ref().filter(|_| self.true_size())?;
         if let PerSheet::Known(pages @ 2..) = printer.per_sheet {
             return Some(format!(
                 "The printer puts {pages} pages on each sheet, which makes them smaller. Images \
@@ -824,7 +845,7 @@ impl PrintPage {
     /// Whether the images are in true size is only seen on the paper.
     fn is_doubtful(&self) -> bool {
         let unknown = |p: &Printer| p.per_sheet == PerSheet::Unknown;
-        self.form.true_size && self.printer.as_ref().is_some_and(unknown)
+        self.true_size() && self.printer.as_ref().is_some_and(unknown)
     }
 
     pub fn settled(&self) -> bool {
@@ -852,7 +873,9 @@ impl PrintPage {
                 _ => 1,
             },
             same_part: self.same_part,
+            shutter: self.shutter,
             smooth: self.smooth,
+            made: self.made.clone(),
         }
     }
 
@@ -867,7 +890,7 @@ impl PrintPage {
             },
             layout: Layout {
                 grid: Grid::new(form.rows, form.columns),
-                scaling: match form.true_size {
+                scaling: match self.true_size() {
                     true => Scaling::TrueSize,
                     false => Scaling::Fit,
                 },
@@ -947,7 +970,10 @@ impl PrintPage {
         let settings = cx.settings.viewer.rois.clone();
         self.work(cx, "print-images", move || {
             let read = || Sheet::read(&library, order.study, &settings).map(Arc::new);
-            let sheet = sheet.map_or_else(read, Ok);
+            let sheet = match order.made {
+                Some(_) => Ok(Arc::default()),
+                None => sheet.map_or_else(read, Ok),
+            };
             let rois = sheet.as_deref().ok();
             let mut last = Instant::now();
             let mut progress = |done, total| {
@@ -987,7 +1013,8 @@ impl PrintPage {
             }
             Step::Collected(number, collected, sheet) => {
                 if self.collecting.take_if(|c| c.number == number).is_some() {
-                    self.sheet = Some(sheet);
+                    // The ROIs of the study are on its images and not on those of a window.
+                    self.sheet = self.made.is_none().then_some(sheet);
                     if collected.is_err() {
                         self.film = None;
                     }
@@ -1170,6 +1197,15 @@ impl PrintPage {
 
     fn what_ui(&mut self, ui: &mut Ui, cx: &FeatureContext) {
         title(ui, "What to print");
+        if let Some(made) = &self.made {
+            ui.label(&made.title);
+            hint(
+                ui,
+                "Computed images, as they were in the window. They say so on the paper.",
+            );
+            self.notes_ui(ui);
+            return;
+        }
         let mut what = self.what;
         let rows = match &self.series {
             Some(Ok(rows)) => rows.as_slice(),
@@ -1235,13 +1271,17 @@ impl PrintPage {
                 &format!("{files} not printed, because the file cannot be read."),
             );
         }
+        self.notes_ui(ui);
+        if let Some(Err(e)) = &self.series {
+            ui.colored_label(theme::ERROR, e);
+        }
+    }
+
+    fn notes_ui(&self, ui: &mut Ui) {
         if let Some(Ok(c)) = &self.collected {
             for note in &c.notes {
                 warn(ui, note);
             }
-        }
-        if let Some(Err(e)) = &self.series {
-            ui.colored_label(theme::ERROR, e);
         }
     }
 
@@ -1288,9 +1328,19 @@ impl PrintPage {
                     });
             }),
         }
-        ui.radio_value(&mut form.true_size, false, "As large as there is room");
-        ui.radio_value(&mut form.true_size, true, "True size");
-        if form.true_size {
+        if self.made.as_ref().is_some_and(|m| !m.has_scale) {
+            // The choice of the user stays as it is for other images.
+            ui.add(RadioButton::new(true, "As large as there is room"));
+            ui.add_enabled(false, RadioButton::new(false, "True size"));
+            hint(
+                ui,
+                "There is no true size, because there is no single scale in this picture.",
+            );
+        } else {
+            ui.radio_value(&mut form.true_size, false, "As large as there is room");
+            ui.radio_value(&mut form.true_size, true, "True size");
+        }
+        if self.true_size() {
             hint(
                 ui,
                 "1 mm on paper is 1 mm in the patient, where the size of the pixels is known. \
@@ -1311,11 +1361,19 @@ impl PrintPage {
         }
         ui.add_space(4.0);
         ui.checkbox(&mut self.form.text, "Text in the corners of the images");
-        ui.checkbox(
-            &mut self.form.overlays,
-            "Drawings that come with the images",
-        );
-        ui.checkbox(&mut self.rois, "ROIs and measurements");
+        match &self.made {
+            None => {
+                ui.checkbox(
+                    &mut self.form.overlays,
+                    "Drawings that come with the images",
+                );
+                ui.checkbox(&mut self.rois, "ROIs and measurements");
+            }
+            Some(made) if made.is_measured => {
+                ui.checkbox(&mut self.rois, "Measurements");
+            }
+            Some(_) => {}
+        }
         ui.checkbox(&mut self.patient, "Name, ID and date of birth");
         if !self.patient {
             hint(
@@ -1562,6 +1620,7 @@ impl PrintPage {
                 self.page = self.page.saturating_sub(1);
             }
         }
+        let whole = ui.available_rect_before_wrap();
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.set_min_height(theme::CONTROL + 8.0);
@@ -1577,16 +1636,17 @@ impl PrintPage {
                 self.page += 1;
             }
             ui.checkbox(&mut self.large, "Enlarge");
-            if let Some(c) = &self.collecting {
-                ui.colored_label(
-                    theme::DIM,
-                    format!("Reading images, {} of {}", c.done, c.total),
-                );
-            } else if self.drawing.is_some() {
-                ui.colored_label(theme::DIM, "Drawing the page");
-            }
+            let busy = match &self.collecting {
+                Some(c) => format!("Reading images, {} of {}", c.done, c.total),
+                None if self.drawing.is_some() => "Drawing the page".into(),
+                None => String::new(),
+            };
+            // Never a second line, see below.
+            ui.add(Label::new(RichText::new(busy).color(theme::DIM)).truncate());
         });
-        let area = ui.available_rect_before_wrap();
+        // What the row above says while the page is drawn must not change the size of the page, or
+        // it would be drawn again and again.
+        let area = whole.with_min_y(ui.cursor().top());
         let Some(paper) = self.film().map(|f| *f.paper()) else {
             match self.trouble() {
                 Some(why) => theme::notice(ui, area, why, "", theme::WARN),
