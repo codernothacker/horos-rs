@@ -648,6 +648,22 @@ fn studies_are_sent_after_the_node_and_their_number_were_named() {
     until(&mut p, "cleared", |a| desk(a).transfers.jobs.is_empty());
 }
 
+#[test]
+fn dates_of_a_search_are_read_as_the_system_writes_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    crate::browser::WRITTEN.set(Some("dd.MM.yyyy"));
+    tab(&mut p, QUERY);
+    p.get_by_label("From").focus();
+    p.step();
+    p.get_by_label("From").type_text("01.02.2026");
+    p.run_steps(2);
+    p.get_by_label("From: 1 Feb 2026");
+    let form = desk(app(&mut p)).query.form.read(None).unwrap();
+    assert_eq!(form.date_from.as_deref(), Some("20260201"));
+    crate::browser::WRITTEN.set(None);
+}
+
 /// Enter as it comes again and again while it is held.
 fn hold_enter(p: &mut Program) {
     for _ in 0..3 {

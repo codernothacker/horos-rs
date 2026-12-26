@@ -1,5 +1,6 @@
 //! What a user can type for a search and for nodes, and what it means. Nothing here draws.
 
+use crate::browser::read_date;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use viewer_pacs::{
@@ -32,20 +33,6 @@ pub struct SearchForm {
     pub own_value: String,
 }
 
-/// `YYYYMMDD` from this or from `YYYY-MM-DD`.
-pub fn day(text: &str) -> Result<Option<String>, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let digits: String = text.chars().filter(|c| *c != '-').collect();
-    let whole = digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_digit());
-    match chrono::NaiveDate::parse_from_str(&digits, "%Y%m%d") {
-        Ok(_) if whole => Ok(Some(digits)),
-        _ => Err("A date is not complete. Write it as 2026-01-31.".into()),
-    }
-}
-
 /// Words with commas or spaces between them, each once.
 pub fn words(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -59,7 +46,7 @@ pub fn words(text: &str) -> Vec<String> {
 
 impl SearchForm {
     pub fn read(&self, limit: Option<u32>) -> Result<StudySearch, String> {
-        let (date_from, date_to) = (day(&self.from)?, day(&self.to)?);
+        let (date_from, date_to) = (read_date(&self.from)?, read_date(&self.to)?);
         if let (Some(from), Some(to)) = (&date_from, &date_to)
             && from > to
         {
@@ -88,7 +75,7 @@ impl SearchForm {
             date_from,
             date_to,
             modalities: words(&self.modalities.to_uppercase()),
-            birth_date: day(&self.born)?,
+            birth_date: read_date(&self.born)?,
             born: self.born_when,
             referring_physician: self.physician.clone(),
             institution: self.institution.clone(),
@@ -643,8 +630,8 @@ mod tests {
         assert_eq!(search.modalities, ["CT", "MR", "US"]);
         form.to = "2026-01-30".into();
         assert!(form.read(None).is_err());
-        for wrong in ["2026", "2026-02-30", "31.1.2026", "2026-1-31", "-"] {
-            assert!(day(wrong).is_err(), "{wrong}");
+        for wrong in ["2026", "2026-02-30", "31.1.2026", "31-1-2026", "-"] {
+            assert!(read_date(wrong).is_err(), "{wrong}");
         }
     }
 

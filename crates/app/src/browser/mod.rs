@@ -48,6 +48,12 @@ pub mod words;
 mod work;
 
 pub use card::series_thumbnail;
+#[cfg(test)]
+pub use dates::WRITTEN;
+// The words of Windows are only read there.
+#[cfg(any(windows, test))]
+pub use dates::full_year;
+pub use dates::{example as date_example, label as date_label, read as read_date};
 pub use importing::{Importing, Report, Wish};
 pub use papers::Papers;
 #[cfg(test)]

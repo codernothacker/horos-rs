@@ -1,8 +1,7 @@
 //! Fields for a [`StudyFilter`]: beside the search text, and in the editor of smart albums.
 
-use super::{date, icons, words};
+use super::{dates, icons, words};
 use crate::theme;
-use chrono::NaiveDate;
 use eframe::egui::{self, Align, ComboBox, Layout, PopupCloseBehavior, Response, Ui, vec2};
 use viewer_library::{DateRange, StudyFilter, StudyStatus};
 
@@ -151,7 +150,7 @@ impl FilterForm {
             Dates::Ago => days(&self.last, "Study date")?.map(DateRange::DaysAgo),
             Dates::Since => days(&self.last, "Study date")?.map(DateRange::SinceDays),
             Dates::Between => {
-                let (from, to) = (day(&self.from)?, day(&self.to)?);
+                let (from, to) = (dates::read(&self.from)?, dates::read(&self.to)?);
                 match (&from, &to) {
                     (None, None) => None,
                     (Some(from), Some(to)) if from > to => {
@@ -291,8 +290,8 @@ impl FilterForm {
         match self.dates {
             Dates::Any => {}
             Dates::Between => {
-                hinted(ui, "From", &mut self.from, 88.0, "YYYY-MM-DD");
-                hinted(ui, "To", &mut self.to, 88.0, "YYYY-MM-DD");
+                dated(ui, "From", &mut self.from);
+                dated(ui, "To", &mut self.to);
             }
             Dates::Last => hinted(ui, "Days or hours", &mut self.last, 84.0, HINT),
             Dates::Since => hinted(ui, "Days", &mut self.last, 60.0, "30"),
@@ -305,20 +304,6 @@ pub fn sounds_box(ui: &mut Ui, on: &mut bool) -> Response {
     let hint = "Meier finds Mayer and Maier too. For names in Latin letters.";
     ui.checkbox(on, "Also patient names that sound alike")
         .on_hover_text(hint)
-}
-
-/// `YYYYMMDD` from this or from `YYYY-MM-DD`.
-pub fn day(text: &str) -> Result<Option<String>, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let digits: String = text.chars().filter(|c| *c != '-').collect();
-    let whole = digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_digit());
-    match NaiveDate::parse_from_str(&digits, "%Y%m%d") {
-        Ok(_) if whole => Ok(Some(digits)),
-        _ => Err("A date is not complete. Write it as 2026-01-31".into()),
-    }
 }
 
 const HINT: &str = "7 or 6 h";
@@ -409,9 +394,9 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
         }
         Some(DateRange::Between { from, to }) => {
             let text = match (from, to) {
-                (Some(a), Some(b)) => format!("Study {} to {}", date(a), date(b)),
-                (Some(a), None) => format!("Study from {}", date(a)),
-                (None, Some(b)) => format!("Study until {}", date(b)),
+                (Some(a), Some(b)) => format!("Study {} to {}", dates::clear(a), dates::clear(b)),
+                (Some(a), None) => format!("Study from {}", dates::clear(a)),
+                (None, Some(b)) => format!("Study until {}", dates::clear(b)),
                 (None, None) => "Study with a date".into(),
             };
             all.push((Field::Date, text));
@@ -525,6 +510,12 @@ fn text(ui: &mut Ui, name: &str, value: &mut String, width: f32) {
 
 fn hinted(ui: &mut Ui, name: &str, value: &mut String, width: f32, hint: &str) {
     field(ui, name, width, |ui| input(ui, value, width, hint));
+}
+
+/// A field for a date, with what was understood above it.
+fn dated(ui: &mut Ui, name: &str, value: &mut String) {
+    let example = dates::example();
+    hinted(ui, &dates::label(name, value), value, 124.0, &example);
 }
 
 pub fn input(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> Response {
@@ -720,11 +711,11 @@ mod tests {
 
     #[test]
     fn dates_and_days_that_are_not_finished_are_refused() {
-        assert_eq!(day("2026-01-31"), Ok(Some("20260131".into())));
-        assert_eq!(day(" 20260131 "), Ok(Some("20260131".into())));
-        assert_eq!(day(""), Ok(None));
+        assert_eq!(dates::read("2026-01-31"), Ok(Some("20260131".into())));
+        assert_eq!(dates::read(" 20260131 "), Ok(Some("20260131".into())));
+        assert_eq!(dates::read(""), Ok(None));
         for bad in ["2026-02-30", "2026-01", "31.01.2026", "2026-1-31x", "x"] {
-            assert!(day(bad).is_err(), "{bad}");
+            assert!(dates::read(bad).is_err(), "{bad}");
         }
         assert_eq!(days("30", "Added"), Ok(Some(30)));
         assert_eq!(span("30", "Added"), Ok(Some(Span::Days(30))));

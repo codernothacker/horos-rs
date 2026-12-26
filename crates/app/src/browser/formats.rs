@@ -2,11 +2,11 @@
 //! has said whose they are. Nothing about the patient is taken from the files or their names.
 
 use super::dialog::{Asked, Dialog, choose, close};
-use super::filter::{day, input};
+use super::filter::input;
 use super::incoming::{Coming, Kind, MIN_FREE, Progress};
 use super::raw::{paint_preview, row, running, short};
 use super::work::Done;
-use super::{Browser, Request, words};
+use super::{Browser, Request, dates, words};
 use crate::theme;
 use eframe::egui::{self, Button, ColorImage, ComboBox, RichText, TextureHandle, Ui, vec2};
 use std::cmp::Ordering as Order;
@@ -147,6 +147,13 @@ fn contents(source: &Source) -> String {
             };
             format!("{kind}, {} × {} × {}{times}", n.width, n.height, n.slices)
         }
+    }
+}
+
+/// Which day the text in the field stands for.
+fn understood(ui: &mut Ui, text: &str) {
+    if let Ok(Some(day)) = dates::read(text) {
+        ui.colored_label(theme::DIM, dates::clear(&day));
     }
 }
 
@@ -418,7 +425,9 @@ impl FormatsDialog {
             });
             row(ui, "Patient ID", |ui| input(ui, &mut self.id, FIELD, ""));
             row(ui, "Date of birth", |ui| {
-                input(ui, &mut self.birth_date, 116.0, "1970-01-31")
+                let field = input(ui, &mut self.birth_date, 116.0, &dates::example());
+                understood(ui, &self.birth_date);
+                field
             });
             row(ui, "Sex", |ui| {
                 pick(ui, "formats-sex", &mut self.sex, &SEXES)
@@ -431,6 +440,7 @@ impl FormatsDialog {
                 if ui.button("Today").clicked() {
                     self.date = chrono::Local::now().format("%Y-%m-%d").to_string();
                 }
+                understood(ui, &self.date);
                 field
             });
         }
@@ -514,8 +524,9 @@ impl FormatsDialog {
     fn about(&self) -> Result<About, String> {
         let now = chrono::Local::now();
         let date = |text: &str, what: &str| {
-            let read = day(text).map(Option::unwrap_or_default);
-            read.map_err(|_| format!("{what} is not complete. Write it as 1970-01-31."))
+            let read = dates::read(text).map(Option::unwrap_or_default);
+            let example = dates::example();
+            read.map_err(|_| format!("{what} is not complete. Write it as {example}."))
         };
         let (patient, study) = match (&self.selected, self.to_selected) {
             (Some(selected), true) => match &selected.said {

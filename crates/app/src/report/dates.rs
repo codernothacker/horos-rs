@@ -56,28 +56,6 @@ fn long(day: Plain) -> String {
     day.long()
 }
 
-/// With all four digits of the year, since a date of birth must be clear.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn full_year(picture: &str) -> String {
-    let mut out = String::new();
-    let mut quoted = false;
-    let mut last = ' ';
-    for c in picture.chars() {
-        if c == '\'' {
-            quoted = !quoted;
-        }
-        if c == 'y' && !quoted {
-            if last != 'y' {
-                out += "yyyy";
-            }
-        } else {
-            out.push(c);
-        }
-        last = if quoted { ' ' } else { c };
-    }
-    out
-}
-
 #[cfg(windows)]
 mod windows {
     use viewer_report::Day;
@@ -98,7 +76,7 @@ mod windows {
         let room = text.len() as i32;
         // SAFETY: the buffer has this size. Without a name it is the format of the user.
         let count = unsafe { GetLocaleInfoEx(null, kind, text.as_mut_ptr(), room) };
-        let picture = super::full_year(&string(&text, count)?);
+        let picture = crate::browser::full_year(&string(&text, count)?);
         let picture: Vec<u16> = picture.encode_utf16().chain([0]).collect();
         let (year, month, number) = day.parts();
         let time = SYSTEMTIME {
@@ -143,7 +121,7 @@ mod tests {
             ("d/M/y", "d/M/yyyy"),
             ("d 'yy' MMMM yyyy", "d 'yy' MMMM yyyy"),
         ] {
-            assert_eq!(full_year(picture), full);
+            assert_eq!(crate::browser::full_year(picture), full);
         }
         let text = of("19650103");
         assert!(text.contains("1965") && text.contains('3'), "{text}");

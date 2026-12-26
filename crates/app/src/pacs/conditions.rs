@@ -2,9 +2,9 @@
 
 use super::form::SearchForm;
 use super::query::Query;
-use super::widgets::{Answered, button, field, main_button, named, question};
+use super::widgets::{Answered, button, date_field, field, main_button, named, question};
 use super::{Answer, Common};
-use crate::browser::words;
+use crate::browser::{date_example, words};
 use crate::feature::{FeatureContext, Request};
 use crate::theme;
 use eframe::egui::{self, ComboBox, Key, Ui, WidgetInfo, vec2};
@@ -45,10 +45,6 @@ pub fn more(ui: &mut Ui, f: &mut SearchForm, open: &mut bool) -> bool {
     let part = part.open(Some(*open)).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
-            let mut line = |ui: &mut Ui, name, text: &mut String, width, example| {
-                let response = field(ui, name, text, width, example);
-                enter |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            };
             named(ui, "Born", |ui| {
                 choice(ui, "Born", born_text(f.born_when), 70.0, |ui| {
                     for when in [Born::On, Born::Before, Born::After] {
@@ -56,7 +52,12 @@ pub fn more(ui: &mut Ui, f: &mut SearchForm, open: &mut bool) -> bool {
                     }
                 });
             });
-            line(ui, "Birth date", &mut f.born, 120.0, "YYYY-MM-DD");
+            let born = date_field(ui, "Birth date", &mut f.born, &date_example());
+            enter |= born.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let mut line = |ui: &mut Ui, name, text: &mut String, width, example| {
+                let response = field(ui, name, text, width, example);
+                enter |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            };
             line(
                 ui,
                 "Referring physician",

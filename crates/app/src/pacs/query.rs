@@ -5,11 +5,11 @@ use super::form::{SearchForm, is_everything};
 use super::retrieve::{Here, Retrieves, open_here};
 use super::service::in_lots;
 use super::widgets::{
-    Answered, Column, Sort, button, count, field, header, hint, main_button, named, page, places,
-    question, row, row_width, title,
+    Answered, Column, Sort, button, count, date_field, field, header, hint, main_button, named,
+    page, places, question, row, row_width, title,
 };
 use super::{Answer, Common, SETTINGS, show};
-use crate::browser::date;
+use crate::browser::{date, date_example};
 use crate::feature::{FeatureContext, Request};
 use crate::tasks::Post;
 use crate::theme;
@@ -567,10 +567,13 @@ impl Query {
                 ("Accession number", &mut f.accession, 104.0, ""),
                 ("Study description", &mut f.description, 130.0, ""),
                 ("Modalities", &mut f.modalities, 84.0, "CT, MR"),
-                ("From", &mut f.from, 120.0, "YYYY-MM-DD"),
-                ("To", &mut f.to, 120.0, "YYYY-MM-DD"),
             ] {
                 let response = field(ui, name, text, width, example);
+                go |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            }
+            let example = date_example();
+            for (name, text) in [("From", &mut f.from), ("To", &mut f.to)] {
+                let response = date_field(ui, name, text, &example);
                 go |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             }
             named(ui, "Dates", |ui| {

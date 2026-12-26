@@ -540,6 +540,31 @@ fn two_studies_are_compared_from_the_menu() {
     assert!(app(&mut p).pair_of(first).is_some());
 }
 
+#[test]
+fn dates_are_typed_as_the_list_shows_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 6);
+    super::WRITTEN.set(Some("M/d/yyyy"));
+    let date = app(&mut p).browser.row(2).unwrap().study_date.clone();
+    let same = (0..6).filter(|i| app(&mut p).browser.row(*i).unwrap().study_date >= date);
+    let same = same.count() as u32;
+    app(&mut p).browser.form.begin_custom_dates();
+    app(&mut p).browser.set_filters_visible(true);
+    p.run_steps(2);
+    let text = super::date(&date);
+    assert!(text.contains('/'));
+    type_in(&mut p, "From", &text);
+    assert_eq!(total(&mut p), same);
+    // In words, so that nobody takes the month for the day.
+    let said = format!("From: {}", super::dates::clear(&date));
+    p.get_by_label(&said);
+    // The other order is no date here, and the list stays.
+    type_in(&mut p, "To", "31/12/2099");
+    p.get_by_label("A date is not complete. Write it as 1/31/2026 or 2026-01-31");
+    assert_eq!(total(&mut p), same);
+    super::WRITTEN.set(None);
+}
+
 // Albums
 
 #[test]

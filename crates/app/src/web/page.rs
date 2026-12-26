@@ -2,10 +2,11 @@
 
 use super::share::{self, Share};
 use super::{Answer, Link, News, Purpose};
+use crate::browser::date_example;
 use crate::feature::FeatureContext;
 use crate::pacs::widgets::{
-    Answered, Column, button, count, field, header, hint, main_button, page, page_look, part,
-    places, question, row, row_width, time, title, warn,
+    Answered, Column, button, count, date_field, field, header, hint, main_button, page, page_look,
+    part, places, question, row, row_width, time, title, warn,
 };
 use crate::theme;
 use eframe::egui::{
@@ -528,14 +529,14 @@ impl Page {
             let example = if new { "" } else { "as it is" };
             secret(ui, name, &mut f.password, example);
             secret(ui, "Password again", &mut f.again, "");
-            field(ui, "Last day", &mut f.last_day, 120.0, "no end");
+            date_field(ui, "Last day", &mut f.last_day, "no end");
         });
-        hint(
-            ui,
+        let text = format!(
             "The password has at least 12 characters, and is stored so that nobody can read it. \
-             After its last day, as 2026-12-31, nobody can log in with the account; it stays in \
-             this list.",
+             After its last day, as {}, nobody can log in with the account; it stays in this list.",
+            date_example()
         );
+        hint(ui, &text);
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut f.some, false, "All studies");
             ui.radio_value(&mut f.some, true, "Only studies in these albums");
