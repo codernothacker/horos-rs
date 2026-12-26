@@ -650,7 +650,13 @@ fn searching() -> Vec<Box<dyn Step>> {
                     Ok(())
                 })
             },
-            |app| Ok(desk(app)?.query.form.relative() == Some(7)),
+            |app| {
+                Ok(desk(app)?
+                    .query
+                    .form
+                    .relative()
+                    .is_some_and(|d| d.from == 7))
+            },
         ),
     ]
 }

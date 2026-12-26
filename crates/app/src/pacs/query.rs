@@ -1,8 +1,8 @@
 //! The tab for searching studies on nodes and fetching them.
 
 use super::conditions::{self, Saved, more};
-use super::form::{SearchForm, is_everything};
-use super::retrieve::{Here, Retrieves, open_here};
+use super::form::{BOXES, Days, SearchForm, is_everything};
+use super::retrieve::{Here, Retrieve, Retrieves, open_here};
 use super::service::in_lots;
 use super::widgets::{
     Answered, Column, Sort, button, count, date_field, field, header, hint, main_button, named,
@@ -14,10 +14,11 @@ use crate::feature::{FeatureContext, Request};
 use crate::tasks::Post;
 use crate::theme;
 use eframe::egui::{
-    self, Align, Color32, ComboBox, Key, Layout, Modifiers, RichText, ScrollArea, Sense, Ui,
+    self, Align, Color32, ComboBox, Key, Layout, Modifiers, Popup, RichText, Role, ScrollArea,
+    Sense, Ui, WidgetInfo,
 };
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::channel;
 use viewer_library::display_name;
 use viewer_pacs::{
@@ -26,7 +27,29 @@ use viewer_pacs::{
 };
 
 const LIMITS: [Option<u32>; 4] = [Some(100), Some(500), Some(5000), None];
+/// Of the part below the results: the name of the study and how its retrieve goes.
+const STUDY_HEIGHT: f32 = 2.0 * theme::CONTROL + 26.0;
+/// And its series.
 const SERIES_HEIGHT: f32 = 190.0;
+/// So many are fetched without a question.
+const MANY: usize = 20;
+/// In the menu, besides those with a button.
+const RANGES: [(&str, Days); 7] = [
+    ("Yesterday", days(1, Some(1))),
+    ("Day before yesterday", days(2, Some(2))),
+    ("Last 2 days", days(2, None)),
+    ("Last 14 days", days(14, None)),
+    ("Last 3 months", days(91, None)),
+    ("Last 6 months", days(182, None)),
+    ("Last 12 months", days(365, None)),
+];
+
+const fn days(from: u32, until: Option<u32>) -> Days {
+    Days { from, until }
+}
+
+/// Node and Study Instance UID.
+type RowKey = (NodeId, String);
 
 pub enum Step {
     Started(QueryJob),
@@ -140,9 +163,14 @@ pub struct Query {
     searched: bool,
     pub rows: Vec<Row>,
     sort: Option<Sort>,
-    /// Node and Study Instance UID.
-    pub selected: Option<(NodeId, String)>,
-    series_of: Option<(NodeId, String)>,
+    /// The one that the part below is about and that the keys start from, one of `marked`.
+    pub selected: Option<RowKey>,
+    marked: HashSet<RowKey>,
+    /// Where a range starts.
+    anchor: Option<RowKey>,
+    /// So many are to be fetched. The user has to say yes.
+    many: bool,
+    series_of: Option<RowKey>,
     series_search: Search,
     pub series: Vec<SeriesResult>,
     last: u64,
@@ -219,6 +247,16 @@ pub fn warning(study: &StudyResult) -> Option<&'static str> {
     }
 }
 
+/// The whole study.
+fn request(row: &Row) -> RetrieveRequest {
+    RetrieveRequest {
+        study_instance_uid: row.study.study_instance_uid.clone(),
+        series_instance_uid: None,
+        expected: row.study.image_count,
+        patient: Some(PatientKey::of(&row.study)),
+    }
+}
+
 impl Row {
     fn cells(&self) -> [String; 11] {
         let s = &self.study;
@@ -258,7 +296,7 @@ impl Row {
         }
     }
 
-    pub fn key(&self) -> (NodeId, String) {
+    pub fn key(&self) -> RowKey {
         (self.node, self.study.study_instance_uid.clone())
     }
 }
@@ -346,8 +384,7 @@ impl Query {
         self.searched = true;
         self.search.begin(self.last, nodes.clone());
         self.rows.clear();
-        self.selected = None;
-        self.close_series();
+        self.select(None);
         let number = self.last;
         common.link.ask(move |service, post| {
             let start = |s: &PacsService| s.query(&nodes, &search);
@@ -373,11 +410,90 @@ impl Query {
         self.wrong.as_deref().or(self.search.problem.as_deref())
     }
 
-    pub fn select(&mut self, key: Option<(NodeId, String)>) {
+    pub fn select(&mut self, key: Option<RowKey>) {
+        self.marked = key.iter().cloned().collect();
+        self.anchor.clone_from(&key);
+        self.look_at(key);
+    }
+
+    fn look_at(&mut self, key: Option<RowKey>) {
+        self.many = false;
         if self.selected != key {
             self.close_series();
             self.selected = key;
         }
+    }
+
+    /// With Ctrl: this one too, or no longer.
+    pub fn toggle(&mut self, key: RowKey) {
+        if !self.marked.remove(&key) {
+            self.marked.insert(key.clone());
+        }
+        self.anchor = Some(key.clone());
+        // What is said below is about what is selected.
+        let left = match self.marked.contains(&key) {
+            true => Some(key),
+            false => self.marked().last().map(Row::key),
+        };
+        self.look_at(left);
+    }
+
+    /// With Shift: everything from the last click to this row. With `add` the others stay.
+    pub fn select_to(&mut self, row: usize, add: bool) {
+        let Some(key) = self.rows.get(row).map(Row::key) else {
+            return;
+        };
+        let from = self.anchor.as_ref();
+        let from = from.and_then(|a| self.rows.iter().position(|r| r.key() == *a));
+        let from = from.unwrap_or(row);
+        if !add {
+            self.marked.clear();
+        }
+        let range = &self.rows[from.min(row)..=from.max(row)];
+        self.marked.extend(range.iter().map(Row::key));
+        if self.anchor.is_none() {
+            self.anchor = Some(key.clone());
+        }
+        self.look_at(Some(key));
+    }
+
+    pub fn select_all(&mut self) {
+        self.many = false;
+        self.marked = self.rows.iter().map(Row::key).collect();
+        if self.selected.is_none() {
+            self.look_at(self.rows.first().map(Row::key));
+        }
+    }
+
+    /// In the order of the list.
+    pub fn marked(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|r| self.marked.contains(&r.key()))
+    }
+
+    /// What of the selected studies is not whole in the library, or all when everything is.
+    fn wanted(&self) -> Vec<&Row> {
+        let whole = |r: &&Row| {
+            let local = r.study.local.as_ref();
+            local.is_some_and(|l| l.complete == Some(true) && l.is_sure())
+        };
+        let missing: Vec<&Row> = self.marked().filter(|r| !whole(r)).collect();
+        match missing.is_empty() {
+            true => self.marked().collect(),
+            false => missing,
+        }
+    }
+
+    /// Fetches all selected studies, or asks when they are many. `sure` is the answer.
+    pub fn fetch_selected(&mut self, common: &Common, retrieves: &mut Retrieves, sure: bool) {
+        let wanted = self.wanted();
+        if wanted.len() > MANY && !sure {
+            self.many = true;
+            return;
+        }
+        for row in wanted {
+            retrieves.start(common, row.node, request(row), false);
+        }
+        self.many = false;
     }
 
     fn close_series(&mut self) {
@@ -424,12 +540,11 @@ impl Query {
         let Some(row) = self.selected_row() else {
             return;
         };
-        let what = RetrieveRequest {
-            study_instance_uid: row.study.study_instance_uid.clone(),
-            series_instance_uid: series.map(|s| s.series_instance_uid.clone()),
-            expected: series.map_or(row.study.image_count, |s| s.image_count),
-            patient: Some(PatientKey::of(&row.study)),
-        };
+        let mut what = request(row);
+        if let Some(series) = series {
+            what.series_instance_uid = Some(series.series_instance_uid.clone());
+            what.expected = series.image_count;
+        }
         let local = series.map_or(row.study.local, |s| s.local);
         if let Some(local) = local.filter(|l| open && l.complete == Some(true)) {
             if !local.is_sure() {
@@ -546,11 +661,19 @@ impl Query {
             .frame(theme::bar(cx.own_window).inner_margin(10))
             .show_separator_line(true)
             .show(ui, |ui| self.conditions(ui, common, cx));
-        egui::Panel::bottom("query-study")
-            .frame(theme::well().inner_margin(8))
-            .exact_size(SERIES_HEIGHT)
-            .show_separator_line(true)
-            .show(ui, |ui| self.study(ui, common, retrieves, cx));
+        // As high as it is needed, but never higher because a study was clicked: the second
+        // click has to meet the same row.
+        if !self.rows.is_empty() {
+            let height = match self.series_of {
+                Some(_) => SERIES_HEIGHT,
+                None => STUDY_HEIGHT,
+            };
+            egui::Panel::bottom("query-study")
+                .frame(theme::well().inner_margin(8))
+                .exact_size(height)
+                .show_separator_line(true)
+                .show(ui, |ui| self.study(ui, common, retrieves, cx));
+        }
         page(ui, cx.own_window, |ui| {
             self.table(ui, common, retrieves, cx);
         });
@@ -587,6 +710,15 @@ impl Query {
                         (f.from, f.to) = (String::new(), String::new());
                         f.days = None;
                     }
+                    let more = ui.menu_button("More", |ui| {
+                        for (name, days) in RANGES {
+                            if ui.button(name).clicked() {
+                                f.choose_days(days);
+                            }
+                        }
+                    });
+                    more.response
+                        .widget_info(|| WidgetInfo::labeled(Role::Button, true, "More dates"));
                 });
             });
             named(ui, "Results per node", |ui| {
@@ -605,6 +737,15 @@ impl Query {
                     cx.services.ask(Request::SaveSettings);
                 }
             });
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for name in BOXES {
+                let mut on = self.form.has_modality(name);
+                if ui.checkbox(&mut on, name).changed() {
+                    self.form.set_modality(name, on);
+                }
+            }
         });
         ui.add_space(4.0);
         go |= more(ui, &mut self.form, &mut self.more);
@@ -744,10 +885,9 @@ impl Query {
         let mut select = None;
         let mut open = false;
         area.show_rows(ui, theme::ROW, self.rows.len(), |ui, visible| {
-            for r in &self.rows[visible] {
-                let selected = self.selected.as_ref().is_some_and(|(node, uid)| {
-                    r.node == *node && r.study.study_instance_uid == *uid
-                });
+            let first = visible.start;
+            for (i, r) in self.rows[visible].iter().enumerate() {
+                let selected = self.marked.contains(&r.key());
                 let mut cells = r.cells().map(|c| (c, theme::TEXT));
                 cells[10].1 = study_text(&r.study).1;
                 let uid = &r.study.study_instance_uid;
@@ -758,39 +898,75 @@ impl Query {
                 }
                 let response = row(ui, &COLUMNS, &places, &cells, selected, Sense::click());
                 if response.clicked() {
-                    select = Some(r.key());
+                    select = Some(first + i);
                 }
                 open |= response.double_clicked();
             }
         });
-        if select.is_some() {
-            self.select(select);
+        let held = ui.input(|i| i.modifiers);
+        if let Some(row) = select {
+            let key = self.rows[row].key();
+            match (held.shift, held.command) {
+                (true, add) => self.select_to(row, add),
+                (_, true) => self.toggle(key),
+                _ => self.select(Some(key)),
+            }
         }
-        if open {
+        if open && !held.shift && !held.command {
             self.fetch(None, true, common, retrieves, cx);
         }
     }
 
     fn keys(&mut self, ui: &Ui, common: &Common, retrieves: &mut Retrieves, cx: &FeatureContext) {
-        // Fields keep their keys.
-        if ui.ctx().egui_wants_keyboard_input() {
+        // Fields, and buttons that somebody went to with Tab, keep their keys.
+        if ui.memory(|m| m.focused().is_some()) || Popup::is_any_open(ui.ctx()) {
             return;
         }
-        let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
         let now = self.selected.as_ref();
         let now = now.and_then(|key| self.rows.iter().position(|r| r.key() == *key));
-        let to = match now {
-            None if pressed(Key::ArrowDown) => Some(0),
-            Some(i) if pressed(Key::ArrowDown) => Some((i + 1).min(self.rows.len() - 1)),
-            Some(i) if pressed(Key::ArrowUp) => Some(i.saturating_sub(1)),
-            _ => None,
+        let last = self.rows.len() - 1;
+        let page = (ui.available_height() / theme::ROW).max(2.0) as usize - 1;
+        let to = |key| match (now, key) {
+            (_, Key::Home) => 0,
+            (_, Key::End) => last,
+            (None, _) => 0,
+            (Some(i), Key::ArrowDown) => (i + 1).min(last),
+            (Some(i), Key::ArrowUp) => i.saturating_sub(1),
+            (Some(i), Key::PageDown) => (i + page).min(last),
+            (Some(i), _) => i.saturating_sub(page),
         };
-        if let Some(to) = to {
-            self.select(Some(self.rows[to].key()));
+        for key in [
+            Key::ArrowDown,
+            Key::ArrowUp,
+            Key::PageDown,
+            Key::PageUp,
+            Key::Home,
+            Key::End,
+        ] {
+            // The one with more modifiers first, because the other matches as well.
+            if pressed(Modifiers::SHIFT, key) {
+                self.select_to(to(key), false);
+            } else if pressed(Modifiers::NONE, key) {
+                self.select(Some(self.rows[to(key)].key()));
+            } else {
+                continue;
+            }
             self.scroll = true;
+            break;
         }
-        if now.is_some() && pressed(Key::Enter) {
+        if pressed(Modifiers::COMMAND, Key::A) {
+            self.select_all();
+        }
+        if self.marked.is_empty() {
+            return;
+        }
+        let enter = pressed(Modifiers::NONE, Key::Enter);
+        if enter && self.marked.len() == 1 {
             self.fetch(None, true, common, retrieves, cx);
+        } else if enter || pressed(Modifiers::NONE, Key::Space) {
+            // Several come without being opened.
+            self.fetch_selected(common, retrieves, false);
         }
     }
 
@@ -807,6 +983,10 @@ impl Query {
             theme::notice(ui, ui.max_rect(), text, "", theme::DIM);
             return;
         };
+        if self.marked.len() != 1 {
+            self.several(ui, common, retrieves);
+            return;
+        }
         let uid = r.study.study_instance_uid.clone();
         let mut fetch = None;
         let mut ask_series = false;
@@ -855,6 +1035,60 @@ impl Query {
         }
         if let Some((series, open)) = fetch {
             self.fetch(series.as_ref(), open, common, retrieves, cx);
+        }
+    }
+
+    /// Instead of [`Self::study`] when another number than one is selected.
+    fn several(&mut self, ui: &mut Ui, common: &Common, retrieves: &mut Retrieves) {
+        let all = self.marked.len();
+        let wanted = self.wanted();
+        let (n, whole) = (wanted.len(), all - wanted.len());
+        let idle = |r: &&Row| {
+            let last = retrieves.latest(r.node, &r.study.study_instance_uid, None);
+            !last.is_some_and(Retrieve::is_running)
+        };
+        let ready = wanted.iter().any(&idle);
+        let images: u32 = wanted.iter().filter_map(|r| r.study.image_count).sum();
+        let studies = |n| count(n, "study", "studies");
+        let mut fetch = None;
+        ui.horizontal(|ui| {
+            title(ui, &format!("{} selected", studies(all)));
+            if whole > 0 {
+                let text = format!("{whole} of them already whole in the library");
+                ui.colored_label(theme::DIM, text);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let text = format!("Retrieve {}", studies(n));
+                if main_button(ui, &text, ready).clicked() {
+                    fetch = Some(false);
+                }
+            });
+        });
+        if self.many {
+            // On the place of the line below, where one looks after the click.
+            ui.horizontal(|ui| {
+                let text = format!("Retrieve all {}, {images} images?", studies(n));
+                ui.colored_label(theme::WARN, text);
+                if button(ui, "Cancel", true).clicked() {
+                    self.many = false;
+                }
+                if button(ui, "Retrieve them", true).clicked() {
+                    fetch = Some(true);
+                }
+            });
+        } else {
+            let running = self.marked().filter(|r| !idle(r)).count();
+            let text = match running {
+                0 => format!(
+                    "{}. The space bar retrieves them.",
+                    count(images as usize, "image", "images")
+                ),
+                n => format!("{} on the way. \"Transfers\" shows each.", studies(n)),
+            };
+            hint(ui, &text);
+        }
+        if let Some(sure) = fetch {
+            self.fetch_selected(common, retrieves, sure);
         }
     }
 

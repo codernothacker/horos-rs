@@ -1,10 +1,10 @@
 //! Conditions that few searches need, and searches kept under a name.
 
-use super::form::SearchForm;
+use super::form::{Days, SearchForm};
 use super::query::Query;
 use super::widgets::{Answered, button, date_field, field, main_button, named, question};
 use super::{Answer, Common};
-use crate::browser::{date_example, words};
+use crate::browser::{date_example, date_in_field, words};
 use crate::feature::{FeatureContext, Request};
 use crate::theme;
 use eframe::egui::{self, ComboBox, Key, Ui, WidgetInfo, vec2};
@@ -119,12 +119,7 @@ pub struct Saved {
 
 impl SearchForm {
     pub fn of(s: &StudySearch) -> Self {
-        let day = |day: &Option<String>| match day {
-            Some(d) if d.len() == 8 && d.is_ascii() => {
-                format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..])
-            }
-            other => other.clone().unwrap_or_default(),
-        };
+        let day = |day: &Option<String>| day.as_deref().map(date_in_field).unwrap_or_default();
         let (own_key, own_value) = match &s.own {
             Some((key, value)) => (key.name(), value.clone()),
             None => Default::default(),
@@ -169,8 +164,9 @@ impl Query {
         self.wrong = None;
         self.asks = false;
         self.form = SearchForm::of(&saved.search);
-        if let Some(days) = saved.days {
-            self.form.last_days(days);
+        if let Some(from) = saved.days {
+            let until = saved.until;
+            self.form.choose_days(Days { from, until });
         }
         if let Some(wanted) = &saved.nodes {
             let nodes = common.nodes.iter().filter(|n| n.config.for_query);
@@ -196,12 +192,13 @@ impl Query {
         };
         let days = self.form.relative();
         if days.is_some() {
-            search.date_from = None;
+            (search.date_from, search.date_to) = (None, None);
         }
         let saved = SavedSearch {
             name: keep.name.trim().into(),
             search,
-            days,
+            days: days.map(|d| d.from),
+            until: days.and_then(|d| d.until),
             nodes: keep.nodes.then(|| self.nodes(common, cx)),
         };
         change(common, move |s| s.save_search(&saved));

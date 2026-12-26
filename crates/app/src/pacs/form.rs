@@ -1,12 +1,24 @@
 //! What a user can type for a search and for nodes, and what it means. Nothing here draws.
 
-use crate::browser::read_date;
+use crate::browser::{date_in_field, read_date};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use viewer_pacs::{
     Born, ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeOptions, NodeTls, NodeWeb, OwnKey,
     RetrieveMethod, Secret, SendFormat, StudySearch, TimeWindow, TlsIdentity,
 };
+
+/// Days counted back from today. Without an end, also later ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Days {
+    pub from: u32,
+    pub until: Option<u32>,
+}
+
+/// Modalities with a box of their own. The field takes any.
+pub const BOXES: [&str; 11] = [
+    "CT", "MR", "CR", "DX", "US", "MG", "XA", "RF", "NM", "PT", "OT",
+];
 
 /// Conditions of a search, as typed.
 #[derive(Clone, Default, PartialEq)]
@@ -17,8 +29,8 @@ pub struct SearchForm {
     pub description: String,
     pub from: String,
     pub to: String,
-    /// `from` was chosen as so many days before today, and what it was then.
-    pub days: Option<(u32, String)>,
+    /// The dates were chosen as days before today, and what they were then.
+    pub days: Option<(Days, [String; 2])>,
     /// Any of these, with commas or spaces between them.
     pub modalities: String,
     pub born: String,
@@ -88,17 +100,42 @@ impl SearchForm {
 
     /// Dates from so many days ago until today.
     pub fn last_days(&mut self, days: u32) {
-        let today = chrono::Local::now().date_naive();
-        let first = today.checked_sub_days(chrono::Days::new(days.into()));
-        self.from = first.unwrap_or(today).format("%Y-%m-%d").to_string();
-        self.to = String::new();
-        self.days = Some((days, self.from.clone()));
+        self.choose_days(Days {
+            from: days,
+            until: None,
+        });
     }
 
-    /// How many days before today it begins, when it was chosen so and not changed since.
-    pub fn relative(&self) -> Option<u32> {
-        let (days, from) = self.days.as_ref()?;
-        (*from == self.from && self.to.is_empty()).then_some(*days)
+    pub fn choose_days(&mut self, days: Days) {
+        let today = chrono::Local::now().date_naive();
+        let day = |ago: u32| {
+            let day = today.checked_sub_days(chrono::Days::new(ago.into()));
+            date_in_field(&day.unwrap_or(today).format("%Y%m%d").to_string())
+        };
+        let until = days.until.map(&day);
+        (self.from, self.to) = (day(days.from), until.unwrap_or_default());
+        self.days = Some((days, [self.from.clone(), self.to.clone()]));
+    }
+
+    /// The days before today, when they were chosen so and not changed since.
+    pub fn relative(&self) -> Option<Days> {
+        let (days, [from, to]) = self.days.as_ref()?;
+        (*from == self.from && *to == self.to).then_some(*days)
+    }
+
+    pub fn has_modality(&self, modality: &str) -> bool {
+        let typed = words(&self.modalities);
+        typed.iter().any(|m| m.eq_ignore_ascii_case(modality))
+    }
+
+    /// What else is in the field stays there.
+    pub fn set_modality(&mut self, modality: &str, on: bool) {
+        let mut all = words(&self.modalities.to_uppercase());
+        all.retain(|m| m != modality);
+        if on {
+            all.push(modality.into());
+        }
+        self.modalities = all.join(", ");
     }
 }
 
@@ -581,11 +618,11 @@ mod tests {
             id: "7".into(),
             accession: "A".into(),
             description: "knee".into(),
-            from: "2026-01-31".into(),
-            to: "2026-02-01".into(),
+            from: date_in_field("20260131"),
+            to: date_in_field("20260201"),
             days: None,
             modalities: "CT, MR".into(),
-            born: "1970-01-31".into(),
+            born: date_in_field("19700131"),
             born_when: Born::After,
             physician: "weber".into(),
             institution: "clinic".into(),
@@ -611,8 +648,30 @@ mod tests {
         // Days before today are only kept while the dates are as they were chosen.
         let mut form = SearchForm::default();
         form.last_days(7);
-        assert_eq!(form.relative(), Some(7));
+        assert_eq!(form.relative().map(|d| (d.from, d.until)), Some((7, None)));
         form.to = "2026-01-01".into();
+        assert_eq!(form.relative(), None);
+    }
+
+    #[test]
+    fn boxes_and_the_field_say_the_same() {
+        let mut form = SearchForm {
+            modalities: "ct; ECG".into(),
+            ..Default::default()
+        };
+        assert!(form.has_modality("CT") && !form.has_modality("MR"));
+        form.set_modality("MR", true);
+        form.set_modality("CT", false);
+        assert_eq!(form.modalities, "ECG, MR");
+        let yesterday = Days {
+            from: 1,
+            until: Some(1),
+        };
+        form.choose_days(yesterday);
+        let search = form.read(None).unwrap();
+        assert!(search.date_from.is_some() && search.date_from == search.date_to);
+        assert_eq!(form.relative(), Some(yesterday));
+        form.to.clear();
         assert_eq!(form.relative(), None);
     }
 

@@ -411,6 +411,129 @@ fn a_slow_search_can_be_cancelled() {
 }
 
 #[test]
+fn several_studies_are_fetched_together() {
+    const NONE: egui::Modifiers = egui::Modifiers::NONE;
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", there.port)]);
+    tab(&mut p, QUERY);
+    // Nothing takes room for a study while there is none.
+    let query = "Select a study to retrieve it or to see its series";
+    assert!(p.query_by_label_contains(query).is_none());
+    search(&mut p, true);
+    searched(&mut p);
+    p.run_steps(2);
+    let ids: Vec<String> = {
+        let rows = &desk(app(&mut p)).query.rows;
+        rows.iter().map(|r| r.study.patient_id.clone()).collect()
+    };
+    assert_eq!(ids.len(), 3);
+    let marked = |p: &mut Program| -> Vec<String> {
+        let rows = desk(app(p)).query.marked();
+        rows.map(|r| r.study.patient_id.clone()).collect()
+    };
+    let click = |p: &mut Program, id: &str, held: egui::Modifiers| {
+        p.get_by_label_contains(id).click_modifiers(held);
+        p.run_steps(2);
+    };
+    let place = |p: &Program, id: &str| p.get_by_label_contains(id).rect();
+    let before = place(&p, &ids[2]);
+    click(&mut p, &ids[0], NONE);
+    // A second click would meet the same row.
+    assert_eq!(place(&p, &ids[2]), before);
+    click(&mut p, &ids[2], egui::Modifiers::SHIFT);
+    assert_eq!(marked(&mut p), ids);
+    p.get_by_label("Retrieve 3 studies");
+    click(&mut p, &ids[1], egui::Modifiers::COMMAND);
+    assert_eq!(marked(&mut p), [ids[0].clone(), ids[2].clone()]);
+    p.get_by_label("2 studies selected");
+    p.get_by_label("Retrieve 2 studies").click();
+    p.run_steps(3);
+    until(&mut p, "both", |a| {
+        let d = desk(a);
+        let whole =
+            |r: &&super::query::Row| r.study.local.is_some_and(|l| l.complete == Some(true));
+        d.retrieves.active() == 0 && d.query.rows.iter().filter(whole).count() == 2
+    });
+    assert_eq!(desk(app(&mut p)).retrieves.list.len(), 2);
+    // None was opened, and what is here is not fetched again.
+    assert!(view(app(&mut p)).is_none());
+    p.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    p.run_steps(2);
+    assert_eq!(marked(&mut p), ids);
+    p.get_by_label("Retrieve 1 study");
+    p.key_press(egui::Key::Space);
+    p.run_steps(3);
+    let list = &desk(app(&mut p)).retrieves.list;
+    assert_eq!(list.len(), 3);
+    let third = desk(app(&mut p)).query.rows[1]
+        .study
+        .study_instance_uid
+        .clone();
+    let list = &desk(app(&mut p)).retrieves.list;
+    assert_eq!(list[2].what.study_instance_uid, third);
+    until(&mut p, "all", |a| desk(a).retrieves.active() == 0);
+}
+
+#[test]
+fn a_node_does_not_get_all_retrieves_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let slow = archive(Manner::Slow(Duration::from_millis(300)));
+    let mut p = program(folder.path(), &[node("slow", slow.port)]);
+    let to = id(&mut p, "slow");
+    let what = |series: u32| viewer_pacs::RetrieveRequest {
+        study_instance_uid: format!("1.2.3.{series}"),
+        series_instance_uid: None,
+        expected: None,
+        patient: None,
+    };
+    with_desk(&mut p, |d, _| {
+        for n in 0..9 {
+            d.retrieves.start(&d.common, to, what(n), false);
+        }
+        let queued = |d: &Desk| {
+            let list = d.retrieves.list.iter();
+            list.filter(|r| r.state == RetrieveState::Queued).count()
+        };
+        assert_eq!(queued(d), 5);
+        // One that somebody waits for does not stand in line, and one can leave it.
+        d.retrieves.start(&d.common, to, what(8), true);
+        assert_eq!(queued(d), 4);
+        d.retrieves.list[7].cancel();
+        assert_eq!(queued(d), 3);
+        assert!(!d.retrieves.list[7].is_running());
+    });
+    until(&mut p, "all", |a| desk(a).retrieves.active() == 0);
+}
+
+#[test]
+fn modalities_and_days_are_chosen_with_the_mouse() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    tab(&mut p, QUERY);
+    p.get_by_label("Modalities").focus();
+    p.step();
+    p.get_by_label("Modalities").type_text("ecg");
+    p.run_steps(2);
+    for name in ["CT", "MR", "CT"] {
+        p.get_by_role_and_label(egui::accesskit::Role::CheckBox, name)
+            .click();
+        p.run_steps(2);
+    }
+    p.get_by_label("More dates").click();
+    p.run_steps(3);
+    p.get_by_label("Yesterday").click();
+    p.run_steps(2);
+    let form = &desk(app(&mut p)).query.form;
+    assert_eq!(form.modalities, "ECG, MR");
+    let search = form.read(None).unwrap();
+    assert_eq!(search.modalities, ["ECG", "MR"]);
+    let day = chrono::Local::now().date_naive() - chrono::Days::new(1);
+    let day = Some(day.format("%Y%m%d").to_string());
+    assert_eq!((search.date_from, search.date_to), (day.clone(), day));
+}
+
+#[test]
 fn a_study_is_fetched_and_opened() {
     let folder = tempfile::tempdir().unwrap();
     let there = archive(Manner::Good);

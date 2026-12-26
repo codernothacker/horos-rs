@@ -388,6 +388,7 @@ impl Desk {
                         self.on_demand.arrived(&what, here);
                     }
                 }
+                self.retrieves.go_on(common);
             }
             Answer::Page(step) => {
                 // Removing a node takes its rules and jobs with it.
