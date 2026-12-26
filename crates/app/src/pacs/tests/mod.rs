@@ -476,6 +476,79 @@ fn several_studies_are_fetched_together() {
 }
 
 #[test]
+fn a_patient_is_looked_for_after_the_nodes_were_named() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let nodes = [node("archive", there.port), node("other", free_port())];
+    let mut p = program(folder.path(), &nodes);
+    let other = id(&mut p, "other");
+    app(&mut p).settings_mut().pacs.nodes_left_out = vec![other.0];
+    let patient = |id: &str, name: &str, born: &str| viewer_pacs::PatientKey {
+        name: name.into(),
+        id: id.into(),
+        birth_date: born.into(),
+    };
+    let ask = |p: &mut Program, patient: viewer_pacs::PatientKey| {
+        app(p).request(Request::To(Kind::Pacs, Command::QueryPatient(patient)));
+        p.run_steps(4);
+    };
+    let is_asked = |a: &App| desk(a).query.is_running() || !desk(a).query.rows.is_empty();
+    // The same ID with another name: somebody else had it, or it was written wrong.
+    ask(&mut p, patient("EX-2010", "Nobody^Else", "19010101"));
+    assert!(!is_asked(app(&mut p)));
+    p.get_by_label_contains("Ask archive for all studies of Nobody, Else");
+    p.get_by_label("Ask archive").click();
+    p.run_steps(3);
+    searched(&mut p);
+    p.run_steps(2);
+    let query = &desk(app(&mut p)).query;
+    assert!(query.rows.iter().all(|r| r.study.patient_id == "EX-2010"));
+    assert_eq!(query.rows[0].doubts, ["another name", "another birth date"]);
+    let real = viewer_pacs::PatientKey::of(&query.rows[0].study);
+    select(&mut p, "EX-2010");
+    p.run_steps(3);
+    p.get_by_label_contains("Perhaps of another patient");
+
+    // This node may be asked now, and what was found for the other one is gone.
+    ask(&mut p, real);
+    searched(&mut p);
+    let query = &desk(app(&mut p)).query;
+    assert!(!query.rows.is_empty() && query.rows.iter().all(|r| r.doubts.is_empty()));
+    // One more node, and one more question.
+    app(&mut p).settings_mut().pacs.nodes_left_out.clear();
+    ask(&mut p, patient("EX-2010", "", ""));
+    assert!(!is_asked(app(&mut p)));
+    p.get_by_label("Ask 2 nodes");
+    p.get_all_by_label("Cancel").next().unwrap().click();
+    p.run_steps(3);
+    assert!(!is_asked(app(&mut p)) && p.query_by_label("Ask 2 nodes").is_none());
+    // Nobody can be found by a name alone, and nothing is asked.
+    ask(&mut p, patient("", "Doe^Jane", ""));
+    let query = &desk(app(&mut p)).query;
+    assert!(query.problem().unwrap().contains("no ID"));
+    assert!(!is_asked(app(&mut p)));
+}
+
+#[test]
+fn the_list_asks_nodes_for_its_patient() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    let study = study_of(&mut p, "EX-2000");
+    until(&mut p, "row", |a| a.browser.row(0).is_some());
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().id == study);
+    app(&mut p).browser.select(place.unwrap(), study);
+    p.run_steps(3);
+    p.get_by_label("Actions").click();
+    p.run_steps(3);
+    p.get_by_label(crate::feature::QUERY_PATIENT).click();
+    p.run_steps(4);
+    let query = &desk(app(&mut p)).query;
+    assert!(query.asks_patient && query.patient.as_ref().unwrap().id == "EX-2000");
+    assert_eq!(query.form.id, "EX-2000");
+    p.get_by_label("Ask Ward");
+}
+
+#[test]
 fn a_node_does_not_get_all_retrieves_at_once() {
     let folder = tempfile::tempdir().unwrap();
     let slow = archive(Manner::Slow(Duration::from_millis(300)));

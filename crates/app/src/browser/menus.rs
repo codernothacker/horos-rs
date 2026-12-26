@@ -225,6 +225,7 @@ impl Browser {
         {
             self.show_merged();
         }
+        self.query_entry(ui, &studies, cx);
         search::sub(ui, "DICOM files", |ui| {
             let hint = "Without loss. Files that are compressed with loss stay as they are.";
             for (text, how) in [

@@ -56,7 +56,8 @@ pub use dates::WRITTEN;
 #[cfg(any(windows, test))]
 pub use dates::full_year;
 pub use dates::{
-    example as date_example, in_field as date_in_field, label as date_label, read as read_date,
+    clear as clear_date, example as date_example, in_field as date_in_field, label as date_label,
+    read as read_date,
 };
 pub use fit::RowSize;
 pub use importing::{Importing, Report, Wish};

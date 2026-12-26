@@ -73,6 +73,8 @@ pub struct Settings {
     pub on_demand: Vec<i64>,
     /// Where images were sent last, which the dialog for sending begins with.
     pub last_sent: Option<Destination>,
+    /// Nodes that the user has allowed to be asked for the patient of a study.
+    pub patient_nodes: Vec<Destination>,
 }
 
 /// A node as it was when something was sent to it. Its number alone could mean another one by
@@ -104,6 +106,7 @@ impl Default for Settings {
             nodes_left_out: Vec::new(),
             on_demand: Vec::new(),
             last_sent: None,
+            patient_nodes: Vec::new(),
         }
     }
 }
@@ -639,6 +642,12 @@ impl Feature for Pacs {
             Command::Browse(node) => {
                 if let Some(desk) = &mut self.desk {
                     desk.query.browse(node, &desk.common, cx);
+                }
+                return show(cx, QUERY);
+            }
+            Command::QueryPatient(patient) => {
+                if let Some(desk) = &mut self.desk {
+                    desk.query.look_for(patient, &desk.common, cx);
                 }
                 return show(cx, QUERY);
             }

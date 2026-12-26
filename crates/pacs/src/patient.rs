@@ -253,7 +253,7 @@ impl PatientKey {
     }
 
     /// By the ID, as that is what archives look up well. Without one by name and birth date.
-    pub(crate) fn search(&self, limit: Option<u32>) -> Result<StudySearch> {
+    pub fn search(&self, limit: Option<u32>) -> Result<StudySearch> {
         if !self.can_be_found() {
             return Err(Error::Invalid(
                 "a patient without an ID, or a name and birth date, cannot be searched",

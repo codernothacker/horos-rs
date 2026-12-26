@@ -318,6 +318,8 @@ pub enum Command {
     Anonymize(Vec<StudyId>),
     /// What a link asks for. For the control by other programs.
     Link(viewer_control::Order),
+    /// Asks the chosen nodes for the studies of this patient. For PACS.
+    QueryPatient(viewer_pacs::PatientKey),
     /// Lists what a node has. For PACS.
     Browse(viewer_pacs::NodeId),
     /// Puts a node into the fields of its page. For PACS.
@@ -501,6 +503,9 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
         }
     }
 }
+
+/// In the menus of a study, of a result and in the menu bar.
+pub const QUERY_PATIENT: &str = "Query this patient on the PACS\u{2026}";
 
 /// The same for whole studies.
 pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {

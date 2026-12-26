@@ -8,14 +8,14 @@ use super::widgets::{
     Answered, Column, Sort, button, count, date_field, field, header, hint, main_button, named,
     page, places, question, row, row_width, title,
 };
-use super::{Answer, Common, SETTINGS, show};
-use crate::browser::{date, date_example};
-use crate::feature::{FeatureContext, Request};
+use super::{Answer, Common, Destination, SETTINGS, show};
+use crate::browser::{clear_date, date, date_example};
+use crate::feature::{self, Command, FeatureContext, Kind, Request};
 use crate::tasks::Post;
 use crate::theme;
 use eframe::egui::{
-    self, Align, Color32, ComboBox, Key, Layout, Modifiers, Popup, RichText, Role, ScrollArea,
-    Sense, Ui, WidgetInfo,
+    self, Align, Button, Color32, ComboBox, Key, Layout, Modifiers, Popup, RichText, Role,
+    ScrollArea, Sense, Ui, WidgetInfo,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
@@ -73,6 +73,8 @@ pub struct Row {
     pub node: NodeId,
     node_name: String,
     pub study: Box<StudyResult>,
+    /// Why it may be of another patient than the one who was asked for.
+    pub doubts: Vec<&'static str>,
 }
 
 /// One search that runs or has ended.
@@ -156,6 +158,10 @@ pub struct Query {
     /// The user has to say yes to a search without conditions.
     pub asks: bool,
     pub(super) wrong: Option<String>,
+    /// Whose studies the results are, when a patient and not conditions were asked for.
+    pub patient: Option<PatientKey>,
+    /// The user has to say yes before the nodes get to know the patient.
+    pub asks_patient: bool,
     pub saved: Saved,
     /// The part with more conditions is open.
     pub more: bool,
@@ -168,7 +174,7 @@ pub struct Query {
     marked: HashSet<RowKey>,
     /// Where a range starts.
     anchor: Option<RowKey>,
-    /// So many are to be fetched. The user has to say yes.
+    /// Many are to be fetched, or some that may be of another patient. The user has to say yes.
     many: bool,
     series_of: Option<RowKey>,
     series_search: Search,
@@ -245,6 +251,22 @@ pub fn warning(study: &StudyResult) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// For the user, who has to see that it is the right one.
+fn who(patient: &PatientKey) -> String {
+    let name = display_name(&patient.name);
+    let mut parts = vec![match name.trim() {
+        "" => "a patient without a name".to_owned(),
+        name => name.to_owned(),
+    }];
+    if !patient.id.trim().is_empty() {
+        parts.push(format!("ID {}", patient.id.trim()));
+    }
+    if !patient.birth_date.trim().is_empty() {
+        parts.push(format!("born {}", clear_date(&patient.birth_date)));
+    }
+    parts.join(", ")
 }
 
 /// The whole study.
@@ -380,16 +402,110 @@ impl Query {
             self.asks = true;
             return;
         }
-        self.last += 1;
-        self.searched = true;
-        self.search.begin(self.last, nodes.clone());
-        self.rows.clear();
-        self.select(None);
-        let number = self.last;
+        (self.patient, self.asks_patient) = (None, false);
+        let number = self.begin(&nodes);
         common.link.ask(move |service, post| {
             let start = |s: &PacsService| s.query(&nodes, &search);
             begin(service, post, number, start);
         });
+    }
+
+    fn begin(&mut self, nodes: &[NodeId]) -> u64 {
+        self.last += 1;
+        self.searched = true;
+        self.search.begin(self.last, nodes.to_vec());
+        self.rows.clear();
+        self.select(None);
+        self.last
+    }
+
+    /// Looks for the studies of a patient. The fields show what is asked. Nodes get to know who
+    /// is looked for, so the user says yes to each of them once, and again when it is at another
+    /// address.
+    pub fn look_for(&mut self, patient: PatientKey, common: &Common, cx: &mut FeatureContext) {
+        // What was found for somebody else goes away, also when this one is not looked for.
+        self.search = Search::default();
+        self.rows.clear();
+        self.select(None);
+        self.searched = false;
+        (self.asks, self.wrong) = (false, None);
+        (self.patient, self.asks_patient) = (None, false);
+        self.form = SearchForm::default();
+        let search = match patient.search(cx.settings.pacs.limit) {
+            Ok(search) => search,
+            Err(_) => {
+                let why = "This patient has no ID, and not both name and birth date. Others would \
+                           be found.";
+                self.wrong = Some(why.into());
+                return;
+            }
+        };
+        self.form = SearchForm::of(&search);
+        self.patient = Some(patient);
+        let nodes = self.nodes(common, cx);
+        let known = |id: &NodeId| {
+            let node = common.nodes.iter().find(|n| n.id == *id);
+            let allowed = &cx.settings.pacs.patient_nodes;
+            node.is_some_and(|n| allowed.contains(&Destination::of(n)))
+        };
+        match !nodes.is_empty() && nodes.iter().all(known) {
+            true => self.ask_for_patient(common, cx),
+            false => self.asks_patient = true,
+        }
+    }
+
+    /// The user has said yes to the nodes that are chosen now.
+    pub fn ask_for_patient(&mut self, common: &Common, cx: &mut FeatureContext) {
+        let nodes = self.nodes(common, cx);
+        let Some(patient) = self.patient.clone().filter(|_| !nodes.is_empty()) else {
+            return;
+        };
+        self.asks_patient = false;
+        let chosen = common.nodes.iter().filter(|n| nodes.contains(&n.id));
+        let chosen: Vec<Destination> = chosen.map(Destination::of).collect();
+        let allowed = &mut cx.settings.pacs.patient_nodes;
+        if chosen.iter().any(|c| !allowed.contains(c)) {
+            // An old address of the same node is not one that was agreed to for later.
+            allowed.retain(|a| !chosen.iter().any(|c| c.node == a.node));
+            allowed.extend(chosen);
+            cx.services.ask(Request::SaveSettings);
+        }
+        let number = self.begin(&nodes);
+        let limit = cx.settings.pacs.limit;
+        common.link.ask(move |service, post| {
+            begin(service, post, number, |s| {
+                s.query_patient(&nodes, &patient, limit)
+            });
+        });
+    }
+
+    /// Before the name of a patient goes to nodes that did not get one before.
+    fn patient_question(&mut self, ui: &mut Ui, common: &Common, cx: &mut FeatureContext) {
+        let nodes = self.nodes(common, cx);
+        let names: Vec<String> = nodes.iter().map(|n| common.node_name(*n)).collect();
+        let Some(patient) = self.patient.as_ref().filter(|_| !common.nodes.is_empty()) else {
+            return;
+        };
+        let who = who(patient);
+        if nodes.is_empty() {
+            let text = format!("Choose above which nodes are asked for the studies of {who}.");
+            ui.colored_label(theme::WARN, text);
+            return;
+        }
+        let text = format!(
+            "Ask {} for all studies of {who}? They get to know who is looked for. Choose above \
+             if not all of them are to be asked.",
+            names.join(", ")
+        );
+        let yes = match names.as_slice() {
+            [one] => format!("Ask {one}"),
+            some => format!("Ask {} nodes", some.len()),
+        };
+        match question(ui, &text, &yes) {
+            Answered::Yes => self.ask_for_patient(common, cx),
+            Answered::No => (self.asks_patient, self.patient) = (false, None),
+            Answered::NotYet => {}
+        }
     }
 
     pub fn cancel(&mut self) {
@@ -486,7 +602,8 @@ impl Query {
     /// Fetches all selected studies, or asks when they are many. `sure` is the answer.
     pub fn fetch_selected(&mut self, common: &Common, retrieves: &mut Retrieves, sure: bool) {
         let wanted = self.wanted();
-        if wanted.len() > MANY && !sure {
+        let doubtful = wanted.iter().any(|r| !r.doubts.is_empty());
+        if (wanted.len() > MANY || (doubtful && wanted.len() > 1)) && !sure {
             self.many = true;
             return;
         }
@@ -562,10 +679,13 @@ impl Query {
         if number == self.search.number {
             for event in self.search.receive(step) {
                 if let QueryEvent::Study(node, study) = event {
+                    let patient = self.patient.as_ref();
+                    let doubts = patient.map(|p| p.matching(&study).doubts());
                     self.rows.push(Row {
                         node,
                         node_name: common.node_name(node),
                         study,
+                        doubts: doubts.unwrap_or_default(),
                     });
                 }
             }
@@ -768,8 +888,12 @@ impl Query {
             }
             if button(ui, "Clear", self.form != SearchForm::default()).clicked() {
                 self.form = SearchForm::default();
+                (self.asks_patient, self.asks) = (false, false);
             }
             self.saved_menu(ui, common, cx);
+            if let Some(patient) = self.patient.as_ref().filter(|_| self.searched) {
+                ui.label(format!("Only studies of {}", who(patient)));
+            }
             if let Some(wrong) = self.problem() {
                 ui.colored_label(theme::ERROR, wrong);
             }
@@ -783,7 +907,9 @@ impl Query {
             }
         });
         self.saved_ui(ui, common, cx);
-        if self.asks {
+        if self.asks_patient {
+            self.patient_question(ui, common, cx);
+        } else if self.asks {
             let nodes = self.nodes(common, cx).len();
             let most = match cx.settings.pacs.limit {
                 Some(limit) => format!("Up to {limit} studies come from each."),
@@ -799,7 +925,8 @@ impl Query {
                 Answered::No => self.asks = false,
                 Answered::NotYet => {}
             }
-        } else if go && !common.nodes.is_empty() {
+        }
+        if go && !common.nodes.is_empty() {
             self.search(common, cx, false);
         }
     }
@@ -884,12 +1011,16 @@ impl Query {
         }
         let mut select = None;
         let mut open = false;
+        let (mut menu_on, mut fetch) = (None, None);
         area.show_rows(ui, theme::ROW, self.rows.len(), |ui, visible| {
             let first = visible.start;
             for (i, r) in self.rows[visible].iter().enumerate() {
                 let selected = self.marked.contains(&r.key());
                 let mut cells = r.cells().map(|c| (c, theme::TEXT));
                 cells[10].1 = study_text(&r.study).1;
+                if !r.doubts.is_empty() {
+                    cells[1].1 = theme::WARN;
+                }
                 let uid = &r.study.study_instance_uid;
                 if let Some(running) = retrieves.latest(r.node, uid, None)
                     && running.is_running()
@@ -901,8 +1032,37 @@ impl Query {
                     select = Some(first + i);
                 }
                 open |= response.double_clicked();
+                if response.secondary_clicked() && !selected {
+                    menu_on = Some(r.key());
+                }
+                response.context_menu(|ui| {
+                    if ui.button("Retrieve").clicked() {
+                        fetch = Some(false);
+                    }
+                    let one = self.marked.len() < 2;
+                    if ui
+                        .add_enabled(one, Button::new("Retrieve and open"))
+                        .clicked()
+                    {
+                        fetch = Some(true);
+                    }
+                    let ask = Button::new(feature::QUERY_PATIENT);
+                    if ui.add_enabled(one, ask).clicked() {
+                        let command = Command::QueryPatient(PatientKey::of(&r.study));
+                        cx.services.ask(Request::To(Kind::Pacs, command));
+                    }
+                });
             }
         });
+        // The menu is about the row that it was opened on.
+        if menu_on.is_some() {
+            self.select(menu_on);
+        }
+        match fetch {
+            Some(true) => self.fetch(None, true, common, retrieves, cx),
+            Some(false) => self.fetch_selected(common, retrieves, false),
+            None => {}
+        }
         let held = ui.input(|i| i.modifiers);
         if let Some(row) = select {
             let key = self.rows[row].key();
@@ -1048,6 +1208,7 @@ impl Query {
             !last.is_some_and(Retrieve::is_running)
         };
         let ready = wanted.iter().any(&idle);
+        let doubtful = wanted.iter().filter(|r| !r.doubts.is_empty()).count();
         let images: u32 = wanted.iter().filter_map(|r| r.study.image_count).sum();
         let studies = |n| count(n, "study", "studies");
         let mut fetch = None;
@@ -1067,7 +1228,13 @@ impl Query {
         if self.many {
             // On the place of the line below, where one looks after the click.
             ui.horizontal(|ui| {
-                let text = format!("Retrieve all {}, {images} images?", studies(n));
+                let text = match doubtful {
+                    0 => format!("Retrieve all {}, {images} images?", studies(n)),
+                    d => format!(
+                        "Retrieve all {}? {d} of them may be of another patient.",
+                        studies(n)
+                    ),
+                };
                 ui.colored_label(theme::WARN, text);
                 if button(ui, "Cancel", true).clicked() {
                     self.many = false;
@@ -1126,6 +1293,11 @@ impl Query {
                     let n = count(local.images as usize, "image", "images");
                     let text = format!("{}: {n} in the library", local_text(Some(local)));
                     ui.colored_label(local_color(Some(local)), text);
+                }
+                if !r.doubts.is_empty() {
+                    let doubts = r.doubts.join(", ");
+                    let text = format!("Perhaps of another patient: it has {doubts}.");
+                    ui.colored_label(theme::WARN, text);
                 }
                 if let Some(text) = warning(&r.study) {
                     ui.colored_label(theme::WARN, text);

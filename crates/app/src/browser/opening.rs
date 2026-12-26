@@ -1,7 +1,8 @@
 //! Opening what is selected: one study, several at once, or two beside each other.
 
 use super::dialog::{Asked, Dialog, choose};
-use super::{Browser, Request, words};
+use super::{Browser, BrowserContext, Request, words};
+use crate::feature::{self, Command, Kind, QUERY_PATIENT};
 use crate::look::search;
 use crate::theme;
 use eframe::egui::{Button, Ui};
@@ -93,7 +94,7 @@ impl Browser {
         studies.sort_by_key(|s| (places.get(s).copied().unwrap_or(u32::MAX), *s));
     }
 
-    fn known(&self, study: StudyId) -> Option<&StudyRow> {
+    pub(super) fn known(&self, study: StudyId) -> Option<&StudyRow> {
         let mut rows = self.pages.values().flatten().chain(&self.history);
         rows.find(|r| r.id == study)
     }
@@ -113,6 +114,25 @@ impl Browser {
             false => (a, b),
         };
         self.outbox.push(Request::Compare(first, second));
+    }
+
+    /// Asks other nodes for studies of the patient of this study.
+    pub(super) fn query_entry(&self, ui: &mut Ui, studies: &[StudyId], cx: &BrowserContext) {
+        let one = match studies {
+            [one] => self.known(*one),
+            _ => None,
+        };
+        let ask = ui.add_enabled(one.is_some(), Button::new(QUERY_PATIENT));
+        let ask = ask.on_disabled_hover_text("Select one study");
+        if let Some(row) = one.filter(|_| ask.clicked()) {
+            let key = viewer_pacs::PatientKey {
+                name: row.patient_name.clone(),
+                id: row.patient_id.clone(),
+                birth_date: row.patient_birth_date.clone(),
+            };
+            let command = Command::QueryPatient(key);
+            cx.services.ask(feature::Request::To(Kind::Pacs, command));
+        }
     }
 
     /// "Open" and "Compare" of the menus.
