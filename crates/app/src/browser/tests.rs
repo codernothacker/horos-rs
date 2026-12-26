@@ -839,6 +839,43 @@ fn an_open_study_is_closed_before_it_is_deleted() {
 }
 
 #[test]
+fn a_study_with_comments_that_are_not_saved_is_only_deleted_after_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let first = study(&mut p, 0);
+    let id = app(&mut p).open(first, None).unwrap();
+    until(&mut p, "study", |a| view(a).unwrap().settled());
+    app(&mut p).with_view(id, |v, s| v.edit_comments(s));
+    until(&mut p, "comments", |a| view(a).unwrap().edits_comments());
+    p.run_steps(3);
+    p.event(egui::Event::Text("Not saved yet".into()));
+    p.run_steps(2);
+    let delete = |p: &mut Program| {
+        app(p).show_studies();
+        p.run_steps(2);
+        select(p, &[0]);
+        app(p).browser.ask_delete();
+        idle(p);
+        click(p, "Delete 1 study");
+        // Its tab came to the front with the question.
+        p.get_by_label("Close without saving");
+        assert!(app(p).browser.deletes(first));
+    };
+    delete(&mut p);
+    click(&mut p, "Do not close");
+    p.run_steps(5);
+    assert!(!app(&mut p).browser.deletes(first));
+    assert!(view(app(&mut p)).unwrap().edits_comments());
+    assert!(library(&mut p).study(first).unwrap().is_some());
+    delete(&mut p);
+    click(&mut p, "Close without saving");
+    until(&mut p, "deleted", |a| a.view(id).is_none());
+    idle(&mut p);
+    assert_eq!(total(&mut p), 2);
+    assert_eq!(library(&mut p).study(first).unwrap(), None);
+}
+
+#[test]
 fn a_study_that_has_grown_is_asked_about_again() {
     let folder = tempfile::tempdir().unwrap();
     let data = folder.path().join("data");

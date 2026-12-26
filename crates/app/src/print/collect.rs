@@ -109,7 +109,7 @@ pub fn collect(
     rows.retain(|r| !is_roi_series(r));
     let shown = tiles.iter().flatten().map(|t| t.series);
     let marked: Vec<_> = shown
-        .filter_map(|id| marked::row_of(order.study, id))
+        .filter_map(|id| marked::row_of(order.study, &rows, id))
         .collect();
     let every = order.every.max(1);
     let row = |id: SeriesId| rows.iter().chain(&marked).find(|r| r.id == id);

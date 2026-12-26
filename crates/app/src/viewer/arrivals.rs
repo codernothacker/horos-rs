@@ -1,6 +1,7 @@
 //! Images that arrive while their study is open.
 
-use super::arranged::is_own;
+use super::arranged::{is_own, refusal};
+use super::marked::row_of;
 use super::{Answer, StudyView, Tile};
 use crate::tasks::{Bus, Message, Services};
 use std::collections::HashSet;
@@ -62,7 +63,17 @@ impl StudyView {
         self.series = arrived.series;
         for i in 0..self.tiles.len() {
             match &mut self.tiles[i] {
-                Tile::Open(content) if is_own(content.row.id) => {}
+                // The images stay, but the series can have other names or be of somebody else.
+                Tile::Open(content) if is_own(content.row.id) => {
+                    let id = content.row.id;
+                    let Some(row) = row_of(self.study, &self.series, id) else {
+                        continue;
+                    };
+                    match refusal(id, &self.series) {
+                        Some(why) => self.tiles[i] = Tile::Failed(row, why),
+                        None => content.row = row,
+                    }
+                }
                 Tile::Open(content) => {
                     let id = content.row.id;
                     let shown = content.key_images.entry(content.viewport.state().frame);

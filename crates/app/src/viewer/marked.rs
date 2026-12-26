@@ -117,10 +117,11 @@ pub fn frame_entries(
     }
 }
 
-/// What a tile with marked images, or with an arrangement, calls its series. `None` for a series of the library.
-pub fn row_of(study: StudyId, id: SeriesId) -> Option<SeriesRow> {
+/// What a tile with marked images, or with an arrangement, calls its series. `all` are those that
+/// the study has now. `None` for a series of the library.
+pub fn row_of(study: StudyId, all: &[SeriesRow], id: SeriesId) -> Option<SeriesRow> {
     let Some((marked, _)) = Marked::of(id) else {
-        return arranged::row(id).filter(|r| r.study == study);
+        return arranged::row(id, study, all);
     };
     Some(SeriesRow {
         id,

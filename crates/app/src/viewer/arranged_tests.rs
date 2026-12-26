@@ -2,6 +2,7 @@
 
 use super::arranged::Arranged;
 use super::{Content, StudyView, ViewId, arranged, marked};
+use crate::browser::Request;
 use crate::testing::make_test_data::phases as data;
 use crate::testing::*;
 use egui_kittest::kittest::Queryable;
@@ -99,7 +100,7 @@ fn several_series_are_one_only_in_the_view() {
     let entries = marked::frame_entries(&library, study, now).unwrap();
     assert_eq!(entries.len(), 15);
     assert_eq!(
-        marked::row_of(study, now).unwrap().description,
+        marked::row_of(study, &after, now).unwrap().description,
         "2 series as one"
     );
 
@@ -248,4 +249,70 @@ fn a_damaged_arrangement_shows_nothing() {
     app(&mut p).with_view(id, |v, s| v.arrange(0, &gone, s));
     p.run_steps(3);
     assert!(written(&p).contains("not in the study any more"));
+}
+
+fn title(p: &mut Program) -> String {
+    let content = view(app(p)).unwrap().tiles()[0].content().unwrap();
+    content.row.description.clone()
+}
+
+/// As after a change of the database: the series are numbered alike, and are others.
+#[test]
+fn the_same_numbers_of_other_series_have_their_names() {
+    let part = |folder: &Path, make: fn(&Path) -> std::io::Result<usize>, patient: &str| {
+        let mut p = with_data(folder, 1, make);
+        app(&mut p).report = None;
+        open(&mut p, patient);
+        let id = view(app(&mut p)).unwrap().id;
+        app(&mut p).set_layout(id, 1, 1);
+        settle(&mut p);
+        let text = r#"{"series":[1],"runs":[[2,1,2]],"of":OF,"name":"Two images"}"#;
+        let count = app(&mut p).library().unwrap().frame_entries(SeriesId(1));
+        let text = text.replace("OF", &count.unwrap().len().to_string());
+        let part: Arranged = serde_json::from_str(&text).unwrap();
+        app(&mut p).with_view(id, |v, s| v.arrange(0, &part, s));
+        settle(&mut p);
+        let study = view(app(&mut p)).unwrap().study;
+        let rows = app(&mut p).library().unwrap().series(study).unwrap();
+        let of = rows.iter().find(|r| r.id == SeriesId(1)).unwrap();
+        let number = of.series_number.unwrap();
+        let wanted = format!("Two images of {number} {}", of.description);
+        assert_eq!(title(&mut p), wanted);
+        wanted
+    };
+    let [a, b] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let first = part(a.path(), super::tests::opposite, "EX-0190");
+    let second = part(b.path(), super::notes_tests::volumes, "EX-3790");
+    assert_ne!(first, second);
+}
+
+#[test]
+fn a_renamed_series_has_its_new_name_in_an_arrangement() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, id) = start(folder.path(), "EX-3702");
+    show(&mut p, id, "Twelve");
+    app(&mut p).with_view(id, |v, s| v.show_part([2, 5, 1], s));
+    settle(&mut p);
+    assert_eq!(title(&mut p), "Images 2 to 5 of 1 Twelve");
+    let study = view(app(&mut p)).unwrap().study;
+    let rename = |to: &str, from: &str| {
+        let db = rusqlite::Connection::open(folder.path().join("library/library.sqlite"));
+        let what = "UPDATE series SET description = ?1 WHERE description = ?2";
+        assert_eq!(db.unwrap().execute(what, [to, from]).unwrap(), 1);
+    };
+    rename("Dozen", "Twelve");
+    app(&mut p).browser_request(Request::StudyChanged(study));
+    until(&mut p, "read again", |a| view(a).unwrap().settled());
+    settle(&mut p);
+    assert_eq!(title(&mut p), "Images 2 to 5 of 1 Dozen");
+    assert_eq!(numbers(&mut p, 0), [(1, 2), (1, 3), (1, 4), (1, 5)]);
+    assert!(written(&p).contains("of 1 Dozen"));
+
+    // Also when only new images are looked for.
+    rename("All", "Dozen");
+    app(&mut p).with_view(id, |v, s| v.follow_arrivals(s));
+    until(&mut p, "followed", |a| {
+        let content = view(a).unwrap().active().unwrap();
+        content.row.description == "Images 2 to 5 of 1 All"
+    });
 }

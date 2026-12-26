@@ -223,7 +223,7 @@ fn without_annotations_the_bar_says_how_tiles_follow() {
 const IMAGES: u32 = 9;
 
 /// Series with a number of empty images at first. In the last one, only three places are different.
-fn volumes(folder: &Path) -> std::io::Result<usize> {
+pub(super) fn volumes(folder: &Path) -> std::io::Result<usize> {
     let mut files = Files::new(folder);
     for (series, empty, places) in [(1, 0, 10), (2, 3, 10), (3, 3, 10), (4, 3, 3)] {
         for i in 1..=IMAGES {

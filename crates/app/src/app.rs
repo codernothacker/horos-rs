@@ -1510,8 +1510,26 @@ impl App {
         for id in self.views.keys().copied().map(ViewId).collect::<Vec<_>>() {
             let mut left = None;
             self.with_view(id, |view, services| left = view.logic(ctx, services));
+            let Some(view) = self.views.get_mut(&id.0) else {
+                continue;
+            };
+            let (asks, stays) = (view.begins_to_ask(), view.stays());
+            let study = match &self.shelf {
+                // A tab from before it was merged.
+                Shelf::Open(library) if stays || left.is_some() => library.shown_in(view.study),
+                _ => view.study,
+            };
             if left == Some(Leaving::Tab) {
                 self.close_view(id);
+                if self.browser.deletes(study) {
+                    // It goes on there, as soon as nothing shows the study.
+                    self.show_studies();
+                }
+            } else if asks {
+                self.show(Tab::View(id));
+            }
+            if stays {
+                self.browser.study_stays(study);
             }
         }
         if self.library_open() && !self.media_next.is_empty() {
@@ -2126,8 +2144,6 @@ impl App {
                     .is_none_or(|v| v.leave(Leaving::Tab))
                 {
                     self.close_view(id);
-                } else if self.views.get(&id.0).is_some_and(StudyView::asks) {
-                    self.show(Tab::View(id));
                 }
             }
             ViewRequest::LibraryChanged => self.browser.refresh(),
@@ -2325,7 +2341,13 @@ impl App {
                 let views = views.filter(|v| studies.contains(&shown(v.study)));
                 let views: Vec<ViewId> = views.map(|v| v.id).collect();
                 for view in views {
-                    self.close_view(view);
+                    // It asks first, and closes by itself unless the user wants to stay.
+                    let v = self.views.get(&view.0);
+                    if v.is_some_and(StudyView::has_unsaved_comments) {
+                        self.view_request(view, ViewRequest::Close);
+                    } else {
+                        self.close_view(view);
+                    }
                 }
                 // Images in memory would keep their place although nobody can see them.
                 self.loader.forget_closed();

@@ -214,6 +214,8 @@ pub struct StudyView {
     true_size: true_size::TrueSize,
     comments: Option<notes::Sheet>,
     held: Option<notes::Held>,
+    /// The user has just chosen not to close it.
+    stays: bool,
     /// Many key images are to be marked or not.
     marking: Option<key_images::Question>,
     /// Series are to be put together or divided, see `arranged.rs`.
@@ -353,6 +355,7 @@ impl StudyView {
             from_the_end: None,
             steps_on: None,
             held: None,
+            stays: false,
             scout: None,
             last_panel: None,
             begins_alone: false,
@@ -606,12 +609,19 @@ impl StudyView {
 
     pub fn show_series(&mut self, tile: usize, id: SeriesId, services: Services) {
         let own = self.series.iter().find(|s| s.id == id && is_shown(s));
-        let Some(row) = own.cloned().or_else(|| marked::row_of(self.study, id)) else {
+        let Some(row) = own
+            .cloned()
+            .or_else(|| marked::row_of(self.study, &self.series, id))
+        else {
             return;
         };
         let Some(place) = self.tiles.get_mut(tile) else {
             return;
         };
+        if let Some(why) = arranged::refusal(id, &self.series) {
+            *place = Tile::Failed(row, why);
+            return;
+        }
         self.requests += 1;
         *place = Tile::Waiting(self.requests, row);
         if self.read_marked(id, self.requests, services) {

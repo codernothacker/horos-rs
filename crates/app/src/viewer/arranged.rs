@@ -15,7 +15,7 @@ use crate::theme;
 use eframe::egui::{self, Button, DragValue, Key, ScrollArea, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use viewer_engine::{FrameHeader, PartsBy, Series, parts};
 use viewer_library::{FrameEntry, ImageId, Library, SeriesId, SeriesRow, StudyId};
 
@@ -36,9 +36,62 @@ pub struct Arranged {
     name: String,
 }
 
-/// By number. They stay known for as long as the program runs, so that a saved view, a film and
-/// a page on paper all mean the same images.
-static KNOWN: Mutex<Vec<(Arranged, SeriesRow)>> = Mutex::new(Vec::new());
+/// The numbers of arrangements. A number says only which images of which series are meant. What
+/// these series are called and whose they are is always taken from the library as it is now.
+#[derive(Default)]
+struct Numbers {
+    /// How many were forgotten. Their numbers are not given again, as an old answer or a page
+    /// on paper may still ask for them.
+    gone: usize,
+    all: Vec<Arranged>,
+}
+
+impl Numbers {
+    fn enter(&mut self, what: &Arranged) -> SeriesId {
+        if let Some(id) = self.id(what) {
+            return id;
+        }
+        self.all.push(what.clone());
+        self.number(self.all.len() - 1)
+    }
+
+    fn number(&self, at: usize) -> SeriesId {
+        SeriesId(-((self.gone + at) as i64 + 1) * STEP)
+    }
+
+    fn id(&self, what: &Arranged) -> Option<SeriesId> {
+        let at = self.all.iter().position(|a| a == what)?;
+        Some(self.number(at))
+    }
+
+    fn get(&self, id: SeriesId) -> Option<&Arranged> {
+        let number = id.0.checked_neg().filter(|n| *n > 0 && n % STEP == 0)?;
+        let at = usize::try_from(number / STEP - 1).ok()?;
+        self.all.get(at.checked_sub(self.gone)?)
+    }
+
+    fn forget(&mut self) {
+        self.gone += self.all.len();
+        self.all.clear();
+    }
+}
+
+/// For as long as the program runs, so that a saved view, a film and a page on paper all mean
+/// the same images.
+static KNOWN: Mutex<Numbers> = Mutex::new(Numbers {
+    gone: 0,
+    all: Vec::new(),
+});
+
+fn numbers() -> MutexGuard<'static, Numbers> {
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Before another library is opened, where the same numbers of series mean other ones.
+#[allow(dead_code, reason = "for the change of the database")]
+pub fn forget_all() {
+    numbers().forget();
+}
 
 /// Every fourth number below zero is none of [`super::marked::Marked`].
 const STEP: i64 = 4;
@@ -48,21 +101,20 @@ pub fn is_own(id: SeriesId) -> bool {
     id.0 < 0
 }
 
-fn known(id: SeriesId) -> Option<(Arranged, SeriesRow)> {
-    let number = id.0.checked_neg().filter(|n| *n > 0 && n % STEP == 0)?;
-    let at = usize::try_from(number / STEP - 1).ok()?;
-    let known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    known.get(at).cloned()
+/// What a tile calls it, from the series that the study has now.
+pub fn row(id: SeriesId, study: StudyId, all: &[SeriesRow]) -> Option<SeriesRow> {
+    Some(Arranged::of(id)?.row(id, study, all))
 }
 
-pub fn row(id: SeriesId) -> Option<SeriesRow> {
-    known(id).map(|k| k.1)
+/// Why it cannot be shown with the series that the study has now.
+pub fn refusal(id: SeriesId, all: &[SeriesRow]) -> Option<String> {
+    Arranged::of(id)?.rows(all).err()
 }
 
 /// Images of several series, which need not have anything in common.
 pub fn is_mixed(id: SeriesId) -> bool {
-    match known(id) {
-        Some((arranged, _)) => arranged.series.len() > 1,
+    match Arranged::of(id) {
+        Some(arranged) => arranged.series.len() > 1,
         None => is_own(id),
     }
 }
@@ -72,7 +124,7 @@ pub fn frame_entries(
     study: StudyId,
     id: SeriesId,
 ) -> Result<Vec<FrameEntry>, String> {
-    let (arranged, _) = known(id).ok_or("These images are not known any more.")?;
+    let arranged = Arranged::of(id).ok_or("These images are not known any more.")?;
     arranged.read(library, study)
 }
 
@@ -122,51 +174,50 @@ impl Arranged {
     }
 
     pub fn id(&self) -> Option<SeriesId> {
-        let known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = known.iter().position(|k| k.0 == *self)?;
-        Some(SeriesId(-(at as i64 + 1) * STEP))
+        numbers().id(self)
     }
 
     pub fn of(id: SeriesId) -> Option<Self> {
-        known(id).map(|k| k.0)
+        numbers().get(id).cloned()
     }
 
     /// Gives it a number. `all` are the series of the study.
     fn enter(&self, all: &[SeriesRow]) -> Result<SeriesId, String> {
-        let rows = self.rows(all)?;
-        let first = *rows.first().ok_or("No series is chosen.")?;
-        if let Some(id) = self.id() {
-            return Ok(id);
+        if self.rows(all)?.is_empty() {
+            return Err("No series is chosen.".into());
         }
-        let title = match rows.as_slice() {
-            [one] => format!("{} of {}", self.name, title(one)),
-            _ => self.name.clone(),
+        Ok(numbers().enter(self))
+    }
+
+    fn row(&self, id: SeriesId, study: StudyId, all: &[SeriesRow]) -> SeriesRow {
+        let rows = self.rows(all).unwrap_or_default();
+        let one = match rows.as_slice() {
+            [one] => Some(*one),
+            _ => None,
         };
-        let one = rows.len() == 1;
-        let text = |text: &String| if one { text.clone() } else { String::new() };
-        let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-        let id = SeriesId(-(known.len() as i64 + 1) * STEP);
-        let row = SeriesRow {
+        let text = |of: fn(&SeriesRow) -> &String| one.map(of).cloned().unwrap_or_default();
+        SeriesRow {
             id,
-            study: first.study,
-            merged_from: first.merged_from.clone(),
+            study,
+            merged_from: rows.first().and_then(|r| r.merged_from.clone()),
             series_instance_uids: Vec::new(),
             split_label: String::new(),
             series_number: None,
-            modality: text(&first.modality),
-            description: title,
-            protocol: text(&first.protocol),
-            date: text(&first.date),
-            time: text(&first.time),
+            modality: text(|r| &r.modality),
+            description: match one {
+                Some(one) => format!("{} of {}", self.name, title(one)),
+                None => self.name.clone(),
+            },
+            protocol: text(|r| &r.protocol),
+            date: text(|r| &r.date),
+            time: text(|r| &r.time),
             comment: String::new(),
             image_count: 1,
             // They are no volume.
             frame_count: 1,
             key_image_count: 0,
             representative: None,
-        };
-        known.push((self.clone(), row));
-        Ok(id)
+        }
     }
 
     /// Its series, which are all of one patient.
@@ -757,6 +808,26 @@ mod tests {
             assert_eq!(back, places, "{runs:?}");
         }
         assert_eq!(runs(&(0..5000).step_by(12).collect::<Vec<_>>()).len(), 1);
+    }
+
+    #[test]
+    fn forgotten_numbers_are_not_given_again() {
+        let [one, two] = [[1, 2], [1, 3]].map(|s| Arranged::whole(&s.map(SeriesId)));
+        let mut numbers = Numbers::default();
+        let before = [&one, &two].map(|a| numbers.enter(a));
+        assert_eq!(numbers.enter(&one), before[0]);
+        assert_eq!(
+            before.map(|id| numbers.get(id).cloned()),
+            [Some(one), Some(two.clone())]
+        );
+        numbers.forget();
+        assert_eq!(before.map(|id| numbers.get(id)), [None, None]);
+        assert_eq!(numbers.id(&two), None);
+        // In another library the same series are others.
+        let now = numbers.enter(&two);
+        assert!(!before.contains(&now) && is_own(now));
+        assert_eq!(numbers.get(now), Some(&two));
+        assert_eq!(before.map(|id| numbers.get(id)), [None, None]);
     }
 
     #[test]

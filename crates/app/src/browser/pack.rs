@@ -228,6 +228,17 @@ impl Browser {
         packing.is_some_and(|p| p.studies.contains(&study))
     }
 
+    pub(super) fn pack_without(&mut self, study: StudyId) {
+        let waits = |p: &Packing| !p.begun && p.studies.contains(&study);
+        if self.packing.as_ref().is_some_and(waits) {
+            self.packing = None;
+            self.say(
+                "The files stay as they are, because a study stays open.",
+                false,
+            );
+        }
+    }
+
     pub(super) fn go_on_packing(&mut self, ctx: &egui::Context, cx: &mut BrowserContext) {
         let Some(packing) = &mut self.packing else {
             return;

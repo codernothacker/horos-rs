@@ -323,9 +323,19 @@ impl Browser {
     }
 
     /// Or their files are being replaced: then a window would miss them.
-    pub(super) fn deletes(&self, study: StudyId) -> bool {
+    pub fn deletes(&self, study: StudyId) -> bool {
         let deleting = self.deleting.as_ref();
         deleting.is_some_and(|d| d.studies.contains(&study)) || self.packs(study)
+    }
+
+    /// The user wants to keep it open, so nothing is done that needs it closed.
+    pub fn study_stays(&mut self, study: StudyId) {
+        let waits = |d: &Deleting| d.waiting.is_some() && d.studies.contains(&study);
+        if self.deleting.as_ref().is_some_and(waits) {
+            self.deleting = None;
+            self.say("Nothing was deleted, because a study stays open.", false);
+        }
+        self.pack_without(study);
     }
 
     pub(super) fn go_on_deleting(&mut self, ctx: &egui::Context, cx: &mut BrowserContext) {

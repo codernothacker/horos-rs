@@ -43,6 +43,8 @@ pub(super) struct Held {
     leaving: Leaving,
     /// Nothing else holds it.
     alone: bool,
+    /// The question was brought to the front.
+    seen: bool,
 }
 
 fn read(library: &Library, study: StudyId, series: Option<SeriesId>) -> Result<Texts, Error> {
@@ -145,7 +147,7 @@ impl StudyView {
     }
 
     /// They are only given up by the user.
-    pub(super) fn has_unsaved_comments(&self) -> bool {
+    pub(crate) fn has_unsaved_comments(&self) -> bool {
         self.comments.as_ref().is_some_and(Sheet::is_unsaved)
     }
 
@@ -196,7 +198,11 @@ impl StudyView {
     pub fn leave(&mut self, leaving: Leaving) -> bool {
         let alone = self.rois.leave(leaving);
         let held = self.has_unsaved_comments();
-        self.held = held.then_some(Held { leaving, alone });
+        self.held = held.then_some(Held {
+            leaving,
+            alone,
+            seen: false,
+        });
         alone && !held
     }
 
@@ -214,9 +220,20 @@ impl StudyView {
         }
         if !held.alone && !self.rois.is_leaving() {
             // The user has chosen to stay.
-            self.held = None;
+            (self.held, self.stays) = (None, true);
         }
         None
+    }
+
+    /// Once, when the user has to answer: its tab can be behind others.
+    pub(crate) fn begins_to_ask(&mut self) -> bool {
+        let held = self.held.as_mut().filter(|h| h.alone);
+        held.is_some_and(|h| !std::mem::replace(&mut h.seen, true))
+    }
+
+    /// Once, when the user does not want to close it.
+    pub(crate) fn stays(&mut self) -> bool {
+        std::mem::take(&mut self.stays)
     }
 
     pub fn is_leaving(&self) -> bool {
@@ -299,7 +316,7 @@ impl StudyView {
         }
         match choice {
             Choice::Save => self.save_comments(services),
-            Choice::Stay => self.held = None,
+            Choice::Stay => (self.held, self.stays) = (None, true),
             Choice::Open | Choice::GiveUp => {}
         }
     }

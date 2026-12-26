@@ -212,6 +212,77 @@ fn series_of_two_patients_are_never_shown_as_one() {
     });
 }
 
+/// The arrangement keeps its number, and says and allows what the library knows now.
+#[test]
+fn an_arrangement_follows_studies_that_are_merged_and_parted() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = merged(folder.path());
+    let library = library(&mut p);
+    let first = of_patient(&library, "EX-4002")[0];
+    let study_of = |name: &str| {
+        let rows = library.series(first).unwrap();
+        let row = rows.iter().find(|r| r.description == name).unwrap();
+        row.merged_from.as_ref().unwrap().study.id
+    };
+    let [theirs, later] = ["Of another", "Later"].map(study_of);
+    let marked = |p: &mut Program| {
+        let from = active(p).row.merged_from.clone();
+        from.map(|m| m.other_patient)
+    };
+    let join = |p: &mut Program, names: [&str; 2]| {
+        let both = names.map(|n| named(p, n));
+        let id = study(p).id;
+        app(p).with_view(id, |v, s| v.show_as_one(&both, s));
+        settle(p);
+        study(p).front().unwrap().0
+    };
+    let alike = ["Of another", "Of another too"];
+
+    // Made in the study of the other patient, while it was alone.
+    library.unmerge(&[theirs]).unwrap();
+    let id = app(&mut p).open(theirs, None).unwrap();
+    settle(&mut p);
+    let before = join(&mut p, alike);
+    assert_eq!(marked(&mut p), None);
+    app(&mut p).close_view(id);
+    library.merge_studies(first, &[theirs]).unwrap();
+    app(&mut p).open(first, None).unwrap();
+    settle(&mut p);
+    assert_eq!(join(&mut p, alike), before);
+    assert_eq!(marked(&mut p), Some(true));
+    assert_eq!(study(&mut p).study, first);
+
+    let changed = |p: &mut Program| {
+        app(p).browser_request(crate::browser::Request::StudyChanged(first));
+        until(p, "read again", |a| view(a).unwrap().settled());
+        p.run_steps(3);
+        match &study(p).tiles()[0] {
+            super::Tile::Failed(row, why) => (row.id, why.clone()),
+            tile => (tile.series().unwrap(), String::new()),
+        }
+    };
+    // Parted and merged again while it is on the screen.
+    library.unmerge(&[theirs]).unwrap();
+    let (id, why) = changed(&mut p);
+    assert_eq!(id, before);
+    assert!(why.contains("not in the study any more"), "{why}");
+    let written = texts(&p, p.ctx.content_rect()).join("\n");
+    assert!(written.contains("not in the study any more"), "{written}");
+    library.merge_studies(first, &[theirs]).unwrap();
+    assert_eq!(changed(&mut p), (before, String::new()));
+    settle(&mut p);
+    assert_eq!(marked(&mut p), Some(true));
+
+    // One of two studies that were of one patient turns out to be of another one.
+    let both = join(&mut p, ["With contrast", "Later"]);
+    let db = rusqlite::Connection::open(library.root().join("library.sqlite")).unwrap();
+    let what = "UPDATE study SET patient = (SELECT patient FROM study WHERE id = ?1) WHERE id = ?2";
+    assert_eq!(db.execute(what, [theirs.0, later.0]).unwrap(), 1);
+    let (id, why) = changed(&mut p);
+    assert_eq!(id, both);
+    assert!(why.contains("Images of two patients"), "{why}");
+}
+
 /// Whatever the view has let through.
 #[test]
 fn a_new_file_is_never_made_of_two_patients() {
