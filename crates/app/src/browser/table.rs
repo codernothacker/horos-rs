@@ -1008,7 +1008,10 @@ impl Browser {
         // Keys belong to a button or menu that has the focus. The search field keeps its own
         // too, but one can type, go down and open.
         let elsewhere = focus.is_some_and(|f| f != focus_id()) && !typing;
-        if !cx.keys || elsewhere || self.dialog.is_some() || Popup::is_any_open(ui.ctx()) {
+        // Such as the one for sending, which is not one of the list.
+        let covered = ui.memory(|m| m.top_modal_layer().is_some());
+        let covered = covered || self.dialog.is_some() || Popup::is_any_open(ui.ctx());
+        if !cx.keys || elsewhere || covered {
             return;
         }
         let page = (body.height() / row).max(2.0) as u32 - 1;

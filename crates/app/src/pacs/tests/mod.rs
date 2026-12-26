@@ -648,6 +648,150 @@ fn studies_are_sent_after_the_node_and_their_number_were_named() {
     until(&mut p, "cleared", |a| desk(a).transfers.jobs.is_empty());
 }
 
+/// Enter as it comes again and again while it is held.
+fn hold_enter(p: &mut Program) {
+    for _ in 0..3 {
+        p.event(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        p.run_steps(2);
+    }
+}
+
+#[test]
+fn the_node_that_was_used_last_is_offered_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = Other::start(None);
+    let nodes = [
+        other.node("Ward"),
+        node("Archive", free_port()),
+        node("Clinic", free_port()),
+    ];
+    let mut p = program(folder.path(), &nodes);
+    let ward = id(&mut p, "Ward");
+    let study = study_of(&mut p, "EX-2000");
+    let command = Command::SendStudies(vec![study]);
+    let chosen = |p: &mut Program| {
+        // The dialog is as high as what it says about the node.
+        p.run_steps(4);
+        let node = desk(app(p)).send.as_ref().unwrap().node;
+        p.get_by_label("Cancel").click();
+        p.run_steps(2);
+        assert!(desk(app(p)).send.is_none());
+        node
+    };
+
+    // A node that was only looked at is not remembered.
+    dialog(&mut p, command.clone());
+    with_desk(&mut p, |d, _| d.send.as_mut().unwrap().node = Some(ward));
+    assert_eq!(chosen(&mut p), Some(ward));
+    dialog(&mut p, command.clone());
+    assert_eq!(chosen(&mut p), None);
+
+    dialog(&mut p, command.clone());
+    with_desk(&mut p, |d, _| d.send.as_mut().unwrap().node = Some(ward));
+    p.run_steps(4);
+    p.get_by_label("Send 1 study to Ward").click();
+    p.run_steps(2);
+    let sent = |a: &App| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.first().is_some_and(|j| j.counts.is_complete())
+    };
+    until(&mut p, "sent", sent);
+    app(&mut p).close();
+    drop(p);
+
+    // After a new start, too. The dialog names it, and opening it sends nothing.
+    let mut p = start(folder.path().join("library"), Vec::new());
+    until(&mut p, "nodes", |a| {
+        a.library_open() && desk(a).common.nodes.len() == 3
+    });
+    dialog(&mut p, command.clone());
+    p.get_by_label("Send 1 study to Ward");
+    p.get_by_label("This node was used last.");
+    hold_enter(&mut p);
+    // Not even when the button has the keys.
+    p.get_by_label("Send 1 study to Ward").focus();
+    p.run_steps(2);
+    hold_enter(&mut p);
+    let a = app(&mut p);
+    assert!(desk(a).send.as_ref().is_some_and(|s| !s.busy));
+    assert_eq!(desk(a).transfers.jobs.len(), 1);
+    assert_eq!(chosen(&mut p), Some(ward));
+
+    // Under another address, port or AE title it may be another one, and nobody is chosen.
+    let was = {
+        let nodes = &desk(app(&mut p)).common.nodes;
+        nodes.iter().find(|n| n.id == ward).unwrap().config.clone()
+    };
+    let set = |p: &mut Program, config: &NodeConfig| {
+        let config = config.clone();
+        with_desk(p, |d, _| {
+            d.common.link.ask(move |service, post| {
+                service.update_node(ward, &config).unwrap();
+                post.send(Answer::Nodes(service.nodes().unwrap()));
+            });
+        });
+        p.run_steps(3);
+    };
+    let changes: [fn(&mut NodeConfig); 4] = [
+        |c| c.host = "127.0.0.2".into(),
+        |c| c.port += 1,
+        |c| c.ae_title = "ELSEWHERE".into(),
+        |c| c.for_send = false,
+    ];
+    for (n, change) in changes.iter().enumerate() {
+        let mut config = was.clone();
+        change(&mut config);
+        set(&mut p, &config);
+        until(&mut p, "changed", |a| {
+            let nodes = &desk(a).common.nodes;
+            nodes.iter().any(|n| n.id == ward && n.config == config)
+        });
+        dialog(&mut p, command.clone());
+        assert_eq!(chosen(&mut p), None, "change {n}");
+    }
+    set(&mut p, &was);
+    until(&mut p, "as before", |a| {
+        let nodes = &desk(a).common.nodes;
+        nodes.iter().any(|n| n.id == ward && n.config == was)
+    });
+    dialog(&mut p, command.clone());
+    assert_eq!(chosen(&mut p), Some(ward));
+
+    // Without it nobody takes its place, even when only one is left.
+    let clinic = id(&mut p, "Clinic");
+    with_desk(&mut p, |d, _| {
+        d.common.link.ask(move |service, post| {
+            service.remove_node(ward).unwrap();
+            service.remove_node(clinic).unwrap();
+            post.send(Answer::Nodes(service.nodes().unwrap()));
+        });
+    });
+    until(&mut p, "removed", |a| desk(a).common.nodes.len() == 1);
+    dialog(&mut p, command);
+    assert_eq!(chosen(&mut p), None);
+}
+
+#[test]
+fn keys_do_not_go_to_the_list_behind_the_dialog() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    let study = study_of(&mut p, "EX-2000");
+    p.get_by_label_contains("EX-2000").click();
+    p.run_steps(2);
+    dialog(&mut p, Command::SendStudies(vec![study]));
+    p.key_press(egui::Key::Enter);
+    p.key_press(egui::Key::Delete);
+    p.run_steps(3);
+    assert!(view(app(&mut p)).is_none() && !app(&mut p).browser.asks());
+    assert!(desk(app(&mut p)).transfers.jobs.is_empty());
+}
+
 #[test]
 fn closing_during_a_send_goes_on_with_it_the_next_time() {
     let folder = tempfile::tempdir().unwrap();

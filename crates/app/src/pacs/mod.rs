@@ -71,6 +71,30 @@ pub struct Settings {
     /// Numbers of the nodes that are asked for other studies of the selected patient: "PACS
     /// On-Demand". None is asked before somebody chooses it.
     pub on_demand: Vec<i64>,
+    /// Where images were sent last, which the dialog for sending begins with.
+    pub last_sent: Option<Destination>,
+}
+
+/// A node as it was when something was sent to it. Its number alone could mean another one by
+/// now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Destination {
+    node: i64,
+    host: String,
+    port: u16,
+    ae_title: String,
+}
+
+impl Destination {
+    fn of(node: &Node) -> Self {
+        let c = &node.config;
+        Self {
+            node: node.id.0,
+            host: c.host.clone(),
+            port: c.port,
+            ae_title: c.ae_title.clone(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -79,6 +103,7 @@ impl Default for Settings {
             limit: Some(500),
             nodes_left_out: Vec::new(),
             on_demand: Vec::new(),
+            last_sent: None,
         }
     }
 }
@@ -388,7 +413,7 @@ impl Desk {
         }
     }
 
-    fn sending(&mut self, number: u32, step: send::Step, cx: &FeatureContext) {
+    fn sending(&mut self, number: u32, step: send::Step, cx: &mut FeatureContext) {
         let Some(dialog) = self.send.as_mut().filter(|d| d.number() == number) else {
             return;
         };
@@ -401,7 +426,12 @@ impl Desk {
                 if let Some(note) = note {
                     cx.services.ask(Request::Trouble(note));
                 }
+                let sent = dialog.destination.take();
                 self.send = None;
+                if sent.is_some() && sent != cx.settings.pacs.last_sent {
+                    cx.settings.pacs.last_sent = sent;
+                    cx.services.ask(Request::SaveSettings);
+                }
                 self.transfers.read_jobs(&self.common);
                 show(cx, TRANSFERS);
             }
