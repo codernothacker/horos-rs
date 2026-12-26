@@ -687,12 +687,19 @@ impl Rois {
         let active = self.editor.active_point(&self.document);
         let mut mesh = Mesh::default();
         for now in shown.iter().filter(|now| now.selected) {
+            let mut last: Option<Pos2> = None;
             for (i, p) in now.roi.shape.handles().iter().enumerate() {
-                let handle = Rect::from_center_size(canvas.to_screen(*p), Vec2::splat(HANDLE));
+                let center = canvas.to_screen(*p);
+                let handle = Rect::from_center_size(center, Vec2::splat(HANDLE));
                 if !handle.intersects(painter.clip_rect()) {
                     continue;
                 }
                 let on = now.id.is_some_and(|id| active == Some((id, i)));
+                // The line stays to be seen between them. All points can be taken.
+                if !on && last.is_some_and(|l| l.distance(center) < 1.5 * HANDLE) {
+                    continue;
+                }
+                last = Some(center);
                 let fill = if on { theme::WARN } else { Color32::WHITE };
                 pen.handle(&mut mesh, handle, fill);
             }
@@ -1039,8 +1046,8 @@ fn value_in(line: &str) -> Option<(&str, &str)> {
             .is_some_and(|(_, next)| is_number(next));
         is_number(rest) && !next
     })?;
-    line.starts_with(char::is_alphabetic)
-        .then_some((what, value))
+    // The place of a point has two numbers.
+    (line.starts_with(char::is_alphabetic) && what != "X").then_some((what, value))
 }
 
 /// A light curve from a card to what it is about.
@@ -1172,6 +1179,7 @@ mod tests {
             ("Cobb angle 12.5\u{b0}", Some(("Cobb angle", "12.5\u{b0}"))),
             ("Values: \u{2026}", None),
             ("10 ROIs", None),
+            ("X 110 Y 80", None),
             ("", None),
         ] {
             assert_eq!(value_in(line), expected, "{line}");

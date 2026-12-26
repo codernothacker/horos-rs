@@ -177,8 +177,9 @@ impl Shape {
         shape
     }
 
-    /// Mirrored around the middle of its points, or of the box around the pixels of a brush. A
-    /// rectangle and an oval stay as they are.
+    /// Mirrored in the box around it, so that it stays in its place. A rectangle and an oval stay
+    /// as they are. Horos takes the mean of the points, which moves an outline to the side where
+    /// it has fewer of them.
     pub fn flipped(&self, flip: Flip) -> Shape {
         let mut shape = self.clone();
         if let Shape::Brush(mask) = &mut shape {
@@ -187,7 +188,9 @@ impl Shape {
         }
         let mut points = shape.points_mut();
         let middle = |of: fn(&Point) -> f64| {
-            points.iter().map(|p| of(p)).sum::<f64>() / points.len().max(1) as f64
+            let all = points.iter().map(|p| of(p));
+            let (low, high) = all.fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
+            low / 2.0 + high / 2.0
         };
         let (x, y) = (middle(|p| p.x), middle(|p| p.y));
         for p in &mut points {

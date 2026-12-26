@@ -197,7 +197,7 @@ pub fn steps() -> Steps {
                 kinds(stage, app, &["Bone axis", "Perpendicular distance"])?;
                 says(stage, app, "Perpendicular Distance 1")?;
                 says(stage, app, "A 3.000 cm")?;
-                says(stage, app, "B-C 6.00 mm")
+                says(stage, app, "B-C 6.000 mm")
             },
         ),
     ];

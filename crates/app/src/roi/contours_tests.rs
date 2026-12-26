@@ -107,6 +107,8 @@ fn copies_can_be_changed_and_the_file_stays() {
     assert_eq!(by_image(&mut p), [0; 5]);
 
     // Without the body, on all images, as brushes.
+    rois(&mut p).show_structures(true, false);
+    p.run_steps(3);
     p.get_by_label("Show Body").click();
     p.step();
     p.step();

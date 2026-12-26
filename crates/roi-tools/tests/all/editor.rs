@@ -786,7 +786,7 @@ fn flips_stay_in_their_place() {
         ry: 4.0,
     };
     let (mut t, ids) = Bench::with([
-        // The middle of the points is (4, 3).
+        // From 1 to 9 and from 1 to 7.
         Shape::ClosedPolygon(vec![pt(1.0, 1.0), pt(9.0, 1.0), pt(2.0, 7.0)]),
         Shape::Arrow {
             head: pt(2.0, 2.0),
@@ -803,7 +803,7 @@ fn flips_stay_in_their_place() {
             .undoable
     );
     let shapes = t.shapes();
-    let expected = vec![pt(7.0, 1.0), pt(-1.0, 1.0), pt(6.0, 7.0)];
+    let expected = vec![pt(9.0, 1.0), pt(1.0, 1.0), pt(8.0, 7.0)];
     assert_eq!(shapes[0], Shape::ClosedPolygon(expected));
     let turned = Shape::Arrow {
         head: pt(6.0, 2.0),
@@ -821,7 +821,7 @@ fn flips_stay_in_their_place() {
     edit::flip(&mut t.doc, &ids, Flip::Horizontal).unwrap();
     edit::flip(&mut t.doc, &ids[..3], Flip::Vertical).unwrap();
     let shapes = t.shapes();
-    let expected = vec![pt(1.0, 5.0), pt(9.0, 5.0), pt(2.0, -1.0)];
+    let expected = vec![pt(1.0, 7.0), pt(9.0, 7.0), pt(2.0, 1.0)];
     assert_eq!(shapes[0], Shape::ClosedPolygon(expected));
     assert_eq!(brush(2, &shapes), [(8, 10), (9, 9), (9, 10)]);
     edit::flip(&mut t.doc, &ids[..3], Flip::Vertical).unwrap();

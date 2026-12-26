@@ -440,6 +440,8 @@ impl Rois {
                 let on = |id: &viewer_roi_tools::RoiId| self.document.image_of(*id) == Some(key);
                 let here: Vec<_> = applied.added.into_iter().filter(on).collect();
                 self.editor.select(here);
+                // It would lie on the copies and their values.
+                self.contours.panel = false;
                 let copies = store::count(n, "ROI", "ROIs");
                 let undo = if applied.undoable {
                     ""
