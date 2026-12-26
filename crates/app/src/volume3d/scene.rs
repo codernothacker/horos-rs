@@ -910,7 +910,7 @@ impl Scene {
     }
 
     pub fn zoom(&self) -> f64 {
-        zoom(&self.seen(), &self.body)
+        zoom(&self.seen(), &self.eye, &self.body)
     }
 
     pub fn letters(&self) -> EdgeLabels {

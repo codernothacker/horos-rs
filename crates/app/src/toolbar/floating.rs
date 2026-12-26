@@ -100,6 +100,15 @@ impl Stage {
         self.size.edge().min(16.0)
     }
 
+    /// How much of the height of `rect` the bar at the bottom covers, from 0 to 1.
+    pub fn covered(&self, rect: Rect) -> f32 {
+        let low = rect.bottom() - self.dock_top().max(rect.top());
+        match self.hidden || low <= 0.0 {
+            true => 0.0,
+            false => low / rect.height().max(1.0),
+        }
+    }
+
     pub fn dock_top(&self) -> f32 {
         self.all.bottom() - self.edge() - self.size.dock()
     }

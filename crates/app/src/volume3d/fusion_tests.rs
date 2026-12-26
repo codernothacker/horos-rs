@@ -251,6 +251,11 @@ fn both_series_equal_the_reference_and_are_in_their_places() {
     let tab = open(&mut p, 3001, "CT");
     let pet = series(&mut p, 3001, "PET");
     fuse(&mut p, tab, pet);
+    // The dock would push the middle of the volume up.
+    let hide = |_: &mut _, cx: &mut crate::feature::FeatureContext| {
+        cx.settings.viewer.controls_hidden = true;
+    };
+    app(&mut p).with_features(hide).unwrap();
     warm(scene(&mut p, tab));
     let [x, y, z] = data::HOT;
     for mode in [Mode::Mip, Mode::Volume] {

@@ -116,6 +116,10 @@ impl Planes {
         self.planes.resize(view, size);
     }
 
+    pub fn leave_free(&mut self, view: View, covered: f64) {
+        self.planes.leave_free(view, covered);
+    }
+
     pub fn output(&self, view: View) -> ViewOutput {
         self.planes.output(view, Quality::Full)
     }
@@ -126,8 +130,7 @@ impl Planes {
 
     /// The whole volume in the middle of a view.
     pub fn fit(&mut self, view: View) {
-        let size = self.output(view).size.map(f64::from);
-        let anchor = size.map(|n| (n - 1.0) / 2.0);
+        let anchor = self.planes.middle(view);
         let factor = 1.0 / self.planes.zoom(view);
         self.begin_drag();
         self.apply(Command::Zoom {
@@ -159,10 +162,8 @@ impl Planes {
     fn bring_to_middle(&mut self, view: View, point: Vec3) {
         let out = self.output(view);
         let (c, r, _) = out.plane.patient_to_pixel(point);
-        let by = [
-            (f64::from(out.size[0]) - 1.0) / 2.0 - c,
-            (f64::from(out.size[1]) - 1.0) / 2.0 - r,
-        ];
+        let [middle_c, middle_r] = self.planes.middle(view);
+        let by = [middle_c - c, middle_r - r];
         self.apply(Command::Pan { view, by });
     }
 
@@ -171,7 +172,7 @@ impl Planes {
             let (thickness, mode) = self.planes.slab(v);
             let mode = MODES.iter().position(|m| *m == mode).unwrap_or(0) as u8;
             let out = self.output(v);
-            let [c, r] = out.size.map(|n| (f64::from(n) - 1.0) / 2.0);
+            let [c, r] = self.planes.middle(v);
             let middle = out.plane.pixel_to_patient(c, r);
             (thickness, mode, self.planes.zoom(v), middle)
         });

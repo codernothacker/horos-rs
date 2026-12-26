@@ -121,6 +121,13 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     egui::CentralPanel::no_frame().show(ui, |ui| {
         let stage = floating::Stage::of(ui, id, f.controls_hidden);
         let builder = egui::UiBuilder::new().max_rect(stage.images());
+        if let Some(scene) = w.scene_mut() {
+            let bare = scene.bare;
+            let covered = stage.covered(stage.images());
+            scene
+                .eye
+                .leave_free(if bare { 0.0 } else { covered.into() });
+        }
         ui.scope_builder(builder, |ui| self::stage(ui, w, f));
         let shown = |s: &Scene| s.gpu_error().is_none() && s.cuts.mask_error().is_none();
         let picture = w.scene().is_some_and(shown).then(|| stage.images());

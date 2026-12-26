@@ -364,6 +364,47 @@ fn reduced_quality_is_ten_times_cheaper_and_covers_the_same_area() {
     assert_eq!(mpr.output(View::Axial, Quality::Reduced).draw.size, [1, 1]);
 }
 
+/// The whole block is above what covers a fifth of the view, and moving, turning and zooming
+/// keep to the middle of what is free. By hand: 200 pixels high, 160 of them free.
+#[test]
+fn the_volume_fits_above_what_covers_a_view() {
+    let mut mpr = planes(block());
+    for view in View::ALL {
+        let before = mpr.output(view, Quality::Full);
+        mpr.leave_free(view, 0.2);
+        let after = mpr.output(view, Quality::Full);
+        assert_eq!(before.size, after.size);
+        let [w, h] = after.size.map(f64::from);
+        assert!((mpr.middle(view)[1] - (0.8 * h - 1.0) / 2.0).abs() < 1e-9);
+        let center = mpr.grid().center();
+        let (c, r, _) = after.plane.patient_to_pixel(center);
+        assert!((c - (w - 1.0) / 2.0).abs() < 1e-9 && (r - (0.8 * h - 1.0) / 2.0).abs() < 1e-9);
+        let mut most = 0.0f64;
+        for corner in mpr.grid().corners() {
+            let (c, r, _) = after.plane.patient_to_pixel(corner);
+            assert!((-0.5 - 1e-9..=w - 0.5 + 1e-9).contains(&c), "{view:?} {c}");
+            assert!(
+                (-0.5 - 1e-9..=0.8 * h - 0.5 + 1e-9).contains(&r),
+                "{view:?} {r}"
+            );
+            most = most.max((r + 0.5) / (0.8 * h)).max((c + 0.5) / w);
+        }
+        assert!((most - 1.0).abs() < 1e-9, "as large as it can be: {most}");
+        let anchor = mpr.middle(view);
+        mpr.apply(Command::Zoom {
+            view,
+            factor: 2.0,
+            anchor,
+        });
+        let (_, r, _) = mpr.plane(view).patient_to_pixel(center);
+        assert!((r - anchor[1]).abs() < 1e-9);
+        // It is no step of its own.
+        assert!(mpr.undo() && !mpr.can_undo());
+        mpr.leave_free(view, 0.0);
+        assert_eq!(mpr.output(view, Quality::Full), before);
+    }
+}
+
 #[test]
 fn zoom_keeps_the_anchor_and_pan_follows_the_mouse() {
     let mut mpr = planes(block());

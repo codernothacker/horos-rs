@@ -295,6 +295,8 @@ pub struct Scene {
     pub wheel: f32,
     /// Pictures without anything on them, for a comparison with the reference.
     pub bare: bool,
+    /// The controls at the bottom, which cover no picture that fits.
+    pub dock: Option<crate::toolbar::floating::Stage>,
     /// A note about how the series was opened.
     pub note: Option<String>,
     /// The window of a time series is that of the first phase that was read.
@@ -332,6 +334,7 @@ impl Scene {
             pointer: None,
             wheel: 0.0,
             bare: false,
+            dock: None,
             note: None,
         }
     }

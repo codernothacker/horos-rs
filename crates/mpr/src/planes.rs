@@ -126,6 +126,8 @@ pub struct MprPlanes {
     start: State,
     state: State,
     sizes: [[u32; 2]; 3],
+    /// How much of the height of each view something covers at its bottom, from 0 to 1.
+    covered: [f64; 3],
     undo: VecDeque<State>,
     redo: Vec<State>,
     /// The state before a drag that is still going on.
@@ -219,6 +221,7 @@ impl MprPlanes {
             start: state,
             state,
             sizes,
+            covered: [0.0; 3],
             undo: VecDeque::new(),
             redo: Vec::new(),
             gesture: None,
@@ -236,6 +239,25 @@ impl MprPlanes {
     /// Not a step that can be undone. The visible area is kept.
     pub fn resize(&mut self, view: View, size: [u32; 2]) {
         self.sizes[view as usize] = size.map(|n| n.clamp(1, MAX_VIEW));
+    }
+
+    /// Something covers this part of the height of a view at its bottom, from 0 to 1. The
+    /// whole volume then fits above it. Not a step that can be undone.
+    pub fn leave_free(&mut self, view: View, covered: f64) {
+        if covered.is_finite() {
+            self.covered[view as usize] = covered.clamp(0.0, 0.5);
+        }
+    }
+
+    /// Width and height of what is not covered, in pixels.
+    fn free(&self, view: View) -> [f64; 2] {
+        let [w, h] = self.sizes[view as usize].map(f64::from);
+        [w, h * (1.0 - self.covered[view as usize])]
+    }
+
+    /// The pixel in the middle of what is not covered. There is what a view is moved to.
+    pub fn middle(&self, view: View) -> [f64; 2] {
+        self.free(view).map(|n| (n - 1.0) / 2.0)
     }
 
     pub fn moment(&self) -> Moment {
@@ -269,15 +291,12 @@ impl MprPlanes {
 
     /// The plane of a view, pixel by pixel.
     pub fn plane(&self, view: View) -> PlaneGeometry {
-        let (pane, size) = (
-            &self.state.panes[view as usize],
-            self.sizes[view as usize].map(f64::from),
-        );
+        let (pane, size) = (&self.state.panes[view as usize], self.free(view));
         let spacing = (pane.field[0] / size[0]).max(pane.field[1] / size[1]) / pane.zoom;
         let normal = pane.normal();
         let off = dot(sub(self.state.center, pane.focus), normal);
         let middle = along(pane.focus, normal, off);
-        let half = size.map(|n| (n - 1.0) / 2.0 * spacing);
+        let half = self.middle(view).map(|n| n * spacing);
         PlaneGeometry {
             origin: along(along(middle, pane.row, -half[0]), pane.col, -half[1]),
             row_dir: pane.row,
@@ -382,11 +401,10 @@ impl MprPlanes {
                 let zoom = (pane.zoom * factor).clamp(ZOOM[0], ZOOM[1]);
                 // The anchor keeps its patient point: its distance from the middle shrinks.
                 let plane = self.plane(view);
-                let size = self.sizes[view as usize].map(f64::from);
+                let middle = self.middle(view);
                 let keep = 1.0 - pane.zoom / zoom;
-                let mm: [f64; 2] = std::array::from_fn(|i| {
-                    (anchor[i] - (size[i] - 1.0) / 2.0) * plane.col_spacing * keep
-                });
+                let mm: [f64; 2] =
+                    std::array::from_fn(|i| (anchor[i] - middle[i]) * plane.col_spacing * keep);
                 pane.focus = self.shifted(pane, mm);
                 pane.zoom = zoom;
             }

@@ -61,6 +61,9 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     }
     let stage = floating::Stage::of(ui, id, f.controls_hidden);
     ground(ui, w, &stage);
+    if let Some(scene) = w.scene_mut() {
+        scene.dock = (!scene.bare).then_some(stage);
+    }
     let builder = egui::UiBuilder::new().max_rect(stage.images());
     ui.scope_builder(builder, |ui| self::stage(ui, w, f));
     if !w.scene().is_some_and(|s| s.bare) {
@@ -495,6 +498,8 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mut 
         .map(|(view, r)| {
             let size = [r.width() as u32, r.height() as u32];
             scene.planes.resize(*view, size);
+            let covered = scene.dock.map_or(0.0, |dock| dock.covered(points(*r)));
+            scene.planes.leave_free(*view, covered.into());
             draw::mouse(ui, scene, *view, points(*r))
         })
         .collect();

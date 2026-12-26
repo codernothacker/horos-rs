@@ -64,6 +64,10 @@ pub struct Eye {
     #[serde(default)]
     fitted: bool,
     pub perspective: bool,
+    /// The part of the height at the bottom of the picture that controls cover. What is above
+    /// it has the focus in its middle, and the whole volume fits there.
+    #[serde(skip)]
+    covered: f64,
 }
 
 /// The six fixed directions with the words for them.
@@ -87,15 +91,21 @@ impl Eye {
             mm: 2.0 * body.radius,
             fitted: true,
             perspective: false,
+            covered: 0.0,
         }
+    }
+
+    /// A part of the height, from 0 to 1. More than half is never left out.
+    pub fn leave_free(&mut self, covered: f64) {
+        self.covered = covered.clamp(0.0, 0.5);
     }
 
     fn distance(body: &Body) -> f64 {
         EYE * body.radius
     }
 
-    /// What the shorter side has to show for the whole volume to be in a picture of this
-    /// shape, seen from here.
+    /// What the shorter side has to show for the whole volume to be in the free part of a
+    /// picture of this shape, seen from here.
     fn whole(&self, body: &Body, [w, h]: [f64; 2]) -> f64 {
         let camera = Camera {
             focus: body.center,
@@ -108,6 +118,7 @@ impl Eye {
             return 2.0 * body.radius;
         };
         let far = Self::distance(body);
+        let low = self.covered * h;
         let pixel = body.corners.iter().fold(0.0, |pixel: f64, corner| {
             let from = sub(*corner, body.center);
             let nearer = match self.perspective {
@@ -115,7 +126,10 @@ impl Eye {
                 false => 1.0,
             };
             let reach = |axis, side: f64| 2.0 * (dot(from, axis) * nearer).abs() / side;
-            pixel.max(reach(right, w)).max(reach(down, h))
+            // The eye is before the middle of the picture, so what is near or far is moved
+            // against the middle of the free part.
+            let free = h - low - low * (nearer - 1.0).abs();
+            pixel.max(reach(right, w)).max(reach(down, free))
         });
         pixel * w.min(h) * ROOM
     }
@@ -147,7 +161,7 @@ impl Eye {
             false => self.mm,
         };
         let pixel = mm / w.min(h);
-        Camera {
+        let camera = Camera {
             focus: self.focus,
             direction: self.direction,
             up: self.up,
@@ -159,6 +173,13 @@ impl Eye {
             } else {
                 Projection::Orthographic
             },
+        };
+        match camera.axes() {
+            Ok([_, down, _]) => Camera {
+                focus: plus(self.focus, self.covered * h / 2.0 * pixel, down),
+                ..camera
+            },
+            Err(_) => camera,
         }
     }
 
@@ -218,8 +239,9 @@ impl Eye {
         if !mm.is_finite() {
             return;
         }
+        let free = [1.0, 1.0 - self.covered];
         let from_middle: [f64; 2] =
-            std::array::from_fn(|i| pixel[i] - (f64::from(size[i]) - 1.0) / 2.0);
+            std::array::from_fn(|i| pixel[i] - (f64::from(size[i]) * free[i] - 1.0) / 2.0);
         // As if the picture had grown around its middle and was then moved back.
         let back = from_middle.map(|v| -v * (self.mm / mm - 1.0));
         self.mm = mm;
@@ -298,8 +320,8 @@ pub fn pixel_mm(camera: &Camera, size: [u32; 2]) -> Option<f64> {
         .then(|| camera.field[0] / f64::from(size[0].max(1)))
 }
 
-/// Of a picture, 1 when the whole volume just fits.
-pub fn zoom(camera: &Camera, body: &Body) -> f64 {
+/// Of a picture for `eye`, 1 when the whole volume just fits.
+pub fn zoom(camera: &Camera, eye: &Eye, body: &Body) -> f64 {
     let eye = Eye {
         focus: camera.focus,
         direction: camera.direction,
@@ -307,6 +329,7 @@ pub fn zoom(camera: &Camera, body: &Body) -> f64 {
         mm: camera.field[0].min(camera.field[1]),
         fitted: false,
         perspective: camera.projection != Projection::Orthographic,
+        covered: eye.covered,
     };
     eye.zoom(body, camera.field)
 }
@@ -425,6 +448,50 @@ mod tests {
             eye.fit(&BODY);
             assert!((eye.zoom(&BODY, [2.0, 1.0]) - 1.0).abs() < 1e-9);
         }
+    }
+
+    /// What controls cover at the bottom stays free of a volume that fits, from all sides.
+    #[test]
+    fn a_whole_volume_is_above_what_covers_the_picture() {
+        let size = [800, 500];
+        for (from, _) in SIDES {
+            for perspective in [false, true] {
+                let mut eye = Eye::new(&BODY);
+                eye.perspective = perspective;
+                eye.look_from(from, &BODY);
+                eye.leave_free(0.2);
+                let camera = eye.camera(&BODY, size);
+                let pixels = BODY
+                    .corners
+                    .map(|c| camera.pixel_of(size, c).unwrap().unwrap());
+                let [x, y] = [0, 1].map(|i| {
+                    let all = pixels.map(|p| p[i]);
+                    [
+                        all.into_iter().fold(f64::INFINITY, f64::min),
+                        all.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                    ]
+                });
+                assert!(x[0] > 0.0 && x[1] < 799.0 && y[0] > 0.0, "{from:?} {x:?}");
+                assert!(y[1] < 399.0, "{from:?} {perspective}: {y:?}");
+                // No smaller than it has to be.
+                let used = ((y[1] - y[0]) / 400.0).max((x[1] - x[0]) / 800.0);
+                assert!(used > 0.8, "{from:?} {perspective}: {used}");
+                assert!((eye.zoom(&BODY, [800.0, 500.0]) - 1.0).abs() < 1e-9);
+                assert!((zoom(&camera, &eye, &BODY) - 1.0).abs() < 1e-9);
+            }
+        }
+        // The middle of the volume stays where it is while it turns and grows.
+        let mut eye = Eye::new(&BODY);
+        eye.leave_free(0.2);
+        let there = |eye: &Eye| {
+            let camera = eye.camera(&BODY, size);
+            camera.pixel_of(size, BODY.center).unwrap().unwrap()
+        };
+        close(there(&eye), [399.5, 199.5]);
+        eye.turn([70.0, 40.0], &BODY, size);
+        close(there(&eye), [399.5, 199.5]);
+        eye.zoom_at(1.5, [399.5, 199.5], &BODY, size);
+        close(there(&eye), [399.5, 199.5]);
     }
 
     /// At the start and after a reset the volume is as large as the window allows, in every
