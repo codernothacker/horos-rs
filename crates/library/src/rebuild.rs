@@ -13,7 +13,7 @@ use crate::inner::{ATTACHMENTS, CONFLICTS, IMAGES, Lock, QUARANTINE, now, stored
 use crate::model::*;
 use crate::parse::{self, Parsed};
 use crate::store::{self, Existing, Stored, Touched};
-use crate::{compare, conflict, content, merge};
+use crate::{compare, conflict, content, merge, person};
 
 /// Complete, and about to take the place of the old one.
 const NEW: &str = "library.new.sqlite";
@@ -357,6 +357,7 @@ impl Work<'_> {
             }
         }
         merge::restore(tx, self.root)?;
+        person::restore(tx, self.root)?;
         store::drop_empty(tx)?;
         studies
             .into_iter()

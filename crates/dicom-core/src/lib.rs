@@ -44,8 +44,8 @@ pub use orientation::ImageSides;
 pub use overlay::Overlay;
 pub use pixel::StoredFrame;
 pub use raw::{
-    RawAbout, RawError, RawFit, RawFormat, RawKind, RawPreview, SIDES_UNKNOWN, raw_preview,
-    raw_to_dicom, sides_are_unknown,
+    FloatImage, RawAbout, RawError, RawFit, RawFormat, RawKind, RawPreview, SIDES_UNKNOWN,
+    put_parametric_map, raw_preview, raw_to_dicom, sides_are_unknown,
 };
 pub use raw_header::{
     RAW_HEADER_MAX, RawDescription, RawHeaderError, RawOrder, RawPlace, raw_values,

@@ -45,7 +45,7 @@ const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Entries of the menu bar without a key in this program: the menus that they are in, and
 /// their name there. Only words of the program, as names of studies are in menus as well.
-pub const FUNCTIONS: [(&str, &[&str], &str); 22] = [
+pub const FUNCTIONS: [(&str, &[&str], &str); 24] = [
     ("menu.patient.next", &["2D Viewer"], "Next Patient"),
     ("menu.patient.before", &["2D Viewer"], "Previous Patient"),
     ("menu.mpr", &["3D Viewer"], "3D MPR"),
@@ -78,6 +78,12 @@ pub const FUNCTIONS: [(&str, &[&str], &str); 22] = [
         &["File", "Import"],
         "Import Folder\u{2026}",
     ),
+    (
+        "menu.import.formats",
+        &["File", "Import"],
+        "Import Pictures, PDF or NIfTI\u{2026}",
+    ),
+    ("menu.databases", &["File"], "Databases\u{2026}"),
     (
         "menu.auto_query",
         &["Network"],
@@ -218,6 +224,7 @@ const EVERYWHERE: &[Line] = &[
     ("meta_data", "Meta-Data\u{2026}", &[(SHIFT, Key::I)]),
     ("workspace.save", "Save Workspace State\u{2026}", &[]),
     ("workspace.load", "Load Workspace State\u{2026}", &[]),
+    ("settings", "Settings\u{2026}", &[(COMMAND, Key::Comma)]),
     ("minimize", "Minimize", &[(COMMAND, Key::M)]),
     ("close", "Close Window", &[(COMMAND, Key::W)]),
     ("close_all", "Close All Viewers", &[(SHIFT, Key::W)]),

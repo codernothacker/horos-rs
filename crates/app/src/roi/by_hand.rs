@@ -14,7 +14,7 @@ use crate::tasks::lock;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use viewer_engine::{Adjustment, FrameHeader, HandSpacing, ValueChange};
 use viewer_types::FrameRef;
@@ -146,6 +146,8 @@ pub struct Book {
     pub trouble: Option<String>,
     /// The file must not be written.
     closed: bool,
+    /// The program has left the library, and somebody else can have it open.
+    ended: AtomicBool,
 }
 
 static BOOKS: Mutex<Vec<Arc<Book>>> = Mutex::new(Vec::new());
@@ -214,7 +216,34 @@ impl AsOf {
 }
 
 impl Book {
-    /// That of a library. Read once, when the library is opened.
+    /// For a library that was opened now. After [`Self::end`] the file is read again, as another
+    /// copy of the program can have changed it.
+    pub fn begin(root: &Path) -> Arc<Self> {
+        let mut books = lock(&BOOKS);
+        if let Some(at) = books.iter().position(|b| b.root == root)
+            && books[at].ended.load(Ordering::Acquire)
+        {
+            let new = Self::read(root);
+            // Changed pixel values are in no file and stay until the program ends.
+            *lock(&new.values) = lock(&books[at].values).clone();
+            books[at] = Arc::new(new);
+        }
+        drop(books);
+        Self::open(root)
+    }
+
+    /// The program leaves the library, before its lock ends. Nothing is written for it from now
+    /// on. What still reads its images goes on with the sizes as they are.
+    pub fn end(root: &Path) {
+        let book = lock(&BOOKS).iter().find(|b| b.root == root).cloned();
+        if let Some(book) = book {
+            // A change that has begun is finished first.
+            let _sizes = lock(&book.sizes);
+            book.ended.store(true, Ordering::Release);
+        }
+    }
+
+    /// That of a library that is open.
     pub fn open(root: &Path) -> Arc<Self> {
         let mut books = lock(&BOOKS);
         let place = books.iter().position(|b| b.root == root);
@@ -259,6 +288,7 @@ impl Book {
             revision: AtomicU64::new(0),
             trouble,
             closed,
+            ended: AtomicBool::new(false),
         }
     }
 
@@ -277,6 +307,9 @@ impl Book {
             return Err(self.trouble.clone().unwrap_or_default());
         }
         let mut sizes = lock(&self.sizes);
+        if self.ended.load(Ordering::Acquire) {
+            return Err("Not calibrated: this database is closed.".into());
+        }
         let mut next = sizes.clone();
         let mut before = Vec::with_capacity(new.len());
         for (key, size) in new {
@@ -430,6 +463,41 @@ mod tests {
         };
         assert_eq!(of(a.path(), 0).unwrap().spacing, [3.0, 3.0]);
         assert!(of(a.path(), 1).is_none() && of(b.path(), 0).is_none());
+    }
+
+    /// Another copy of the program can have the library in between.
+    #[test]
+    fn a_library_that_is_opened_again_is_read_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let first = Book::begin(root);
+        assert!(Arc::ptr_eq(&first, &Book::begin(root)));
+        first.calibrate(vec![(key(0), size([1.0, 1.0]))]).unwrap();
+        let change = ValueChange {
+            place: viewer_engine::ValuePlace::Everywhere,
+            work: viewer_engine::Work::Set {
+                value: 100.0,
+                limits: [None, None],
+            },
+        };
+        first.set_values(vec![(key(1), [change].into())]);
+        Book::end(root);
+        Book::read(root)
+            .calibrate(vec![(key(0), size([2.0, 2.0]))])
+            .unwrap();
+
+        // What is left over from before reads the old size, and writes nothing.
+        assert!(Arc::ptr_eq(&first, &Book::open(root)));
+        assert!(first.calibrate(vec![(key(5), size([9.0, 9.0]))]).is_err());
+        let second = Book::begin(root);
+        assert_eq!(second.calibration(&key(0)), size([2.0, 2.0]));
+        assert_eq!(second.values(&key(1)).len(), 1);
+        assert!(first.calibrate(vec![(key(5), size([9.0, 9.0]))]).is_err());
+        second.calibrate(vec![(key(1), size([3.0, 3.0]))]).unwrap();
+        let file = Book::read(root);
+        assert_eq!(file.calibration(&key(0)), size([2.0, 2.0]));
+        assert_eq!(file.calibration(&key(1)), size([3.0, 3.0]));
+        assert_eq!(file.calibration(&key(5)), None);
     }
 
     #[test]

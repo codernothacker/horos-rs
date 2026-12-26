@@ -16,7 +16,7 @@ use crate::mpr::look::{
     CLUTS, Look, SavedLook, first_opacity, is_pet_over_ct, no_suv, opacity_text, short_notes,
     unit_of,
 };
-use crate::viewer::fusion::other_patient;
+use crate::viewer::fusion::{PATIENTS, other_patient};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use viewer_engine::Refusal;
@@ -279,8 +279,6 @@ impl Scene {
     }
 }
 
-const PATIENTS: &str = "The two series are of different patients.";
-
 impl Window {
     /// Series that may be laid over this one: only those of the same patient.
     pub fn candidates(&self) -> Vec<(SeriesId, String)> {
@@ -321,7 +319,7 @@ impl Window {
         if wanted != request {
             return false;
         }
-        let patient = |s: &Option<Study>| s.as_ref().map(|s| s.row.patient);
+        let patient = |s: &Option<Study>| s.as_ref().map(|s| s.row.patient_in_files);
         self.adding = match found.take() {
             None => Adding::Nothing,
             Some(Err(e)) => Adding::Failed(e, Some(series)),

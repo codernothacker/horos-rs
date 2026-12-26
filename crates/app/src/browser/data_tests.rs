@@ -101,6 +101,27 @@ fn a_question_about_studies_that_changed_merges_nothing() {
     );
 }
 
+/// The parts of a study go on saying whose files they are, also when the patients were joined.
+#[test]
+fn a_part_of_a_joined_patient_is_still_marked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    let ids: Vec<StudyId> = (0..2).map(|i| study(&mut p, i)).collect();
+    let lib = library(&mut p);
+    let patient = |s: &StudyId| lib.spellings(*s).unwrap()[0].patient;
+    let patients: Vec<_> = ids.iter().map(patient).collect();
+    lib.join_patients(&patients).unwrap();
+    lib.merge_studies(ids[0], &[ids[1]]).unwrap();
+    app(&mut p).request(crate::feature::Request::LibraryChanged);
+    until(&mut p, "one study", |a| a.browser.total() == Some(1));
+    select(&mut p, &[0]);
+    app(&mut p).browser.show_merged();
+    idle(&mut p);
+    p.run_steps(3);
+    let id = lib.separate_study(ids[1]).unwrap().unwrap().patient_id;
+    p.get_by_label_contains(&format!("its files say otherwise: ID {id}"));
+}
+
 /// Regions on a merged study are kept with the study of their images, so they are still
 /// there when it is taken apart.
 #[test]
@@ -278,6 +299,169 @@ fn raw_data_with_a_look_at_it_first() {
     let said = derived.element_by_name("PositionReferenceIndicator");
     let said = said.unwrap().to_str().unwrap();
     assert_eq!(said, viewer_dicom_core::SIDES_UNKNOWN);
+}
+
+/// Files of `viewer-formats`, made by other programs.
+fn example(name: &str) -> std::path::PathBuf {
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    data.join("../formats/tests/data").join(name)
+}
+
+fn formats(p: &mut Program) -> &mut super::formats::FormatsDialog {
+    app(p).browser.formats_dialog().unwrap()
+}
+
+fn formats_ready(p: &mut Program) {
+    until(p, "the files are open", |a| a.browser.formats_settled());
+    p.run_steps(3);
+}
+
+fn named(p: &mut Program, name: &str) -> viewer_library::StudyRow {
+    let all = total(p);
+    let mut rows = (0..all).filter_map(|i| app(p).browser.row(i).cloned());
+    rows.find(|r| r.patient_name == name).unwrap()
+}
+
+#[test]
+fn pictures_a_document_and_a_volume_after_a_person_said_whose_they_are() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    let pdf = folder.path().join("letter.pdf");
+    std::fs::write(&pdf, "%PDF-1.4\n%%EOF\n").unwrap();
+    let text = folder.path().join("notes.png");
+    std::fs::write(&text, "this is no picture at all").unwrap();
+    // As if they were dropped on the window. The DICOM file among them goes its usual way.
+    let dicom = folder.path().join("really.jpg");
+    let known = library(&mut p).study_files(study(&mut p, 0));
+    std::fs::copy(&known.unwrap()[0].path, &dicom).unwrap();
+    let files = ["pages.tif", "way-6.jpg", "axial.nii"].map(example);
+    let files = [&files[..], &[pdf.clone(), text, dicom]].concat();
+    app(&mut p).import_at_start(files, false);
+    formats_ready(&mut p);
+    p.get_by_label("Import Pictures, PDF or NIfTI");
+    p.get_by_label_contains("1 file cannot be used");
+    p.get_by_label_contains("TIFF, 4 pages");
+    p.get_by_label_contains("NIfTI, 5 × 4 × 3");
+    // Neither the file nor its name says who the patient is.
+    let dialog = formats(&mut p);
+    let empty = [&dialog.name, &dialog.id, &dialog.birth_date, &dialog.date];
+    assert!(empty.iter().all(|t| t.is_empty()));
+    p.get_by_label("The name of the patient is missing.");
+    assert!(!enabled(&p, "Import 4 files"));
+    formats(&mut p).name = "Example^Formats".into();
+    p.run_steps(2);
+    p.get_by_label_contains("Without a patient ID");
+    formats(&mut p).birth_date = "1970-02-31".into();
+    p.run_steps(2);
+    p.get_by_label_contains("The date of birth is not complete");
+    assert!(!enabled(&p, "Import 4 files"));
+    let dialog = formats(&mut p);
+    (dialog.birth_date, dialog.id) = ("1970-02-28".into(), "F-1".into());
+    assert!(dialog.show("axial.nii", 2));
+    formats_ready(&mut p);
+    p.get_by_label("Preview");
+    p.get_by_label_contains("Position in the scanner");
+    click(&mut p, "Import 4 files");
+    all_in(&mut p, 2);
+    let row = named(&mut p, "Example^Formats");
+    // A document, a volume, and pictures of three sizes, which the library keeps apart.
+    assert_eq!((row.image_count, row.series_count), (9, 5));
+    assert_eq!(
+        (row.patient_id.as_str(), row.study_date.as_str()),
+        ("F-1", "")
+    );
+    until(&mut p, "nothing is left", |_| incoming(folder.path()) == 0);
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"%PDF-1.4\n%%EOF\n");
+}
+
+#[test]
+fn more_files_for_a_study_that_is_there() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    select(&mut p, &[1]);
+    let before = app(&mut p).browser.row(1).unwrap().clone();
+    let there = files(&folder.path().join("library"));
+    app(&mut p)
+        .browser
+        .open_formats(vec![example("two-places.nii")]);
+    formats_ready(&mut p);
+    // A new study is the start, so that nothing gets to a patient by chance.
+    assert!(!enabled(&p, "Import 1 file"));
+    click(&mut p, "The selected study");
+    p.get_by_label(&super::words::study(&before));
+    p.get_by_label("The file has two positions. Choose one:");
+    click(&mut p, "In the MNI 152 atlas (sform)");
+    formats_ready(&mut p);
+    click(&mut p, "Import 1 file");
+    let all = u64::from(before.image_count) + 3;
+    let lib = library(&mut p);
+    until(&mut p, "the images are there", |_| {
+        let row = lib.study(before.id).unwrap().unwrap();
+        u64::from(row.image_count) == all
+    });
+    idle(&mut p);
+    assert_eq!(total(&mut p), 3);
+    let after = library(&mut p).study(before.id).unwrap().unwrap();
+    let who = |r: &viewer_library::StudyRow| {
+        [
+            &r.patient_name,
+            &r.patient_id,
+            &r.patient_birth_date,
+            &r.study_date,
+        ]
+        .map(Clone::clone)
+    };
+    assert_eq!((who(&after), after.patient), (who(&before), before.patient));
+    assert_eq!(
+        (after.series_count, after.conflict_count),
+        (before.series_count + 1, 0)
+    );
+    // Its own files are the same as before.
+    let now = files(&folder.path().join("library"));
+    assert!(there.iter().all(|f| now.contains(f)));
+}
+
+/// A folder with other things than images: they are named, and nothing is made of them until
+/// somebody has filled in the form.
+#[test]
+fn what_a_folder_has_besides_dicom_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    app(&mut p).report = None;
+    let more = folder.path().join("more/inside");
+    std::fs::create_dir_all(&more).unwrap();
+    for (name, bytes) in [
+        ("a.JPG", &b"a"[..]),
+        ("b.png", b"b"),
+        ("c.pdf", b"%PDF-1.4\n%%EOF\n"),
+        ("notes.txt", b"d"),
+    ] {
+        std::fs::write(more.join(name), bytes).unwrap();
+    }
+    std::fs::copy(example("two-places.nii"), more.join("e.nii")).unwrap();
+    let before = files(&folder.path().join("library"));
+    app(&mut p).import(vec![folder.path().join("more")]);
+    until(&mut p, "report", |a| a.report.is_some());
+    let report = app(&mut p).report.as_ref().unwrap();
+    assert_eq!(report.summary.not_dicom, 5);
+    let text = report.others.text().unwrap();
+    assert_eq!(text, "2 pictures, 1 PDF, 1 NIfTI volume");
+    p.get_by_label_contains("Left out: 2 pictures, 1 PDF, 1 NIfTI volume.");
+    assert!(!app(&mut p).browser.asks());
+    click(&mut p, "Say whose they are\u{2026}");
+    formats_ready(&mut p);
+    assert!(app(&mut p).report.is_none());
+    for name in ["a.JPG", "b.png", "c.pdf", "e.nii"] {
+        assert!(
+            p.query_all_by_label_contains(name).next().is_some(),
+            "{name}"
+        );
+    }
+    assert!(p.query_by_label_contains("notes.txt").is_none());
+    click(&mut p, "Cancel");
+    idle(&mut p);
+    assert_eq!(total(&mut p), 1);
+    assert_eq!(files(&folder.path().join("library")), before);
 }
 
 /// The whole way: raw data, copies without the patient, and the letters on their images.
@@ -465,7 +649,11 @@ fn where_a_user_of_horos_looks() {
     open_menu(&mut p, "File");
     entry_with_menu(&mut p, "Import");
     p.run_steps(4);
-    for name in ["Import Raw Data…", "Import from URL…"] {
+    for name in [
+        "Import Pictures, PDF or NIfTI…",
+        "Import Raw Data…",
+        "Import from URL…",
+    ] {
         p.get_by_label(name);
     }
     entry_with_menu(&mut p, "Selected Exam");

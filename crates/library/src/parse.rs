@@ -9,6 +9,7 @@ use viewer_dicom_core::dicom_object::{InMemDicomObject, Tag};
 use viewer_dicom_core::{DicomError, DicomFile};
 use viewer_types::PlaneGeometry;
 
+use crate::comment::{CommentRule, Made};
 use crate::grouping::{self, Group, Placed, Traits};
 use crate::import::FileProblem;
 use crate::text;
@@ -57,6 +58,8 @@ pub(crate) struct Parsed {
     pub plane: Option<PlaneGeometry>,
     /// Display order of the frames when it is not the order in the file.
     pub frame_order: Option<Vec<u32>>,
+    /// For the study and the series, see comment.rs.
+    pub comment: Made,
 }
 
 impl Parsed {
@@ -111,11 +114,16 @@ pub(crate) fn problem(e: &DicomError) -> FileProblem {
 }
 
 pub(crate) fn parse(path: &Path) -> Result<Parsed, FileProblem> {
-    // A fault in a parser must not end the import.
-    std::panic::catch_unwind(|| parse_file(path)).unwrap_or(Err(FileProblem::Damaged))
+    parse_with(path, &CommentRule::default())
 }
 
-fn parse_file(path: &Path) -> Result<Parsed, FileProblem> {
+/// With the comments that the rule wants.
+pub(crate) fn parse_with(path: &Path, rule: &CommentRule) -> Result<Parsed, FileProblem> {
+    // A fault in a parser must not end the import.
+    std::panic::catch_unwind(|| parse_file(path, rule)).unwrap_or(Err(FileProblem::Damaged))
+}
+
+fn parse_file(path: &Path, rule: &CommentRule) -> Result<Parsed, FileProblem> {
     let file = DicomFile::open(path).map_err(|e| problem(&e))?;
     let (meta, set) = (file.metadata(), file.data_set());
     let image = match file.image() {
@@ -194,6 +202,7 @@ fn parse_file(path: &Path) -> Result<Parsed, FileProblem> {
         columns: image.map_or(0, |i| i.columns),
         plane: (frames > 0).then(|| geometry(0)).flatten(),
         frame_order,
+        comment: rule.comment(|tag| value(set, tag)),
     })
 }
 

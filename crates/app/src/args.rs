@@ -29,8 +29,8 @@ Tests:
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
                      measure, pacs, network, share, serve, mpr, combine, tools, volume3d, fly, cpr,
                      print, media, report, migrate, metadata, movie, video, home, data,
-                     plugins, output, arrange or phases. Each has its own data, see
-                     examples/make_test_data.
+                     formats, databases, settings, persons, plugins, output, arrange or phases.
+                     Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
   --flow-screens     with --flow, also save the windows as they are on the screen, with
@@ -107,6 +107,11 @@ pub enum FlowPart {
     Serve,
     /// What changes how studies and files are kept, and other ways into the library.
     Data,
+    /// Pictures, documents and volumes that are no DICOM files.
+    Formats,
+    Databases,
+    Settings,
+    Persons,
     Plugins,
     /// Film on DICOM printers, raw data and the list as text.
     Output,
@@ -278,6 +283,10 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "images" => FlowPart::Images,
                         "home" => FlowPart::Home,
                         "data" => FlowPart::Data,
+                        "formats" => FlowPart::Formats,
+                        "databases" => FlowPart::Databases,
+                        "settings" => FlowPart::Settings,
+                        "persons" => FlowPart::Persons,
                         "plugins" => FlowPart::Plugins,
                         "output" => FlowPart::Output,
                         "arrange" => FlowPart::Arrange,

@@ -221,14 +221,9 @@ fn register(settings: &Settings, library: &Library) -> Vec<(&'static str, Owner)
         let owner = |on| if on { Owner::Ours } else { Owner::Nobody };
         return SCHEMES.into_iter().zip(wanted.map(owner)).collect();
     }
-    let usual = crate::settings::default_library().and_then(|f| {
-        let same = f.canonicalize();
-        same.map_err(|_| String::new())
-    });
-    let root = library.root().to_owned();
-    let usual = usual.is_ok_and(|u| root.canonicalize().is_ok_and(|r| r == u));
+    // Always with its library: without one the program begins with the one that was open last.
     let program = std::env::current_exe().ok();
-    let command = program.and_then(|p| links::command(&p, (!usual).then_some(root.as_path())));
+    let command = program.and_then(|p| links::command(&p, Some(library.root())));
     let set = |(scheme, on): (&'static str, bool)| {
         let command = command.as_deref().filter(|_| on);
         (scheme, links::set(scheme, command))
@@ -406,6 +401,12 @@ impl Feature for Control {
         if self.page.ui(ui, cx) {
             self.save(cx);
         }
+    }
+
+    fn serves(&self) -> Option<String> {
+        let server = self.server.as_ref()?;
+        let port = server.address().port();
+        Some(format!("Calls of other programs on port {port}"))
     }
 
     fn settled(&self) -> bool {

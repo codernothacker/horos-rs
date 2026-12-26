@@ -254,6 +254,9 @@ impl FilterForm {
             flag(ui, "Has key images", &mut f.has_key_images);
             flag(ui, "Locked", &mut f.locked);
         });
+        if with_text {
+            sounds_box(ui, &mut self.plain.sounds_alike);
+        }
         if let Err(problem) = self.read() {
             ui.colored_label(theme::ERROR, problem);
         }
@@ -298,8 +301,14 @@ impl FilterForm {
     }
 }
 
+pub fn sounds_box(ui: &mut Ui, on: &mut bool) -> Response {
+    let hint = "Meier finds Mayer and Maier too. For names in Latin letters.";
+    ui.checkbox(on, "Also patient names that sound alike")
+        .on_hover_text(hint)
+}
+
 /// `YYYYMMDD` from this or from `YYYY-MM-DD`.
-fn day(text: &str) -> Result<Option<String>, String> {
+pub fn day(text: &str) -> Result<Option<String>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -360,6 +369,7 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
         has_comment,
         has_key_images,
         locked,
+        sounds_alike,
     } = f;
     let mut all = Vec::new();
     for (field, name, value) in [
@@ -371,7 +381,9 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
         (Field::Comment, "Comment", comment),
     ] {
         if !value.trim().is_empty() {
-            all.push((field, format!("{name}: {}", value.trim())));
+            let sounds = *sounds_alike && matches!(field, Field::Text | Field::Name);
+            let more = if sounds { " or a name like it" } else { "" };
+            all.push((field, format!("{name}: {}{more}", value.trim())));
         }
     }
     if !modalities.is_empty() {
@@ -654,7 +666,23 @@ mod tests {
             has_comment: Some(true),
             has_key_images: Some(false),
             locked: Some(true),
+            sounds_alike: false,
         }
+    }
+
+    #[test]
+    fn names_that_sound_alike_are_said_where_they_count() {
+        let filter = StudyFilter {
+            sounds_alike: true,
+            ..full()
+        };
+        let all = conditions(&filter);
+        let words: Vec<_> = all.iter().map(|c| &c.1).collect();
+        let said = words.iter().filter(|w| w.contains("or a name like it"));
+        assert_eq!(said.count(), 2);
+        assert!(words[2].ends_with(": c"), "{words:?}");
+        // The form of an album does not lose it.
+        assert_eq!(FilterForm::from(&filter).read(), Ok(filter));
     }
 
     #[test]

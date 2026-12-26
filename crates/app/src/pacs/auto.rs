@@ -314,6 +314,11 @@ impl Auto {
         self.all.iter().map(|s| s.state.new).sum()
     }
 
+    /// Searches that begin on their own.
+    pub fn repeating(&self) -> usize {
+        self.all.iter().filter(|s| s.state.next.is_some()).count()
+    }
+
     pub fn is_running(&self) -> bool {
         self.all.iter().any(|s| s.state.running)
     }

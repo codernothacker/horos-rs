@@ -6,6 +6,7 @@
 //! library.lock          held while the library is open
 //! library.state         number of changes, see health.rs
 //! library.merges        which studies are merged, see merge.rs
+//! library.patients      which patients are one person, see person.rs
 //! replaced/             databases that were made again, see rebuild.rs
 //! files/<shard>/<id>.dcm    copies made by the library
 //! thumbs/<shard>/<id>-<frame>.v2.png
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
 use crate::backup::{self, Upgraded};
+use crate::comment::CommentRule;
 use crate::error::{Error, Result, is_disk_full};
 use crate::fs::{FileSystem, ReadOnly};
 use crate::health::{self, DATABASE, Loss, Record};
@@ -36,7 +38,7 @@ use crate::model::*;
 use crate::parse::Parsed;
 use crate::store::{self, Existing, Stored, Touched};
 use crate::text::file_name;
-use crate::{compare, conflict, content, merge, parse, rebuild, schema};
+use crate::{compare, conflict, content, merge, parse, person, rebuild, schema, sound};
 
 /// Ids written to the journal at once, to save a commit per file.
 const RESERVE: usize = 64;
@@ -222,6 +224,7 @@ pub(crate) struct Inner {
     /// not take the same file.
     claims: Mutex<HashSet<PathBuf>>,
     held: Mutex<Held>,
+    comments: Mutex<Arc<CommentRule>>,
     /// Last, so that it is released after the database is closed.
     _lock: Lock,
 }
@@ -365,11 +368,13 @@ impl Inner {
             }
             (path, db, fs)
         };
+        sound::register(&db)?;
         let changes = health::changes(&db)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let reader = Connection::open_with_flags(&path, flags)?;
         reader.busy_timeout(std::time::Duration::from_secs(5))?;
         reader.set_prepared_statement_cache_capacity(64);
+        sound::register(&reader)?;
         let record = if loss.is_none() {
             Record::open(&root)
         } else {
@@ -386,16 +391,26 @@ impl Inner {
             ids: Mutex::default(),
             claims: Mutex::default(),
             held: Mutex::default(),
+            comments: Mutex::default(),
             _lock: held,
         };
         if library.loss.is_none() {
             lock(&library.record).write(changes);
             library.recover()?;
             merge::note(&library);
+            person::note(&library);
             // So that a database that is new or was upgraded does not depend on its log.
             library.checkpoint();
         }
         Ok(library)
+    }
+
+    pub fn comments(&self) -> Arc<CommentRule> {
+        Arc::clone(&lock(&self.comments))
+    }
+
+    pub fn set_comments(&self, rule: CommentRule) {
+        *lock(&self.comments) = Arc::new(rule);
     }
 
     /// Clean up after a crash. Nobody else uses the library yet.
@@ -801,7 +816,7 @@ impl Inner {
     pub fn prepare(&self, source: &Path, mode: Mode, min_free: u64) -> Result<Step, Refusal> {
         let file_error = |e: io::Error| Refusal::File(FileProblem::Io(e.kind()));
         let stamp = Stamp::of(source).map_err(file_error)?;
-        let file = Box::new(parse::parse(source).map_err(Refusal::File)?);
+        let file = Box::new(parse::parse_with(source, &self.comments()).map_err(Refusal::File)?);
         let known = store::find_image(&self.read(), &file)?;
         let mut in_place = mode == Mode::Index;
         let target = match known {

@@ -35,6 +35,11 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// None waits or runs.
+    pub fn is_empty(&self) -> bool {
+        lock(&self.waiting).is_empty() && self.turn.try_lock().is_ok()
+    }
+
     /// Runs the one that has waited longest. Each thread does this once, so nobody is left.
     fn next(&self, library: &Library) -> Done {
         let _turn = lock(&self.turn);
@@ -102,6 +107,13 @@ pub enum Done {
         study: StudyId,
         result: std::result::Result<(), String>,
     },
+    /// For the question whether patients are one.
+    Persons {
+        ticket: u64,
+        result: std::result::Result<super::persons::Persons, String>,
+    },
+    /// Patients are one now, or alone again, or why not.
+    Joined(std::result::Result<(), String>),
     /// Files were compressed or decompressed, or why not.
     Packed(std::result::Result<RecodeReport<Unsuitable>, String>),
     /// What a file with albums would add. `None` when none was chosen.
@@ -112,6 +124,14 @@ pub enum Done {
     ListSaved(Option<std::result::Result<usize, String>>),
     /// To be imported as raw data.
     RawFile(Option<PathBuf>),
+    /// To be imported as files that are no DICOM files.
+    FormatsFiles(Vec<PathBuf>),
+    /// How many were asked for, and what is in them.
+    FormatsOpened(usize, super::formats::Opened),
+    /// What the files of the selected study say about it.
+    FormatsStudy(StudyId, Box<super::formats::Said>),
+    /// `None` when another one is wanted meanwhile.
+    FormatsPicture(Option<std::result::Result<RawPreview, String>>),
     RawPicture(std::result::Result<RawPreview, String>),
     /// See [`super::incoming`].
     CameIn(Option<std::result::Result<PathBuf, String>>),
@@ -359,6 +379,14 @@ impl Browser {
                 }
             }
             Done::Merged { study, result } => self.merged_now(study, result),
+            Done::Persons { ticket, result } => {
+                if ticket == self.ticket
+                    && let Some(Dialog::Persons(p)) = &mut self.dialog
+                {
+                    p.arrived(result);
+                }
+            }
+            Done::Joined(result) => self.joined_now(result),
             Done::Packed(report) => self.packed(report),
             Done::AlbumsRead(coming) => self.albums_read(coming),
             Done::AlbumsSaved(done) => self.albums_saved(done),
@@ -372,6 +400,10 @@ impl Browser {
                 );
             }
             Done::RawPicture(picture) => self.raw_picture = Some(picture),
+            Done::FormatsFiles(paths) => self.open_formats(paths),
+            Done::FormatsOpened(asked, opened) => self.formats_opened(asked, opened),
+            Done::FormatsStudy(study, said) => self.formats_study(study, *said),
+            Done::FormatsPicture(picture) => self.formats_picture = Some(picture),
             Done::CameIn(result) => self.came_in(result),
             Done::Paper(None) => {}
             Done::PaperAsked => self.say(crate::shell::ASKS, false),

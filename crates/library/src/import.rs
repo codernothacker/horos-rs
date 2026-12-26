@@ -123,8 +123,9 @@ pub enum ImportEvent {
     /// after they were recorded. Duplicates, conflicts and restored files are
     /// not in it.
     Imported(Vec<(ImageId, StudyId)>),
-    /// Files in a folder that are not DICOM are only counted, not reported.
     FileFailed(FileIssue),
+    /// A file in a folder that is not DICOM. That is no fault, and it is only left out.
+    LeftOut(FileIssue),
     /// A file differs from the one with its SOP Instance UID that is already
     /// in the study. Both are kept, see [`crate::Library::conflicts`].
     Conflict {

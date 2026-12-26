@@ -99,6 +99,22 @@ impl Browser {
                         self.show_album(None);
                     }
                     shown.on_hover_text("The library on this computer");
+                    for other in &cx.databases {
+                        let name = other.name();
+                        let row = Row {
+                            text: &name,
+                            spoken: format!("Database {name}"),
+                            count: None,
+                            on: false,
+                            bold: false,
+                        };
+                        let shown = row.ui(ui, &super::icons::Drive);
+                        if shown.clicked() {
+                            let folder = Some(other.folder.clone());
+                            cx.requests.push(Request::Databases(folder));
+                        }
+                        shown.on_hover_text(other.folder.to_string_lossy());
+                    }
                     for source in &cx.sources.clone() {
                         self.node_row(ui, source, cx);
                     }

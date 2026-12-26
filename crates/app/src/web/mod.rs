@@ -304,6 +304,15 @@ impl Feature for Web {
         }
     }
 
+    fn serves(&self) -> Option<String> {
+        match self.state()? {
+            WebState::Running { address, .. } => {
+                Some(format!("The web server on port {}", address.port()))
+            }
+            _ => None,
+        }
+    }
+
     fn settled(&self) -> bool {
         self.failed.is_some() || self.desk.as_ref().is_none_or(|d| d.page.settled())
     }

@@ -109,6 +109,16 @@ impl Settings {
         self.set(action, &keys);
     }
 
+    /// Without what no function of this version has, and what cannot be used.
+    pub fn only_known(&mut self) {
+        let known = actions().iter().filter_map(|a| Some((a, self.of(a)?)));
+        let known: Vec<_> = known.collect();
+        self.0.clear();
+        for (action, keys) in known {
+            self.set(action, &keys);
+        }
+    }
+
     pub fn all_as_usual(&mut self) {
         for action in actions() {
             self.0.remove(action.id);

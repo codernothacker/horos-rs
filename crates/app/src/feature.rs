@@ -138,6 +138,12 @@ pub trait Feature {
         None
     }
 
+    /// What it does for others, or again and again, while this library is open: such as "The web
+    /// server on port 8080". It ends when the user opens another one.
+    fn serves(&self) -> Option<String> {
+        None
+    }
+
     /// Nothing that a tab shows is on its way any more. For `--flow` and tests.
     fn settled(&self) -> bool {
         true

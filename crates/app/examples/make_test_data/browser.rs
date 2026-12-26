@@ -46,6 +46,68 @@ pub fn make_conflicts(folder: &Path) -> std::io::Result<usize> {
     Ok(files.count)
 }
 
+/// One woman with three spellings, somebody of her name who is another one, and a man. The files
+/// name the part of the body and the room.
+pub fn make_persons(folder: &Path) -> std::io::Result<usize> {
+    let all = [
+        (
+            "Meier^Hanna",
+            "EX-501",
+            "19610517",
+            "F",
+            "20240312",
+            "CT chest",
+            "CHEST",
+        ),
+        (
+            "Maier^Hanna",
+            "EX-501",
+            "19610517",
+            "F",
+            "20230120",
+            "CT abdomen",
+            "ABDOMEN",
+        ),
+        (
+            "Meyer^Hanna",
+            "OLD-77",
+            "19610517",
+            "F",
+            "20191104",
+            "CT chest",
+            "CHEST",
+        ),
+        (
+            "Meier^Hanna",
+            "EX-733",
+            "19880902",
+            "F",
+            "20240110",
+            "CT head",
+            "HEAD",
+        ),
+        (
+            "Berger^Otto",
+            "EX-120",
+            "19500101",
+            "M",
+            "20240201",
+            "CT spine",
+            "SPINE",
+        ),
+    ];
+    let mut files = Files::new(folder);
+    for (n, (name, id, birth, sex, date, study, part)) in (1..).zip(all) {
+        let image = small(n, &n.to_string())
+            .patient(name, id, birth, sex)
+            .study(date, study)
+            .set(0x0018, 0x0015, "CS", part)
+            .set(0x0008, 0x1010, "SH", "ROOM 2");
+        files.write(&format!("{n}.dcm"), image.bytes(EXPLICIT))?;
+    }
+    Ok(files.count)
+}
+
 /// A study with one small image that shows this text.
 fn small(n: u32, text: &str) -> Dicom {
     let mut c = Canvas::new(64, 64, 0.0);

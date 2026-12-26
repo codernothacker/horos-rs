@@ -4,6 +4,7 @@
 use super::link::{in_short, most_important};
 use super::{StudyView, SyncBy, ViewId, ViewRequest};
 use crate::app::App;
+use crate::browser::Request;
 use crate::testing::make_test_data::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files};
 use crate::testing::make_test_data::phases as data;
 use crate::testing::*;
@@ -11,7 +12,7 @@ use crate::tests::close_main_window;
 use eframe::egui::{Event, Key};
 use egui_kittest::kittest::Queryable;
 use std::path::Path;
-use viewer_library::{StudyId, StudyRow};
+use viewer_library::{Library, StudyId, StudyQuery, StudyRow};
 
 const SERIES: &str = "Of the series";
 
@@ -182,6 +183,49 @@ fn the_program_waits_for_comments_that_are_not_saved() {
     press(&mut p, "Save");
     until(&mut p, "saved", |a| !view(a).unwrap().is_leaving());
     assert_eq!(of_series(&mut p, study), SERIES);
+}
+
+/// The comments go into the database that they were typed for, or nowhere.
+#[test]
+fn another_database_waits_for_comments_that_are_not_saved() {
+    for saved in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let second = folder.path().join("Second");
+        drop(Library::open(&second).unwrap());
+        let (mut p, id, study) = program(folder.path());
+        let root = app(&mut p).library().unwrap().root().to_owned();
+        typed(&mut p, id);
+        refuse(folder.path());
+        let request = Request::Databases(Some(second.clone()));
+        app(&mut p).browser_request(request);
+        until(&mut p, "an answer", |a| a.databases.is_settled());
+        app(&mut p).agree_to_change();
+        p.run_steps(5);
+        let still = |p: &mut Program| app(p).library().unwrap().root() == root;
+        assert!(still(&mut p) && view(app(&mut p)).unwrap().asks());
+        assert!(is_shown(&p, "The comments are not saved"));
+        assert!(!is_shown(&p, "Do not close"));
+        if saved {
+            press(&mut p, "Save");
+            is_refused(&mut p);
+            assert!(still(&mut p));
+            accept(folder.path());
+            press(&mut p, "Try again");
+        } else {
+            press(&mut p, "Close without saving");
+        }
+        until(&mut p, "the other database", |a| {
+            a.library_open() && a.library().unwrap().root() != root
+        });
+        let other = app(&mut p).library().unwrap().clone();
+        assert!(view(app(&mut p)).is_none());
+        assert_eq!(other.studies(&StudyQuery::default()).unwrap().total, 0);
+        let first = Library::open_within(&root, std::time::Duration::from_secs(20)).unwrap();
+        let wanted = if saved { ("First", SERIES) } else { ("", "") };
+        let series = first.series(study).unwrap()[0].comment.clone();
+        let of_study = first.study(study).unwrap().unwrap().comment;
+        assert_eq!((of_study.as_str(), series.as_str()), wanted);
+    }
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! The bar above the list, with the tools of Horos in its order, and the filters.
 
-use super::filter::{conditions, modality_choices, modality_text, removable};
+use super::filter::{conditions, modality_choices, modality_text, removable, sounds_box};
 use super::tool_icons::Icon;
-use super::{Browser, BrowserContext, Request, icons, split};
+use super::{Browser, BrowserContext, Request, Settings, icons, split};
 use crate::feature::{self, Command, FeatureTab, Kind};
 use crate::look::{self, Size, Weight, widgets};
 use crate::theme;
@@ -122,29 +122,30 @@ impl Browser {
                     let whole = ui.available_width();
                     widgets::card(ui, |ui| {
                         ui.set_width(whole - 36.0);
-                        self.filter_fields(ui);
+                        self.filter_fields(ui, cx.settings);
                     });
                 }
                 self.active_filters(ui);
             });
     }
 
-    fn filter_fields(&mut self, ui: &mut Ui) {
+    fn filter_fields(&mut self, ui: &mut Ui, settings: &mut Settings) {
         let overview = Arc::clone(&self.overview);
         if self.form.ui(ui, &overview.modalities, false) {
             self.apply_filter();
         }
+        sounds_box(ui, &mut settings.sounds_alike);
     }
 
     /// The fields above the patients, while they are wanted.
-    pub(super) fn filter_bar(&mut self, ui: &mut Ui) {
+    pub(super) fn filter_bar(&mut self, ui: &mut Ui, settings: &mut Settings) {
         if !self.show_filters {
             return;
         }
         egui::Panel::top("filter-fields")
             .frame(toolbar::frame(false))
             .show_separator_line(true)
-            .show(ui, |ui| self.filter_fields(ui));
+            .show(ui, |ui| self.filter_fields(ui, settings));
     }
 
     fn tool(&mut self, ui: &mut Ui, tool: Tool, cx: &mut BrowserContext) {
@@ -459,7 +460,7 @@ impl Browser {
 
     /// Every condition that keeps studies out of the list.
     pub(super) fn active_filters(&mut self, ui: &mut Ui) {
-        let active = conditions(&self.query.filter);
+        let active = conditions(&self.active_filter());
         let album = self.query.album.map(|id| {
             let album = self.overview.album(id);
             album.map_or_else(String::new, |a| a.name.clone())

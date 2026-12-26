@@ -13,6 +13,7 @@ mod decide;
 mod delete;
 pub mod dialog;
 pub mod filter;
+pub mod formats;
 mod history;
 mod icons;
 mod importing;
@@ -29,6 +30,7 @@ mod papers;
 mod patients;
 #[cfg(test)]
 mod patients_tests;
+mod persons;
 mod raw;
 mod selection;
 mod settings;
@@ -45,12 +47,12 @@ pub mod words;
 mod work;
 
 pub use card::series_thumbnail;
-pub use importing::{Importing, Report};
+pub use importing::{Importing, Report, Wish};
 pub use papers::Papers;
 #[cfg(test)]
 pub use papers::copy_to;
 pub use patients::View;
-pub use settings::{Clean, Settings};
+pub use settings::{COMMENT_FIELDS, Clean, Comments, Settings};
 pub use side::{Activity, Source};
 pub use table::more_columns;
 pub use thumbnails::Thumbnails;
@@ -79,8 +81,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use table::{Reach, Reveal};
 use viewer_library::{
-    AlbumId, FrameEntry, PatientDifference, SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery,
-    StudyRow, StudySort,
+    AlbumId, FrameEntry, PatientDifference, SeriesId, SeriesRow, StudyFilter, StudyId, StudyPage,
+    StudyQuery, StudyRow, StudySort,
 };
 use work::{Changes, Done, Job, Overview};
 
@@ -103,6 +105,9 @@ pub enum Request {
     /// A folder of [`incoming`].
     Import(PathBuf),
     CancelImport,
+    /// Opens another database, or shows the list of them.
+    Databases(Option<PathBuf>),
+    Settings,
     /// Shows the menu bar, or hides it.
     ShowMenu,
     Open {
@@ -166,6 +171,8 @@ pub struct BrowserContext<'a> {
     pub viewer: &'a viewer::Settings,
     pub gfx: Option<&'a Arc<Gfx>>,
     pub library_name: String,
+    /// The other ones that the user has.
+    pub databases: Vec<crate::databases::Known>,
     /// Where studies can come from and go to.
     pub sources: Vec<Source>,
     pub activity: Vec<Activity>,
@@ -198,6 +205,8 @@ struct Note {
 }
 
 pub struct Browser {
+    /// See [`Settings::sounds_alike`].
+    sounds: bool,
     query: StudyQuery,
     /// The fields behind the filter of `query`. An unfinished date is only here.
     form: FilterForm,
@@ -261,6 +270,9 @@ pub struct Browser {
     incoming: Option<incoming::Incoming>,
     /// For the open dialog.
     raw_picture: Option<Result<viewer_dicom_core::RawPreview, String>>,
+    formats_picture: Option<Option<Result<viewer_dicom_core::RawPreview, String>>>,
+    /// Files that are no DICOM files, until the open question is answered.
+    formats_wait: Vec<PathBuf>,
     jobs: Vec<Job>,
     changes: Changes,
     running: usize,
@@ -335,6 +347,8 @@ impl Browser {
             packing: None,
             incoming: None,
             raw_picture: None,
+            formats_picture: None,
+            formats_wait: Vec::new(),
             jobs: Vec::new(),
             changes: Changes::default(),
             running: 0,
@@ -351,6 +365,7 @@ impl Browser {
             page_seen: false,
             covered: Vec::new(),
             to_selection: false,
+            sounds: false,
         }
     }
 
@@ -358,7 +373,27 @@ impl Browser {
     pub fn use_settings(&mut self, settings: &Settings) {
         (self.query.sort, self.query.descending) = (settings.sort, settings.descending);
         self.view = settings.view;
+        self.sounds = settings.sounds_alike;
         self.read_again(Again::Order);
+    }
+
+    /// Names that sound alike are found too from now on, or no longer.
+    fn use_sounds(&mut self, sounds: bool) {
+        if std::mem::replace(&mut self.sounds, sounds) != sounds && self.asks_for_name() {
+            self.read_again(Again::Filter);
+        }
+    }
+
+    fn asks_for_name(&self) -> bool {
+        let f = &self.query.filter;
+        !(f.text.trim().is_empty() && f.patient_name.trim().is_empty())
+    }
+
+    /// What the list is filtered by, with names that sound alike when the user wants them.
+    pub(super) fn active_filter(&self) -> StudyFilter {
+        let mut filter = self.query.filter.clone();
+        filter.sounds_alike |= self.sounds && self.asks_for_name();
+        filter
     }
 
     // Commands, used by the widgets, the tests and `--flow`.
@@ -499,6 +534,30 @@ impl Browser {
     }
 
     /// Nothing is being read or changed.
+    /// Work that changes the library, or brings files into it, has not ended.
+    pub fn is_changing(&self) -> bool {
+        !self.jobs.is_empty()
+            || self.deleting.is_some()
+            || self.packing.is_some()
+            || self.incoming.is_some()
+            || !self.changes.is_empty()
+    }
+
+    /// Another database is opened: what can be stopped halfway stops.
+    pub fn stop_for_good(&mut self) {
+        self.dialog = None;
+        self.formats_wait.clear();
+        // These wait for windows that are closed, which only a drawn list notices.
+        self.packing.take_if(|p| !p.has_begun());
+        self.deleting.take_if(|d| !d.has_begun());
+        if let Some(packing) = &self.packing {
+            packing.stop();
+        }
+        if let Some(incoming) = &self.incoming {
+            incoming.stop();
+        }
+    }
+
     pub fn idle(&self) -> bool {
         self.settled()
             && self.jobs.is_empty()
@@ -824,9 +883,10 @@ impl Browser {
         if self.view != cx.settings.view {
             self.show_view(cx.settings.view);
         }
+        self.use_sounds(cx.settings.sounds_alike);
         match self.view {
             View::Patients => {
-                self.filter_bar(ui);
+                self.filter_bar(ui, cx.settings);
                 self.notes_ui(ui);
                 self.patients_ui(ui, cx);
             }

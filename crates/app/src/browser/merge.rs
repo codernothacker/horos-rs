@@ -306,9 +306,14 @@ impl PartsDialog {
                 ui.set_width(ui.available_width());
                 let row = &part.study;
                 ui.label(words::study(row));
-                if row.patient != self.study.patient {
+                if row.patient_in_files != self.study.patient_in_files {
+                    let who = match row.patient == self.study.patient {
+                        true => "Joined with this patient, but its files say otherwise",
+                        false => "Another patient",
+                    };
+                    let id = or_none(row.patient_id.trim().to_owned());
                     let born = or_none(dates::day(&row.patient_birth_date));
-                    let text = format!("Another patient: date of birth {born}");
+                    let text = format!("{who}: ID {id}, date of birth {born}");
                     ui.colored_label(theme::WARN, text);
                 }
                 if !row.comment.is_empty() {

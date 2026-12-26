@@ -40,6 +40,9 @@ pub struct StudyFilter {
     pub has_comment: Option<bool>,
     pub has_key_images: Option<bool>,
     pub locked: Option<bool>,
+    /// Finds patient names as well that sound like the words, for the text and for the name.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sounds_alike: bool,
 }
 
 impl fmt::Debug for StudyFilter {

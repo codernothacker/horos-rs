@@ -120,7 +120,11 @@ pub fn use_film(data: &[u8], container: Container) {
     }
     // The tables have about 40 bytes for each picture, and none is shorter than 4.
     let len = film.len();
-    assert!(len <= 4096 + 64 * data.len() as u64, "{len} of {}", data.len());
+    assert!(
+        len <= 4096 + 64 * data.len() as u64,
+        "{len} of {}",
+        data.len()
+    );
     // Nothing can fail here any more, as it was all read before.
     let mut whole = Vec::new();
     let mut piece = [0; 5000];
@@ -157,4 +161,59 @@ pub fn use_roi(roi: &viewer_roi::Roi, spacing: viewer_roi::Spacing) {
             radius: 5.0,
         },
     );
+}
+
+/// Room for what a file that is no DICOM file becomes. Larger ones need more than a fuzz test
+/// has, and the program has limits for them that are tested in `viewer-formats`.
+const MAX_MADE: u64 = 64 << 20;
+
+/// Opens a file that is no DICOM file, and makes some of it as an import does.
+pub fn use_other_format(data: &[u8]) {
+    use viewer_formats::{About, Content, Patient, PlaceFrom, Source, write};
+    let path = folder().join("a");
+    std::fs::write(&path, data).unwrap();
+    let Ok(source) = Source::open(&path) else {
+        return;
+    };
+    if source.bytes() > MAX_MADE || source.images() > 200 {
+        return;
+    }
+    let no = Default::default();
+    let _ = source.preview(source.images().saturating_sub(1), None, &no);
+    let made = folder().join("made");
+    let about = About {
+        patient: Patient {
+            name: "A".into(),
+            ..Patient::default()
+        },
+        ..About::default()
+    };
+    let places = match &source.content {
+        Content::Nifti(_) => &[PlaceFrom::Qform, PlaceFrom::Sform][..],
+        _ => &[PlaceFrom::Nothing],
+    };
+    for place in places {
+        std::fs::create_dir_all(&made).unwrap();
+        let mut n = 0;
+        let mut uid = || {
+            n += 1;
+            Ok(format!("2.25.{n}"))
+        };
+        let all = [(&source, Some(*place))];
+        if let Ok(count) = write(&all, &about, &made, &mut uid, &no, &|_| {}) {
+            let files: Vec<_> = made.read_dir().unwrap().collect();
+            assert_eq!(files.len() as u64, count);
+            for file in files.into_iter().take(3) {
+                // Our own reader has to understand what our own writer made.
+                let file = DicomFile::open(file.unwrap().path()).unwrap();
+                if source.content != Content::Pdf {
+                    file.decode_frame(0).expect("an image that cannot be shown");
+                    let info = file.frame_info(0).unwrap();
+                    let volume = matches!(source.content, Content::Nifti(_));
+                    assert!(!volume || info.geometry.is_ok(), "a volume without a place");
+                }
+            }
+        }
+        std::fs::remove_dir_all(&made).unwrap();
+    }
 }

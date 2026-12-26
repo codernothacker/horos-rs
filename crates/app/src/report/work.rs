@@ -41,6 +41,15 @@ pub struct Shown {
     pub replaced: bool,
 }
 
+impl Shown {
+    /// A PDF from elsewhere that was brought along, and not a version of a report: it was not
+    /// made here, and it names no other one. Nothing is known about its state.
+    pub fn is_document(&self) -> bool {
+        let Version { ours, before, .. } = &self.version;
+        !ours && before.is_empty() && !self.replaced
+    }
+}
+
 /// All reports in a PDF, the newest first, and how many files cannot be read.
 pub fn versions(library: &Library, study: StudyId) -> Result<(Vec<Shown>, usize), String> {
     let _held = library.hold_files();
@@ -800,6 +809,15 @@ mod tests {
             path: PathBuf::new(),
             replaced,
         };
+        // One from elsewhere is a report only when it belongs to one.
+        let foreign = |before: &[&str], replaced| {
+            let mut one = shown("z", before, replaced);
+            assert!(!one.is_document());
+            one.version.ours = false;
+            one.is_document()
+        };
+        assert!(foreign(&[], false));
+        assert!(!foreign(&["a"], false) && !foreign(&[], true));
         // Two people have replaced the first one, and there is another report.
         let all = [
             shown("a", &[], true),

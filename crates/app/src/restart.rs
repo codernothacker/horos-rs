@@ -11,7 +11,7 @@ use crate::tasks::lock;
 use eframe::egui::{self, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,7 +29,8 @@ const EVERY: Duration = Duration::from_secs(2);
 pub const FLAG: &str = "--restarted";
 
 pub struct Restart {
-    library: PathBuf,
+    /// The one that is open.
+    library: Mutex<PathBuf>,
     /// When this program was started for this reason.
     times: Vec<u64>,
     flow: bool,
@@ -46,7 +47,7 @@ pub struct Restart {
 impl Restart {
     pub fn new(args: &Args, library: PathBuf) -> Self {
         Self {
-            library,
+            library: Mutex::new(library),
             times: args.restarted.clone(),
             flow: args.flow.is_some(),
             device: OnceLock::new(),
@@ -55,6 +56,11 @@ impl Restart {
             drawn: Arc::default(),
             latest: Mutex::default(),
         }
+    }
+
+    /// The user has opened another one.
+    pub fn set_library(&self, library: PathBuf) {
+        *lock(&self.library) = library;
     }
 
     /// Notices a loss from now on, also while nothing is drawn.
@@ -153,12 +159,13 @@ impl Restart {
                     .into(),
             );
         };
-        if let Err(e) = lock(&self.latest).save(&self.library) {
+        let library = lock(&self.library).clone();
+        if let Err(e) = lock(&self.latest).save(&library) {
             // Then the new one shows the study list.
             eprintln!("graphics: what was open could not be noted: {}", e.kind());
         }
         let program = std::env::current_exe().map_err(failed)?;
-        let args = arguments(std::env::args_os().skip(1), &times);
+        let args = arguments(std::env::args_os().skip(1), &library, &times);
         Command::new(program).args(args).spawn().map_err(failed)
     }
 }
@@ -206,8 +213,9 @@ fn next(times: &[u64], now: u64) -> Option<Vec<u64>> {
     Some(recent)
 }
 
-/// As before, but nothing is imported or opened a second time.
-fn arguments(old: impl Iterator<Item = OsString>, times: &[u64]) -> Vec<OsString> {
+/// As before, but nothing is imported or opened a second time, and with the library that was
+/// open last.
+fn arguments(old: impl Iterator<Item = OsString>, library: &Path, times: &[u64]) -> Vec<OsString> {
     let mut new = Vec::new();
     let mut old = old;
     while let Some(arg) = old.next() {
@@ -219,11 +227,17 @@ fn arguments(old: impl Iterator<Item = OsString>, times: &[u64]) -> Vec<OsString
         }
         let value = args::WITH_VALUE.iter().any(|a| arg == **a);
         let value = value.then(|| old.next()).flatten();
-        if arg != "--import" && arg != "--address" && arg != "--gpu-stuck" && arg != FLAG {
+        if arg != "--import"
+            && arg != "--library"
+            && arg != "--address"
+            && arg != "--gpu-stuck"
+            && arg != FLAG
+        {
             new.push(arg);
             new.extend(value);
         }
     }
+    new.extend(["--library".into(), library.into()]);
     let times: Vec<String> = times.iter().map(u64::to_string).collect();
     new.extend([FLAG.into(), times.join(",").into()]);
     new
@@ -276,11 +290,15 @@ mod tests {
     #[test]
     fn arguments_without_the_import() {
         let old = "a.dcm --library l --gpu-stuck --import a --software --restarted 1 --import b --flow f d -- -e";
-        let new = arguments(old.split(' ').map(OsString::from), &[1, 2]);
+        let new = arguments(
+            old.split(' ').map(OsString::from),
+            Path::new("now"),
+            &[1, 2],
+        );
         let line: Vec<_> = new.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             line.join(" "),
-            "--library l --software --flow f --restarted 1,2"
+            "--software --flow f --library now --restarted 1,2"
         );
         assert_eq!(
             crate::args::parse(new.into_iter()).unwrap().restarted,

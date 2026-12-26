@@ -88,7 +88,6 @@ fn numbers() -> MutexGuard<'static, Numbers> {
 }
 
 /// Before another library is opened, where the same numbers of series mean other ones.
-#[allow(dead_code, reason = "for the change of the database")]
 pub fn forget_all() {
     numbers().forget();
 }

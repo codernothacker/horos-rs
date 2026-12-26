@@ -39,11 +39,12 @@ enum Act {
     CloseAll,
     SaveWorkspace,
     LoadWorkspace,
+    Settings,
 }
 
 impl Act {
     /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
-    const KEYS: [(Self, &str); 22] = [
+    const KEYS: [(Self, &str); 23] = [
         (Self::ShowDatabase, "database"),
         (Self::Import, "import"),
         (Self::Query, "query"),
@@ -63,6 +64,7 @@ impl Act {
         (Self::MetaData, "meta_data"),
         (Self::SaveWorkspace, "workspace.save"),
         (Self::LoadWorkspace, "workspace.load"),
+        (Self::Settings, "settings"),
         (Self::Minimize, "minimize"),
         (Self::CloseWindow, "close"),
         (Self::CloseAll, "close_all"),
@@ -367,6 +369,7 @@ impl App {
         match act {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
+            Act::Settings => open && self.closing.is_none(),
             Act::Send
             | Act::Route
             | Act::ShareWeb
@@ -405,6 +408,7 @@ impl App {
                 }
             }
             Act::Import => self.browser_request(Request::PickFiles),
+            Act::Settings => self.show_settings(front.own_window),
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
             Act::Route => self.ask(to(Kind::Pacs, Command::ApplyRule(studies))),
             Act::ShareWeb => self.ask(to(Kind::Web, Command::ShareStudies(studies))),

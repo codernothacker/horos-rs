@@ -4480,6 +4480,7 @@ dependencies = [
  "viewer-fetch",
  "viewer-film",
  "viewer-flight",
+ "viewer-formats",
  "viewer-library",
  "viewer-media",
  "viewer-migrate",
@@ -4626,6 +4627,23 @@ dependencies = [
  "thiserror 2.0.24",
  "viewer-cpr",
  "viewer-mpr",
+ "viewer-types",
+]
+
+[[package]]
+name = "viewer-formats"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "flate2",
+ "image",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tiff",
+ "viewer-dicom-core",
+ "viewer-report",
  "viewer-types",
 ]
 

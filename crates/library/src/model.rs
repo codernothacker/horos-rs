@@ -83,8 +83,14 @@ pub struct StudyRow {
     pub id: StudyId,
     /// `None` when the files have no Study Instance UID.
     pub study_instance_uid: Option<String>,
-    /// Studies of one patient share this id.
+    /// Studies of one patient share this id, also when the user has joined several, see
+    /// [`crate::Library::join_patients`]. Name, ID, birth date and sex are those of this study.
+    /// For what is listed and opened together.
     pub patient: PatientId,
+    /// The patient as the files of this study name it: another one for each name, ID and birth
+    /// date, also of patients that were joined. For all that puts images of several studies
+    /// into one image or file, as that has the name of only one of them.
+    pub patient_in_files: PatientId,
     /// As in the file (`Family^Given=...`), see [`crate::display_name`].
     pub patient_name: String,
     pub patient_id: String,
@@ -127,8 +133,30 @@ pub struct StudyRow {
     /// counts and modalities are those of all of them, the texts, dates and the state are its
     /// own.
     pub merged_count: u32,
-    /// Whether one of those is of another patient, by name, ID or birth date.
+    /// Whether one of those is of another patient, by name, ID or birth date. Also when the
+    /// user has joined them: the files still say so.
     pub merged_patients: bool,
+    /// Names or IDs that this patient has in other studies, see [`crate::Library::spellings`].
+    pub other_spellings: u32,
+}
+
+/// A patient as the files of some studies have it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Spelling {
+    /// For [`crate::Library::join_patients`] and [`crate::Library::part_patient`].
+    pub patient: PatientId,
+    pub name: String,
+    pub patient_id: String,
+    /// `YYYYMMDD` or empty.
+    pub birth_date: String,
+    pub sex: String,
+    pub studies: u32,
+}
+
+impl std::fmt::Debug for Spelling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Spelling({}, ..)", self.patient.0)
+    }
 }
 
 /// A study that was merged into another one.

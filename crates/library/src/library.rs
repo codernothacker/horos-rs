@@ -24,6 +24,19 @@ impl Library {
     /// Longest side of a thumbnail in pixels.
     pub const THUMBNAIL_SIZE: u32 = 160;
 
+    /// Whether there is a library in this folder, also one whose database is lost: then there
+    /// are its files or the note about its changes. Nothing is opened or made.
+    pub fn is_in(folder: impl AsRef<Path>) -> bool {
+        let folder = folder.as_ref();
+        let files = || {
+            let lock = folder.join("library.lock").is_file();
+            lock && folder.join(crate::inner::IMAGES).is_dir()
+        };
+        folder.join(crate::health::DATABASE).is_file()
+            || folder.join("library.state").is_file()
+            || files()
+    }
+
     /// Open the library in this folder, or create it.
     ///
     /// The folder has to be on a local disk. Work that a crash has cut short
@@ -259,6 +272,44 @@ impl Library {
     /// and accents. A missing name is not one.
     pub fn namesakes(&self, patients: &[PatientId]) -> Result<Vec<PatientId>> {
         search::namesakes(&self.inner.read(), patients)
+    }
+
+    /// From now on these patients are one person: one entry in a list of patients, one history,
+    /// and earlier studies of each other. Those that a patient was joined with before come
+    /// along. The user has to say so, after a look at all names, IDs and birth dates.
+    ///
+    /// Files and rows stay as they are: each study keeps the name, the ID and the birth date of
+    /// its files, and what is sent, exported, reported or anonymised has only these. New images
+    /// are of the person when their patient is one of these. [`Self::part_patient`] undoes it.
+    ///
+    /// All spellings of a patient have to be named, so that nobody agrees to one that was not
+    /// shown.
+    pub fn join_patients(&self, patients: &[PatientId]) -> Result<()> {
+        person::join(&self.inner, patients)
+    }
+
+    /// This patient is alone again. The others stay one person.
+    pub fn part_patient(&self, patient: PatientId) -> Result<()> {
+        person::part(&self.inner, patient)
+    }
+
+    /// The patient of this study as its files have it, and then the others that are the same
+    /// person.
+    pub fn spellings(&self, study: StudyId) -> Result<Vec<Spelling>> {
+        person::spellings(&self.inner.read(), study)
+    }
+
+    /// Patients that may be the person of this study, the most likely first: two of the ID,
+    /// the birth date and the sound of the name are the same. Each with all of its
+    /// spellings. Only for a question to the user.
+    pub fn alike_patients(&self, study: StudyId, most: usize) -> Result<Vec<Vec<Spelling>>> {
+        person::candidates(&self.inner.read(), study, most)
+    }
+
+    /// What comments are made of when files are imported, from now on and until the library is
+    /// closed. Nothing by default.
+    pub fn set_comment_rule(&self, rule: CommentRule) {
+        self.inner.set_comments(rule);
     }
 
     /// Show other studies in this one from now on, as one study. The files, the patients and
@@ -531,7 +582,7 @@ impl Library {
     pub fn set_study_comment(&self, study: StudyId, comment: &str) -> Result<()> {
         self.change(
             "study",
-            "UPDATE study SET comment = ?2, comment_fold = ?3 WHERE id = ?1",
+            "UPDATE study SET comment = ?2, comment_fold = ?3, comment_by = 1 WHERE id = ?1",
             params![study, comment, fold(comment)],
         )
     }
@@ -610,7 +661,7 @@ impl Library {
     pub fn set_series_comment(&self, series: SeriesId, comment: &str) -> Result<()> {
         self.change(
             "series",
-            "UPDATE series SET comment = ?2 WHERE id = ?1",
+            "UPDATE series SET comment = ?2, comment_by = 1 WHERE id = ?1",
             params![series, comment],
         )
     }

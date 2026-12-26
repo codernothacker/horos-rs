@@ -25,6 +25,7 @@ viewer-roi-tools = { path = "../roi-tools" }
 viewer-roi-store = { path = "../roi-store" }
 viewer-volume-edit = { path = "../volume-edit" }
 viewer-video = { path = "../video" }
+viewer-formats = { path = "../formats" }
 viewer-media = { path = "../media" }
 viewer-migrate = { path = "../migrate" }
 viewer-fetch = { path = "../fetch" }

@@ -115,6 +115,7 @@ fn corpus() {
             ImportEvent::Finished(s) => summary = s,
             ImportEvent::Conflict { .. }
             | ImportEvent::Imported(_)
+            | ImportEvent::LeftOut(_)
             | ImportEvent::Progress { .. } => {}
         }
     }

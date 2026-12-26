@@ -12,7 +12,7 @@ use crate::browser::date;
 use crate::feature::Planes as FirstPlanes;
 use crate::roi::AsOf;
 use crate::tasks::{Post, Services};
-use crate::viewer::fusion::other_patient;
+use crate::viewer::fusion::{PATIENTS, other_patient};
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -304,10 +304,10 @@ impl Window {
         if let Adding::Finding(series, wanted) = self.adding
             && wanted == request
         {
-            let patient = |s: &Option<Study>| s.as_ref().map(|s| s.row.patient);
+            let patient = |s: &Option<Study>| s.as_ref().map(|s| s.row.patient_in_files);
             self.adding = match found {
                 Ok(found) if patient(&found.study) != patient(&self.study) => {
-                    Adding::Failed("The two series are of different patients.".into())
+                    Adding::Failed(PATIENTS.into())
                 }
                 Ok(mut found) => {
                     // One phase cannot stand for all, and a film over a still base is not

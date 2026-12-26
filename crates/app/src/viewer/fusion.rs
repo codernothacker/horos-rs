@@ -472,11 +472,16 @@ impl Content {
 pub type Volumes = HashMap<SeriesId, Weak<SeriesVolume>>;
 
 /// Of the images, when that is not the patient of the study that they are shown in. Values of
-/// two patients never come into one image, whatever the user says.
+/// two patients never come into one image, whatever the user says. What the files say counts,
+/// also for patients that were joined: a file or picture made of it names only one of them.
 pub fn other_patient(row: &SeriesRow) -> Option<PatientId> {
     let from = row.merged_from.as_ref().filter(|m| m.other_patient);
-    from.map(|m| m.study.patient)
+    from.map(|m| m.study.patient_in_files)
 }
+
+/// Why two series are not laid over each other.
+pub const PATIENTS: &str =
+    "The files of the two series name different patients, or one with different names or IDs.";
 
 /// A series that was dropped on another one.
 pub struct Dropped {

@@ -663,6 +663,23 @@ impl Feature for Pacs {
         self.desk.as_ref().and_then(Desk::exposed)
     }
 
+    fn serves(&self) -> Option<String> {
+        let desk = self.desk.as_ref()?;
+        let listener = match desk.common.listener {
+            ListenerState::Running { address, .. } => {
+                Some(format!("The DICOM listener on port {}", address.port()))
+            }
+            _ => None,
+        };
+        let searches = desk.auto.repeating();
+        let searches = (searches > 0).then(|| match searches {
+            1 => "1 search that repeats".to_owned(),
+            n => format!("{n} searches that repeat"),
+        });
+        let all: Vec<String> = listener.into_iter().chain(searches).collect();
+        (!all.is_empty()).then(|| all.join(" and "))
+    }
+
     fn status(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         ui.menu_button("PACS", |ui| {
             for (name, tab) in [

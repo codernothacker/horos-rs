@@ -15,10 +15,10 @@ use viewer_types::{FrameRef, PlaneGeometry};
 
 use crate::error::Result;
 use crate::grouping::{self, Order, Placed, Shape};
-use crate::merge;
 use crate::model::*;
 use crate::parse::{CONTENT_ID, Parsed};
 use crate::text::{fold, fold_words};
+use crate::{comment, merge, person};
 
 /// An image that is already recorded.
 #[derive(PartialEq)]
@@ -86,6 +86,7 @@ pub(crate) fn insert_image(
     let patient = patient_row(db, file)?;
     let study = study_row(db, patient, file, now)?;
     let series = series_row(db, study, file, touched)?;
+    comment::fill(db, study, series, &file.comment)?;
     db.prepare_cached(
         "INSERT INTO image (id, study, series, sop_uid, sop_class_uid, series_uid, series_number,
          instance_number, transfer_syntax, frames, rows, columns, size, path, plane, frame_order,
@@ -361,8 +362,10 @@ fn split_group(db: &Connection, study: StudyId, key: &str) -> Result<()> {
         }
         db.prepare_cached(
             "INSERT INTO series (study, key, part, label, modality, number, description,
-             protocol, date, time)
-             SELECT study, key, ?3, label, modality, number, description, protocol, date, time
+             protocol, date, time, comment, comment_by)
+             SELECT study, key, ?3, label, modality, number, description, protocol, date, time,
+                CASE comment_by WHEN 2 THEN comment ELSE '' END,
+                CASE comment_by WHEN 2 THEN 2 ELSE 0 END
              FROM series WHERE study = ?1 AND key = ?2 ORDER BY part LIMIT 1",
         )?
         .execute(params![study, key, part as i64])?;
@@ -381,8 +384,11 @@ fn split_group(db: &Connection, study: StudyId, key: &str) -> Result<()> {
     for (part, id) in series.iter().filter(|(p, _)| !used.contains(p)) {
         if let Some(first) = series.get(&0).filter(|_| *part != 0) {
             db.execute(
-                "UPDATE series SET comment = trim(comment || char(10) ||
-                 (SELECT comment FROM series WHERE id = ?2), char(10)) WHERE id = ?1",
+                // One that was made of the files is in the first part as well.
+                "UPDATE series SET comment = trim(comment || char(10) || c.text, char(10)),
+                    comment_by = 1
+                 FROM (SELECT comment AS text FROM series
+                    WHERE id = ?2 AND comment <> '' AND comment_by <> 2) c WHERE id = ?1",
                 params![first, id],
             )?;
         }
@@ -396,7 +402,7 @@ pub(crate) fn drop_empty(db: &Connection) -> Result<()> {
     db.execute_batch("DELETE FROM series WHERE id NOT IN (SELECT series FROM image);")?;
     merge::drop_empty_studies(db)?;
     db.execute_batch("DELETE FROM patient WHERE id NOT IN (SELECT patient FROM study);")?;
-    Ok(())
+    person::mend(db)
 }
 
 fn plane_to_bytes(p: &PlaneGeometry) -> Vec<u8> {

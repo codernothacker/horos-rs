@@ -190,7 +190,8 @@ fn save(
 }
 
 /// Whatever was shown and chosen before: the images and all that is put into them are of one
-/// patient.
+/// patient, with the same name and ID in all files. Patients that the user has joined are not,
+/// as a new file has the name of only one of them.
 fn of_one_patient(order: &Order, library: &Library) -> Result<(), String> {
     let unknown = || "an image is not in the study any more".to_owned();
     let failed = |e: viewer_library::Error| e.to_string();
@@ -219,11 +220,15 @@ fn of_one_patient(order: &Order, library: &Library) -> Result<(), String> {
     let mut patients = HashSet::new();
     for study in of {
         let row = library.separate_study(study).map_err(failed)?;
-        patients.insert(row.ok_or_else(unknown)?.patient);
+        patients.insert(row.ok_or_else(unknown)?.patient_in_files);
     }
     match patients.len() {
         0 | 1 => Ok(()),
-        _ => Err("the images are of two patients, who must not come into one series".into()),
+        _ => Err(
+            "the files name two patients, or one with different names, IDs or birth \
+                  dates, and these must not come into one series"
+                .into(),
+        ),
     }
 }
 

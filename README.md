@@ -7,8 +7,9 @@ Arm64 are attached to the runs of `installer.yml`.
 ## What it does
 
 - Study list with patients, a table, albums, smart albums, history, comments and recent studies;
-  import from folders and discs, of raw pixel data and from a web address; albums saved to a file
-  and read from one, also those of Horos; merging of studies, which can be undone; compressing and
+  import from folders and discs, of raw pixel data and from a web address; JPEG, PNG, TIFF, PDF and
+  NIfTI files become new DICOM files of a patient that you state; albums saved to a file and read
+  from one, also those of Horos; merging of studies, which can be undone; compressing and
   decompressing of files without loss; takes over a Horos database; saves the list as text for a
   spreadsheet
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
@@ -59,6 +60,12 @@ Arm64 are attached to the runs of `installer.yml`.
 - Plug-ins: WebAssembly modules in a sandbox, see `plugins/README.md`
 - Anonymising, export and discs, export as raw data, films as MP4, printing on paper and on DICOM
   printers, reports as OpenDocument and PDF
+- Several databases, each with its own nodes and accounts. A folder on another computer cannot be
+  one of them
+- One window for the settings (Ctrl ,) with a search. They can be saved to a file and loaded from
+  one, which shows what would change before it does. Nodes, accounts and passwords are never in it
+- Studies of one patient under several names or IDs can be treated as one patient, and separated
+  again. The search can find names that sound alike, and comments can be made of DICOM fields
 
 Alt shows the menus, and Ctrl K searches them. What belongs to MPR and 3D is in the bars of these
 windows.
@@ -75,8 +82,14 @@ windows.
   images in one row" goes back to one list.
 - True size asks for a ruler when the monitor does not say how large it is, does not run at its own
   resolution, or shows the same picture as another one.
+- Patients with different names or IDs are never joined by the program. It proposes those that may
+  be the same, and you compare and confirm. The files keep their names, and a search by another
+  node finds a study by the name in its files only.
 - Images made of raw data do not say which side of the body is which, so the sides are a guess.
   Without the distance of the slices there is no MPR and no 3D.
+- Pictures, PDF and NIfTI files say nothing reliable about the patient, so you state or choose the
+  patient and the study; Horos takes the name of the file. Volumes keep the position in the patient
+  that the file gives, and pictures get no size in mm.
 - The import from a web address takes one DICOM file or one zip file, and asks before it uses an
   address without https.
 - Only nodes in your list are answered when they search here, each from its own address, and images
@@ -97,7 +110,7 @@ windows.
 - Viewer: shutters, merging and splitting of series
 - ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
-- Import of JPEG, TIFF, PDF and NIfTI; several databases; automatic cleaning
+- Import of GIF, JPEG 2000, PICT and Analyze files; automatic cleaning
 - Changing the metadata of files; other languages than English
 - Sharing with Horos over Bonjour: libraries are shared between copies of this program only
 - Plug-ins of Horos, see above
@@ -118,6 +131,8 @@ windows.
 - `mpr`, `cpr`, `flight`: planes, curved planes, paths through hollow organs
 - `roi`, `roi-tools`, `roi-store`: ROI model, tools and storage
 - `net`, `pacs`: DICOM networking, nodes and rules
+- `formats`: DICOM files made of JPEG, PNG, TIFF, PDF and NIfTI
+- `databases`: several databases, and the way from one to another
 - `web`, `fetch`: web server; import from a web address
 - `nearby`, `control`: finding shared libraries on the local network; links and calls of other
   programs

@@ -4,7 +4,9 @@
 use super::less::How;
 use super::marked::Marked;
 use super::tools_tests::{active, go, saved, settle, study, text};
+use crate::app::App;
 use crate::feature::{Command as Do, Feature, Kind, Request};
+use crate::mpr::Adding;
 use crate::testing::make_test_data::dicom::{
     CT_CLASS, Canvas, DX_CLASS, Dicom, EXPLICIT, Files, US_CLASS,
 };
@@ -63,8 +65,8 @@ fn library(p: &mut Program) -> Library {
 }
 
 /// The legs with another study of the patient, and with one of another patient that has the
-/// same UIDs, as one study.
-fn merged(folder: &Path) -> Program {
+/// same UIDs. The numbers begin with the study of the legs.
+fn imported(folder: &Path) -> (Program, Vec<StudyId>) {
     let make = |to: &Path| {
         let first = data::make(to)?;
         let mut files = Files::new(to);
@@ -72,27 +74,61 @@ fn merged(folder: &Path) -> Program {
         let other = ["Second^Person", "EX-4102"];
         legs(&mut files, [4002, 7], "Of another", other)?;
         legs(&mut files, [4002, 8], "Of another too", other)?;
+        legs(
+            &mut files,
+            [4022, 1],
+            "Of a third",
+            ["Third^Person", "EX-4103"],
+        )?;
         Ok(first + files.count)
     };
-    let mut p = with_data(folder, data::STUDIES + 2, make);
+    let mut p = with_data(folder, data::STUDIES + 3, make);
     app(&mut p).report = None;
     let library = library(&mut p);
-    let own = of_patient(&library, "EX-4002");
-    let has = |s: &&StudyId| {
-        let all = library.series(**s).unwrap();
+    let mut all = of_patient(&library, "EX-4002");
+    let has = |s: &StudyId| {
+        let all = library.series(*s).unwrap();
         all.iter().any(|r| r.description == "With contrast")
     };
-    let first = *own.iter().find(has).unwrap();
-    let mut others: Vec<_> = own.into_iter().filter(|s| *s != first).collect();
-    others.extend(of_patient(&library, "EX-4102"));
-    assert_eq!(others.len(), 2);
-    library.merge_studies(first, &others).unwrap();
+    all.sort_by_key(|s| !has(s));
+    all.extend(of_patient(&library, "EX-4102"));
+    all.extend(of_patient(&library, "EX-4103"));
+    assert_eq!(all.len(), 4);
+    (p, all)
+}
+
+/// The first three as one study.
+fn merged(folder: &Path) -> Program {
+    let (mut p, all) = imported(folder);
+    library(&mut p).merge_studies(all[0], &all[1..3]).unwrap();
     app(&mut p).request(Request::LibraryChanged);
     until(&mut p, "one study", |a| {
-        a.browser.total() == Some(data::STUDIES)
+        a.browser.total() == Some(data::STUDIES + 1)
     });
     p
 }
+
+fn join(p: &mut Program, studies: &[StudyId]) {
+    let library = library(p);
+    let patient = |s: &StudyId| library.spellings(*s).unwrap()[0].patient;
+    let patients: Vec<_> = studies.iter().map(patient).collect();
+    library.join_patients(&patients).unwrap();
+    app(p).request(Request::LibraryChanged);
+}
+
+/// As [`merged`], and the user has said that both are one patient. The files name two.
+fn joined(folder: &Path) -> Program {
+    let (mut p, all) = imported(folder);
+    join(&mut p, &[all[0], all[2]]);
+    library(&mut p).merge_studies(all[0], &all[1..3]).unwrap();
+    app(&mut p).request(Request::LibraryChanged);
+    until(&mut p, "one study", |a| {
+        a.browser.total() == Some(data::STUDIES + 1)
+    });
+    p
+}
+
+const BOTH: [fn(&Path) -> Program; 2] = [merged, joined];
 
 fn show(p: &mut Program, series: SeriesId) {
     let id = study(p).id;
@@ -123,6 +159,10 @@ fn refused(p: &mut Program) -> String {
 
 #[test]
 fn series_of_another_patient_are_not_offered() {
+    BOTH.into_iter().for_each(offers_no_other);
+}
+
+fn offers_no_other(merged: fn(&Path) -> Program) {
     let folder = tempfile::tempdir().unwrap();
     let mut p = merged(folder.path());
     open(&mut p, "EX-4002");
@@ -147,6 +187,10 @@ fn series_of_another_patient_are_not_offered() {
 
 #[test]
 fn mpr_fuses_no_series_of_another_patient() {
+    BOTH.into_iter().for_each(mpr_fuses_no_other);
+}
+
+fn mpr_fuses_no_other(merged: fn(&Path) -> Program) {
     let folder = tempfile::tempdir().unwrap();
     let mut p = merged(folder.path());
     open(&mut p, "EX-4002");
@@ -286,6 +330,10 @@ fn an_arrangement_follows_studies_that_are_merged_and_parted() {
 /// Whatever the view has let through.
 #[test]
 fn a_new_file_is_never_made_of_two_patients() {
+    BOTH.into_iter().for_each(makes_no_file_of_two);
+}
+
+fn makes_no_file_of_two(merged: fn(&Path) -> Program) {
     let folder = tempfile::tempdir().unwrap();
     let mut p = merged(folder.path());
     open(&mut p, "EX-4002");
@@ -304,7 +352,85 @@ fn a_new_file_is_never_made_of_two_patients() {
     assert!(active(&mut p).shown().unwrap().1.header.joined.is_some());
     let why = refused(&mut p);
     assert!(why.contains("two patients"), "{why}");
+    // It is true for patients that were joined, too.
+    assert!(why.contains("or one with different names, IDs"), "{why}");
     assert!(!why.contains("Person") && !why.contains("Vessels"), "{why}");
+}
+
+/// Two studies whose files have the same name and ID make one series, as before.
+#[test]
+fn a_new_file_is_made_of_two_studies_of_one_patient() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = joined(folder.path());
+    open(&mut p, "EX-4002");
+    let own = named(&mut p, "With contrast");
+    show(&mut p, own);
+    go(&mut p, 10);
+    let later = named(&mut p, "Later");
+    let id = study(&mut p).id;
+    app(&mut p).with_view(id, |v, s| v.subtract_series(later, s));
+    settle(&mut p);
+    study(&mut p).accept_fusion(0);
+    settle(&mut p);
+    assert!(active(&mut p).shown().unwrap().1.header.joined.is_some());
+    assert_eq!(saved(&mut p, false).1.len(), 1);
+}
+
+/// Two others that were joined: between their series it is as with any two patients.
+#[test]
+fn others_that_were_joined_are_not_mixed_either() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, all) = imported(folder.path());
+    join(&mut p, &all[2..]);
+    library(&mut p).merge_studies(all[0], &all[1..]).unwrap();
+    app(&mut p).request(Request::LibraryChanged);
+    until(&mut p, "one study", |a| {
+        a.browser.total() == Some(data::STUDIES)
+    });
+    open(&mut p, "EX-4002");
+    let theirs = named(&mut p, "Of another");
+    show(&mut p, theirs);
+    assert_eq!(offered(&mut p), ["Of another too"]);
+}
+
+/// Series of two studies that are not merged reach MPR from the list. One of the same patient
+/// is laid over the other, and one of a patient that was joined is not.
+#[test]
+fn mpr_fuses_no_studies_that_name_two_patients() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, all) = imported(folder.path());
+    join(&mut p, &[all[0], all[3]]);
+    let library = library(&mut p);
+    let series = |study: StudyId, name: &str| {
+        let all = library.series(study).unwrap();
+        all.iter().find(|r| r.description == name).unwrap().id
+    };
+    let own = series(all[0], "With contrast");
+    for (over, fits) in [
+        (series(all[1], "Later"), true),
+        (series(all[3], "Of a third"), false),
+    ] {
+        let ask = Request::To(Kind::Mpr, Do::Fuse(own, over));
+        app(&mut p).request(ask);
+        p.step();
+        let mpr = |a: &App| {
+            let window = (0..50).rev().find_map(|t| a.features.mpr.window(t));
+            window.map(|w| match &w.adding {
+                Adding::Failed(why) => Some(Err(why.clone())),
+                Adding::Refused(..) => Some(Ok(())),
+                _ => w.scene().and_then(|s| s.over.as_ref()).map(|_| Ok(())),
+            })
+        };
+        until(&mut p, "an answer", |a| mpr(a).flatten().is_some());
+        let said = mpr(app(&mut p)).flatten().unwrap();
+        assert_eq!(said.is_ok(), fits, "{said:?}");
+        if let Err(why) = said {
+            assert!(why.contains("name different patients"), "{why}");
+        }
+        let mpr = &mut app(&mut p).features.mpr;
+        let tab = (0..50).rev().find(|t| mpr.window(*t).is_some()).unwrap();
+        mpr.window_mut(tab).unwrap().adding = Adding::Nothing;
+    }
 }
 
 fn mark(library: &Library, series: SeriesId, image: usize) {
@@ -316,6 +442,10 @@ fn mark(library: &Library, series: SeriesId, image: usize) {
 
 #[test]
 fn collected_images_take_nothing_off_each_other() {
+    BOTH.into_iter().for_each(collects_without_mixing);
+}
+
+fn collects_without_mixing(merged: fn(&Path) -> Program) {
     let folder = tempfile::tempdir().unwrap();
     let mut p = merged(folder.path());
     let library = library(&mut p);

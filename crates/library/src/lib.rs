@@ -28,6 +28,7 @@
 mod annotate;
 mod backup;
 mod clean;
+mod comment;
 mod compare;
 mod conflict;
 mod content;
@@ -45,11 +46,13 @@ mod merge;
 mod model;
 mod objects;
 mod parse;
+mod person;
 mod pipeline;
 mod rebuild;
 mod recode;
 mod schema;
 mod search;
+mod sound;
 mod store;
 mod table;
 #[cfg(test)]
@@ -60,6 +63,7 @@ mod whole;
 
 pub use backup::{BackedUp, Upgraded};
 pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
+pub use comment::{CommentRule, FieldTag};
 pub use earlier::PatientDifference;
 pub use error::{Error, Result};
 pub use filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};

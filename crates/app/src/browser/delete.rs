@@ -120,6 +120,12 @@ pub struct Deleting {
     asked_to_close: bool,
 }
 
+impl Deleting {
+    pub fn has_begun(&self) -> bool {
+        self.waiting.is_none()
+    }
+}
+
 pub enum Outcome {
     Deleted {
         report: DeleteReport,

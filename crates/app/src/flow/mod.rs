@@ -11,7 +11,9 @@ mod combine;
 mod compare;
 mod cpr;
 mod data;
+mod databases;
 mod fly;
+mod formats;
 mod fused3d;
 mod guest;
 mod handover;
@@ -26,6 +28,7 @@ mod mpr;
 mod network;
 mod output;
 mod pacs;
+mod persons;
 mod phases;
 mod plugins;
 mod print;
@@ -35,6 +38,7 @@ mod restart;
 mod roi;
 mod script;
 mod serve;
+mod settings;
 mod share;
 mod tools;
 mod video;
@@ -528,6 +532,10 @@ impl Flow {
             FlowPart::Images => images::steps(),
             FlowPart::Home => home::steps(),
             FlowPart::Data => data::steps(),
+            FlowPart::Formats => formats::steps(),
+            FlowPart::Databases => databases::steps(),
+            FlowPart::Settings => settings::steps(),
+            FlowPart::Persons => persons::steps(),
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
             FlowPart::Arrange => arrange::steps(),
@@ -925,6 +933,14 @@ impl Flow {
         if own.is_some_and(|ms| ms >= 100.0) || gaps.iter().any(|g| *g >= 2000.0) {
             let own = own.unwrap_or(0.0);
             say(format!("   longest work on one frame: {own:.0} ms"));
+            // Not always of the same frame.
+            let parts = record
+                .longest_ms
+                .iter()
+                .filter(|p| *p.0 != "frame" && *p.1 >= 50.0);
+            for (what, ms) in parts {
+                say(format!("      of it {what}: {ms:.0} ms"));
+            }
         }
         let inputs = &record.input_to_picture_ms;
         if inputs.len() > 1 {
