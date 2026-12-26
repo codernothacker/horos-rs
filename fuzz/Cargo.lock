@@ -4706,6 +4706,7 @@ dependencies = [
  "viewer-fetch",
  "viewer-film",
  "viewer-flight",
+ "viewer-formats",
  "viewer-fuzz",
  "viewer-library",
  "viewer-media",

@@ -27,6 +27,7 @@ viewer-migrate = { path = "../../crates/migrate" }
 viewer-fetch = { path = "../../crates/fetch" }
 viewer-plugin = { path = "../../crates/plugin" }
 viewer-report = { path = "../../crates/report" }
+viewer-formats = { path = "../../crates/formats" }
 viewer-nearby = { path = "../../crates/nearby" }
 viewer-control = { path = "../../crates/control" }
 viewer-pacs = { path = "../../crates/pacs" }
