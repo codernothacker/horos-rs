@@ -112,6 +112,7 @@ impl Symbol for Panel {
                 line(&[top, at(-0.6, -0.4), low]);
             }
             Self::Measure => crate::mpr::icons::Icon::Measure.draw(painter, center, color),
+            Self::Phases => crate::viewer::icons::Icon::Movie.draw(painter, center, color),
             // Outlines on images above each other.
             Self::Bodies => {
                 for (y, r) in [(-5.0, 4.0), (0.0, 6.6), (5.0, 4.4)] {

@@ -472,7 +472,11 @@ const VOLUME: &[Line] = &[
         "Hide or show the controls",
         &[(NONE, Key::J)],
     ),
-    ("3d.play", "Play or stop the flight", &[(NONE, Key::Space)]),
+    (
+        "3d.play",
+        "Play or stop the flight, or the phases of a series in time",
+        &[(NONE, Key::Space)],
+    ),
     ("3d.turn", "Mouse: turn", &[(NONE, Key::T)]),
     ("3d.window", "Mouse: window", &[(NONE, Key::W)]),
     ("3d.move", "Mouse: move", &[(NONE, Key::M)]),

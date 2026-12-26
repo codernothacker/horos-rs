@@ -7,6 +7,7 @@
 //! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
 //! - `fusion.rs`: another series on top,
 //! - `bodies.rs`: ROIs over several images, with their volumes,
+//! - `phases.rs`: a series in time,
 //! - `measure.rs`: lengths and named points, which MPR has too,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
@@ -42,6 +43,9 @@ mod icons;
 mod measure;
 #[cfg(test)]
 mod measure_tests;
+mod phases;
+#[cfg(test)]
+mod phases_tests;
 mod planes;
 pub mod save;
 mod scene;
@@ -59,7 +63,7 @@ pub use cuts::{Action, Cut};
 pub use save::{Pixels, with_extension, write_beside, write_png};
 pub use scene::{Mode, Outline, Panel, Scene, Tool};
 pub use stereo::How;
-pub use turning::{Goal, Route};
+pub use turning::{Goal, Route, ask_file};
 pub use window::{Stage, Window};
 
 use crate::adapter;
@@ -163,6 +167,15 @@ impl Volume3d {
         });
     }
 
+    /// Shows all phases of a series in time, one after the other.
+    pub fn all_phases(&mut self, tab: u32, cx: &FeatureContext) {
+        self.with_windows(cx, |windows, env| {
+            if let Some(window) = windows.get_mut(&tab) {
+                window.all_phases(env);
+            }
+        });
+    }
+
     /// Lays another series over the volume of a window.
     pub fn fuse(&mut self, tab: u32, series: SeriesId, cx: &FeatureContext) {
         self.with_windows(cx, |windows, env| {
@@ -216,7 +229,10 @@ impl Volume3d {
         let known = self.known.iter();
         let mut counted: Vec<_> = known.map(|k| Arc::as_ptr(&k.volume)).collect();
         for window in self.windows.values() {
-            let own = window.scene().map(|s| &s.volume);
+            // The phases fill what they were given, and the one that is shown is one of them.
+            self.used += window.phases().map_or(0, |p| p.bytes());
+            let own = window.scene().filter(|s| s.phases.is_none());
+            let own = own.map(|s| &s.volume);
             for volume in own.into_iter().chain(window.volumes_on_top()) {
                 if !counted.contains(&Arc::as_ptr(volume)) {
                     counted.push(Arc::as_ptr(volume));

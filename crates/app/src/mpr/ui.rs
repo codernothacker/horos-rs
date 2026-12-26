@@ -209,6 +209,7 @@ pub fn notices(ui: &mut Ui, w: &mut Window) {
     let texts = w.scene().map(Scene::notices).unwrap_or_default();
     let saving = w.scene().map(|s| &s.saving);
     let progress = saving.and_then(|s| s.progress());
+    let what = saving.map_or("", |s| s.what());
     let said = saving.and_then(|s| s.said.clone());
     let (mut anyway, mut stop, mut read, mut cancel) = (false, false, false, false);
     ui.vertical(|ui| {
@@ -217,7 +218,7 @@ pub fn notices(ui: &mut Ui, w: &mut Window) {
         }
         if let Some((done, total)) = progress {
             ui.horizontal(|ui| {
-                ui.label(format!("Adding images to the study: {done} of {total}"));
+                ui.label(format!("{what}: {done} of {total}"));
                 theme::progress(ui, 200.0, fraction(done, total));
                 cancel = ui.button("Cancel saving").clicked();
             });

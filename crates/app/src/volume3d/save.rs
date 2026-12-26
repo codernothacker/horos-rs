@@ -252,6 +252,9 @@ impl Scene {
                 kind: match (&self.endo, stereo) {
                     (Some(_), _) => format!("3D Endoscopy: {}", mode.hint()),
                     _ => format!("{}. {}", mode.hint(), self.side()),
+                } + &match self.phase_text() {
+                    Some(phase) => format!(". {phase}"),
+                    None => String::new(),
                 } + match stereo {
                     How::Off => "",
                     How::SideBySide => ". Stereo: left eye and right eye beside each other",

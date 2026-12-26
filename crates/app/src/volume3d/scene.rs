@@ -11,6 +11,7 @@ use super::fly::{Fly, SavedFly};
 use super::fusion::{Over, SavedOver};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
 use super::measure::{Aim, Measuring};
+use super::phases::Phases;
 use super::planes::Planes;
 use super::save::Saving;
 use super::stereo::{How as StereoHow, Right, Stereo};
@@ -104,6 +105,7 @@ pub enum Panel {
     Fly,
     Measure,
     Bodies,
+    Phases,
     // Only icons.
     Crop,
     Presets,
@@ -263,6 +265,8 @@ pub struct Scene {
     pub fly: Fly,
     pub stereo: Stereo,
     pub right: Right,
+    /// Of a series in time.
+    pub phases: Option<Phases>,
 }
 
 impl Scene {
@@ -337,6 +341,7 @@ impl Scene {
             fly: Fly::default(),
             stereo: Stereo::default(),
             right: Right::default(),
+            phases: None,
             volume,
         })
     }
@@ -648,6 +653,11 @@ impl Scene {
         }
     }
 
+    /// The picture that was clicked is of another volume.
+    pub(super) fn stop_picking(&mut self) {
+        (self.picking, self.pressed) = (None, None);
+    }
+
     // Hiding
 
     /// Begins to change what is hidden.
@@ -737,6 +747,7 @@ impl Scene {
 
     /// Before each frame.
     pub fn logic(&mut self, gfx: Option<&Arc<Gfx>>) {
+        self.phases_logic(gfx);
         if self
             .on_gpu
             .as_ref()
@@ -899,7 +910,12 @@ impl Scene {
             mode => mode.name(),
         };
         let stereo = if self.stereo.is_on() { ". Stereo" } else { "" };
-        format!("{name}. {}{stereo}", self.side())
+        let phase = self.phase_text().map(|p| format!(". {p}"));
+        format!(
+            "{name}. {}{stereo}{}",
+            self.side(),
+            phase.unwrap_or_default()
+        )
     }
 
     pub fn side(&self) -> String {
@@ -946,6 +962,7 @@ impl Scene {
             && !self.saving.is_busy()
             && !self.fly.is_busy()
             && self.bodies.is_settled()
+            && self.phases.as_ref().is_none_or(Phases::is_settled)
             && self.going_inside.is_none()
             && (!needs_gpu
                 || self.gpu_error().is_some()
@@ -1033,6 +1050,12 @@ impl Scene {
         let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
         all.extend(self.notices_of_over());
         all.extend(self.bodies.error.clone());
+        if let Some(phases) = &self.phases
+            && let Some(why) = phases.error()
+        {
+            let phase = phases.label(phases.store.current());
+            all.push(format!("{phase} cannot be shown: {why}"));
+        }
         for said in [
             &self.cuts.said,
             &self.surface.said,

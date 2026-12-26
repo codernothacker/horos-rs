@@ -349,21 +349,23 @@ impl StackPlan {
             }
             Ok(())
         };
-        check_size(frames.len())?;
 
         let normal = unit(planes[0].normal());
         let (order, step, contents, spacing) = match stack_slices(&planes) {
             Ok(stack) => {
+                check_size(frames.len())?;
                 let contents = (0..frames.len()).map(Content::Stored).collect();
                 (stack.order, stack.slice_step, contents, Spacing::Even)
             }
             Err(VolumeError::UnevenSpacing { .. }) => {
+                check_size(frames.len())?;
                 let uneven = Uneven::new(&planes, normal, frames)?;
                 let slices = uneven.slices(options)?;
                 check_size(slices)?;
                 let (step, contents, spacing) = uneven.resample(slices, frames);
                 (uneven.order, step, contents, spacing)
             }
+            // Several volumes, of which one can fit where all together would not.
             Err(VolumeError::DuplicatePosition { first, second }) => {
                 let (first, second) = (frames[first], frames[second]);
                 return Err(BuildError::RepeatedPosition { first, second });

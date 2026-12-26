@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use viewer_library::{SeriesId, StudyId};
-pub use work::{Format, Names, Output, Target, Trouble, encoder};
+pub use work::{DPI, Format, Names, Output, Size, Sizes, Target, Trouble, encoder, write};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Height {

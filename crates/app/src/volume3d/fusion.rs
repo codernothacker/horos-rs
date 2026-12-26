@@ -290,6 +290,11 @@ impl Window {
     }
 
     pub fn fuse(&mut self, series: SeriesId, env: &Env) {
+        if self.phases().is_some() {
+            let text = "It can only lie over one phase, and not over a series in time.";
+            self.adding = Adding::Failed(text.into(), None);
+            return;
+        }
         let Stage::Ready(scene) = &mut self.stage else {
             return;
         };

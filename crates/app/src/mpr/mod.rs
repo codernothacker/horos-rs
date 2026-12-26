@@ -17,6 +17,7 @@ pub mod coarse;
 #[cfg(test)]
 mod corpus;
 pub mod draw;
+pub mod film;
 pub mod gpu;
 pub mod icons;
 pub mod load;

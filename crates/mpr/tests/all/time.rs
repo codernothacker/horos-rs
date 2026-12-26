@@ -227,6 +227,29 @@ fn kept(store: &PhaseStore) -> Vec<usize> {
         .collect()
 }
 
+/// All phases together do not fit, but the plan needs no memory for them, and one fits.
+#[test]
+fn a_series_is_divided_also_when_not_all_of_it_fits() {
+    let one = 11 * 9 * 4 * (SLICES as u64 + 2);
+    let within = |max_bytes| {
+        let options = BuildOptions {
+            max_bytes,
+            ..BuildOptions::default()
+        };
+        let series = Arc::new(repeated(10, |i| (i / SLICES, i % SLICES)));
+        let cancel = CancelToken::default();
+        let whole = build_volume(&*series, &options, &cancel, &mut |_| {});
+        let repeated = BuildError::RepeatedPosition {
+            first: 0,
+            second: 4,
+        };
+        assert_eq!(whole.unwrap_err(), repeated);
+        TimePlan::from_repeated(series, options, &cancel, &mut |_| {})
+    };
+    check(&within(one).unwrap(), 10);
+    assert!(within(one - 1).is_err());
+}
+
 #[test]
 fn phases_around_the_current_one_are_kept() {
     let time = Arc::new(plan(repeated(10, |i| (i / SLICES, i % SLICES))).unwrap());

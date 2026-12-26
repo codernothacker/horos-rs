@@ -740,6 +740,16 @@ impl Wanted {
         self.mask.as_ref().map(|m| m.1)
     }
 
+    /// The same view of what may be another volume with the same grid.
+    pub fn is_alike(&self, other: &Self) -> bool {
+        let number = self.number;
+        let other = Self {
+            number,
+            ..other.clone()
+        };
+        *self == other
+    }
+
     fn kind(&self) -> usize {
         match (&self.mode, &self.top) {
             _ if self.within.is_some() => WITHIN,

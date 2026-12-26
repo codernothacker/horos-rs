@@ -208,6 +208,10 @@ impl Scene {
     pub fn show_bodies(&mut self, name: Option<String>) {
         self.panel = Some(super::scene::Panel::Bodies);
         self.mode = Mode::Volume;
+        // The panel says why.
+        if self.phases.is_some() {
+            return;
+        }
         let bodies = &mut self.bodies;
         bodies.wanted = true;
         let is_solid = |name: &String| {
@@ -445,6 +449,13 @@ fn color(c: [f32; 3]) -> Color32 {
 
 pub fn panel(ui: &mut Ui, scene: &mut Scene) {
     heading(ui, "ROI Volumes");
+    if scene.phases.is_some() {
+        warn(
+            ui,
+            "ROIs belong to the images of one phase. Open that phase by itself.",
+        );
+        return;
+    }
     scene.bodies.wanted = true;
     if scene.bodies.list.is_none() && scene.bodies.first.is_none() {
         scene.bodies.first = Some(None);

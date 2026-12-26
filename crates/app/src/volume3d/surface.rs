@@ -53,6 +53,7 @@ pub struct Of {
     region: Option<[Range<u32>; 3]>,
     /// Of what is hidden.
     cuts: Option<u64>,
+    phase: Option<usize>,
 }
 
 struct Input {
@@ -284,6 +285,7 @@ impl Scene {
             how: self.how,
             region: self.crop.hides().then(|| self.crop.voxels(self.dims())),
             cuts: shown.map(|e| e.revision()),
+            phase: self.phases.as_ref().map(|p| p.shown()),
         }
     }
 
