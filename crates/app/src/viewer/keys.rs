@@ -2,6 +2,7 @@
 
 use super::key_images::Many;
 use super::mouse::MouseTool;
+use super::toolbar::FULL_RANGE;
 use super::{StudyView, SyncBy, ViewContext, ViewRequest};
 use crate::feature::{FeatureTab, Kind, Request};
 use crate::keys::{self, PRESETS, Scope, roi_tool};
@@ -223,21 +224,39 @@ const MOUSE: [(&str, &str); 20] = [
     ),
 ];
 
-impl StudyView {
-    /// Windows that the number keys choose: usual ones for the modality, then those of the
-    /// file.
+impl super::Content {
+    /// The usual ones, and those of the file.
     pub(super) fn presets(&self) -> (Vec<WindowPreset>, Vec<WindowPreset>) {
-        let Some(content) = self.active() else {
-            return Default::default();
-        };
-        let header = content.shown().map(|(_, f)| &f.header);
+        let header = self.shown().map(|(_, f)| &f.header);
         let file = header.map(|h| h.presets.clone());
         let factor = header.and_then(|h| h.suv_factor);
-        let modality = &content.row.modality;
+        let modality = &self.row.modality;
         let mut usual = usual_presets(modality, factor);
         let gray = header.filter(|h| !h.color);
         usual.extend(gray.map_or_else(Vec::new, |h| own_windows(modality, &h.unit, factor)));
         (usual, file.unwrap_or_default())
+    }
+
+    /// Of the window that was chosen. `None` for that of the file, and for one of no name.
+    pub(super) fn preset_name(&self) -> Option<String> {
+        let window = match self.viewport.state().window {
+            WindowChoice::Fixed(w) => w.window,
+            WindowChoice::AutoRange => return Some(FULL_RANGE.into()),
+            WindowChoice::Default | WindowChoice::PerFrame => return None,
+        };
+        let (usual, file) = self.presets();
+        let mut all = usual.into_iter().chain(file);
+        let name = all.find(|p| p.window() == window)?.name;
+        Some(name).filter(|n| !n.trim().is_empty())
+    }
+}
+
+impl StudyView {
+    /// Windows that the number keys choose: usual ones for the modality, then those of the
+    /// file.
+    pub(super) fn presets(&self) -> (Vec<WindowPreset>, Vec<WindowPreset>) {
+        self.active()
+            .map_or_else(Default::default, super::Content::presets)
     }
 
     /// In which windows are written and typed.

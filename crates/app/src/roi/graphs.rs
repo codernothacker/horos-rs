@@ -9,7 +9,10 @@ use super::values::{self, number};
 use super::worker::Job;
 use super::{Canvas, Rois};
 use crate::theme;
-use eframe::egui::{Align, Align2, Color32, Painter, Sense, Slider, Stroke, Ui, pos2, remap, vec2};
+use eframe::egui::{
+    Align, Align2, Color32, CursorIcon, Layout, Painter, Role, Sense, Slider, Stroke, Ui, Vec2,
+    WidgetInfo, pos2, remap, vec2,
+};
 use std::sync::Arc;
 use viewer_engine::{CancelToken, FrameHeader, FrameSource, LoadedFrame, PixelUnit};
 use viewer_roi::{
@@ -19,7 +22,10 @@ use viewer_roi_tools::{ImageKey, RoiId};
 
 /// More cannot be told apart in the panel.
 const MOST_BINS: usize = 256;
-const HEIGHT: f32 = 110.0;
+/// The picture of a panel, until somebody makes it larger.
+pub const USUAL: Vec2 = vec2(300.0, 110.0);
+const LARGE: Vec2 = vec2(620.0, 320.0);
+const LARGEST: Vec2 = vec2(1200.0, 800.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -246,7 +252,8 @@ impl Rois {
         };
         let epoch = self.epoch;
         let mut mark = None;
-        let open = self.floating_on(ui, side, title, title, |ui| {
+        let mut size = self.graph_size;
+        let open = self.floating_wide(ui, side, title, size.x, |ui| {
             let (roi, key, facts) = match &of {
                 Ok(of) => of,
                 Err(why) => {
@@ -266,13 +273,13 @@ impl Rois {
             let found = found.filter(|((of, at, _), _)| Arc::ptr_eq(of, roi) && *at == epoch);
             match found.map(|f| &f.1) {
                 None => {
-                    ui.add_space(HEIGHT);
+                    ui.add_space(size.y);
                     ui.weak("Pixel values: \u{2026}");
                 }
                 Some(Err(why)) => told(ui, format!("Pixel values: {why}"), theme::TEXT),
                 Some(Ok(Found::Histogram(h))) => {
                     let bars = Bars {
-                        height: HEIGHT,
+                        size,
                         chosen: graph.chosen,
                     };
                     let (bars, hovered) = list::bars(ui, h, values::unit_of(facts), bars);
@@ -292,7 +299,7 @@ impl Rois {
                     ui.label(format!("Total: {all} pixels"));
                 }
                 Some(Ok(Found::Profile(p))) => {
-                    let at = plot(ui, p, facts, roi, &mut graph.line);
+                    let at = plot(ui, size.y, p, facts, roi, &mut graph.line);
                     mark = at.map(|at| (*key, at));
                 }
             }
@@ -302,7 +309,9 @@ impl Rois {
                     graph.chosen = None;
                 }
             }
+            grip(ui, &mut size);
         });
+        self.graph_size = size;
         graph.bins = bins;
         self.marked = self.marked.or(mark);
         if open {
@@ -337,16 +346,49 @@ impl Rois {
     }
 }
 
+/// At the lower right of a panel, to make its picture larger.
+fn grip(ui: &mut Ui, size: &mut Vec2) {
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        let (rect, response) = ui.allocate_exact_size(vec2(18.0, 14.0), Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::labeled(Role::Splitter, true, GRIP));
+        let line = Stroke::new(
+            1.5,
+            if response.hovered() {
+                theme::TEXT
+            } else {
+                theme::DIM
+            },
+        );
+        for by in [4.0, 9.0, 14.0] {
+            let corner = rect.right_bottom();
+            ui.painter()
+                .line_segment([corner - vec2(by, 0.0), corner - vec2(0.0, by)], line);
+        }
+        if response.dragged() {
+            *size = (*size + response.drag_delta()).clamp(USUAL, LARGEST);
+        }
+        if response.double_clicked() {
+            *size = if *size == USUAL { LARGE } else { USUAL };
+        }
+        response
+            .on_hover_cursor(CursorIcon::ResizeNwSe)
+            .on_hover_text("Drag for another size, double-click for a large or the usual one");
+    });
+}
+
+pub const GRIP: &str = "Size of the panel";
+
 /// The curve with its values. Returns the place on the image that is pointed at.
 fn plot(
     ui: &mut Ui,
+    height: f32,
     profile: &Profile,
     facts: &Facts,
     roi: &Roi,
     kept: &mut Option<Kept>,
 ) -> Option<viewer_roi::Point> {
     let unit = values::unit_of(facts);
-    let size = vec2(ui.available_width(), HEIGHT);
+    let size = vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, theme::IMAGE);
@@ -406,7 +448,7 @@ fn plot(
         sample_at(profile, part)
     });
     let short = |v: f64| match spacing.unit() {
-        LengthUnit::Millimetre => format!("{v:.2} mm"),
+        LengthUnit::Millimetre => crate::length::exact(v),
         LengthUnit::Pixel => format!("{v:.1} pixels"),
     };
     let text = match sample {

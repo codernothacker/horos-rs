@@ -13,7 +13,7 @@ mod page;
 mod tests;
 mod work;
 
-use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::feature::{Command, Fate, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::handout::Copied;
 use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
@@ -89,7 +89,7 @@ type Dialog = fn(&Tasks, u32, Format, Option<String>, Post<Answer>) -> Result<()
 
 pub struct Movie {
     pub pages: BTreeMap<u32, MoviePage>,
-    last: u32,
+    pub last: u32,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
     dialog: Dialog,
     /// Every thread that writes has a copy.
@@ -204,9 +204,8 @@ impl Feature for Movie {
 
     fn title(&self, tab: u32) -> String {
         match self.pages.get(&tab) {
-            Some(page) if page.is_for_study() => "Save as DICOM".into(),
-            Some(page) if !page.is_movie() => "Export Images".into(),
-            _ => self.name().into(),
+            Some(page) => page.title.clone(),
+            None => self.name().into(),
         }
     }
 
@@ -316,6 +315,17 @@ impl Feature for Movie {
             form.overlays = cx.settings.viewer.overlays;
             self.copying = Some(page);
             return;
+        }
+        for (tab, old) in &self.pages {
+            let tab = FeatureTab(Kind::Movie, *tab);
+            match old.fate(&page) {
+                Fate::Stays => {}
+                Fate::IsTheOne => {
+                    cx.services.ask(Request::Show(tab));
+                    return;
+                }
+                Fate::Goes => cx.services.ask(Request::Close(tab)),
+            }
         }
         self.pages.insert(self.last, page);
         let tab = FeatureTab(Kind::Movie, self.last);

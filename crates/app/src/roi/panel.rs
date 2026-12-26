@@ -32,6 +32,10 @@ impl Form {
         self.write = false;
     }
 
+    pub fn is_to_be_written(&self) -> bool {
+        self.write
+    }
+
     /// The user wants to write next.
     pub fn write(&mut self) {
         self.write = true;
@@ -127,20 +131,20 @@ impl Rois {
         let write = std::mem::take(&mut self.form.write);
         let mut done = false;
         let mut delete = false;
-        egui::ScrollArea::horizontal()
-            .id_salt("roi-properties")
-            .max_height(theme::CONTROL)
-            .show(ui, |ui| {
-                ui.set_min_height(theme::CONTROL);
-                ui.horizontal(|ui| match &mut self.form.now {
-                    None => new_ones(ui, settings),
-                    Some(draft) => {
-                        ui.add_enabled_ui(enabled, |ui| {
-                            (done, delete) = fields(ui, draft, write);
-                        });
+        // Over several lines where it is narrow: nothing here may be out of sight.
+        ui.horizontal_wrapped(|ui| {
+            ui.set_min_height(theme::CONTROL);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            match &mut self.form.now {
+                None => new_ones(ui, settings),
+                Some(draft) => {
+                    if !enabled {
+                        ui.disable();
                     }
-                });
-            });
+                    (done, delete) = fields(ui, draft, write);
+                }
+            }
+        });
         if done {
             self.finish_form();
         }
@@ -163,48 +167,48 @@ fn fields(ui: &mut Ui, draft: &mut Draft, write: bool) -> (bool, bool) {
     if several > 1 {
         ui.label(format!("{several} ROIs"));
     }
-    let locked = roi.locked;
-    let mut delete = false;
-    ui.add_enabled_ui(!locked, |ui| {
-        let is_text = matches!(roi.shape, Shape::Text { .. });
-        if let Shape::Text { text, .. } = &mut roi.shape {
-            let field = TextEdit::singleline(text)
-                .hint_text("Text")
-                .desired_width(160.0);
-            let field = ui.add(field);
-            if write {
-                field.request_focus();
-            }
-            typing |= field.has_focus();
-            field.on_hover_text("Text on the image");
-        }
-        let name = TextEdit::singleline(&mut roi.name)
-            .hint_text("Name")
-            .desired_width(110.0);
-        let name = ui.add(name);
-        if write && !is_text {
-            name.request_focus();
-        }
-        typing |= name.has_focus();
-        name.on_hover_text("Name");
-        let comment = TextEdit::singleline(&mut roi.comments);
-        let comment = ui.add(comment.hint_text("Comment").desired_width(140.0));
-        typing |= comment.has_focus();
-        comment.on_hover_text("Comment");
-        let smooth = can_be_smooth(&roi.shape).then_some(&mut roi.smooth);
-        look(ui, &mut roi.color, &mut roi.thickness, &mut roi.opacity);
-        if let Some(smooth) = smooth {
-            let mut on = smooth.unwrap_or(true);
-            if ui.checkbox(&mut on, "Smooth").changed() {
-                *smooth = Some(on);
-            }
-        }
-        delete = ui
-            .add(Button::new("Delete").shortcut_text("Del"))
-            .on_hover_text("Delete the selected ROIs")
-            .clicked();
-    });
+    // The others are not in a part of their own, which would begin its next line below itself.
     ui.checkbox(&mut roi.locked, "Locked");
+    if draft.base.locked {
+        ui.disable();
+    }
+    let is_text = matches!(roi.shape, Shape::Text { .. });
+    if let Shape::Text { text, .. } = &mut roi.shape {
+        let field = TextEdit::singleline(text)
+            .hint_text("Text")
+            .desired_width(160.0);
+        let field = ui.add(field);
+        if write {
+            field.request_focus();
+        }
+        typing |= field.has_focus();
+        field.on_hover_text("Text on the image");
+    }
+    let name = TextEdit::singleline(&mut roi.name)
+        .hint_text("Name")
+        .desired_width(110.0);
+    let name = ui.add(name);
+    if write && !is_text {
+        name.request_focus();
+    }
+    typing |= name.has_focus();
+    name.on_hover_text("Name");
+    let comment = TextEdit::singleline(&mut roi.comments);
+    let comment = ui.add(comment.hint_text("Comment").desired_width(140.0));
+    typing |= comment.has_focus();
+    comment.on_hover_text("Comment");
+    let smooth = can_be_smooth(&roi.shape).then_some(&mut roi.smooth);
+    look(ui, &mut roi.color, &mut roi.thickness, &mut roi.opacity);
+    if let Some(smooth) = smooth {
+        let mut on = smooth.unwrap_or(true);
+        if ui.checkbox(&mut on, "Smooth").changed() {
+            *smooth = Some(on);
+        }
+    }
+    let delete = ui
+        .add(Button::new("Delete").shortcut_text("Del"))
+        .on_hover_text("Delete the selected ROIs")
+        .clicked();
     // A drag or a choice of colour is one step, however long it takes.
     let busy = typing || ui.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ui.ctx());
     (!busy && draft.roi != *draft.base, delete)

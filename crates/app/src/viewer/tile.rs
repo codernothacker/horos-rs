@@ -21,7 +21,7 @@ use super::remade::Joined;
 use super::settings::Annotations;
 use super::slab::Slab;
 use super::text;
-use super::text::{ImageText, Title, image_text};
+use super::text::{Choice, ImageText, Title, image_text};
 use crate::browser::series_title;
 use crate::films;
 use crate::roi::{Canvas, Place};
@@ -33,9 +33,10 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationLine, Command, CursorHit, Edits, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    Interpolation, JoinedHow, LoadedFrame, OpeningWindow, Rect as Area, Series, Tiling, ViewState,
-    Viewport, color_table, probe,
+    AnnotationField, AnnotationInput, AnnotationLine, Command, CursorHit, Edits, Focus,
+    FrameHeader, FrameLoader, Grid, Identity, ImageInfo, Interpolation, JoinedHow, LoadedFrame,
+    OpeningWindow, Rect as Area, Series, Tiling, ViewState, Viewport, annotation_field,
+    color_table, probe,
 };
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -154,6 +155,10 @@ pub struct Content {
     /// different frames of reference, as soon as that is known.
     pub(super) arranged: Option<Arranged>,
     pub(super) spaces: Option<bool>,
+    /// The pointer is at the mark of the place in the series, and whether it is drawn along.
+    pub(super) slider: Option<bool>,
+    /// Where it was taken, from its top.
+    taken_at: f32,
 }
 
 /// What the image asked for is doing.
@@ -180,9 +185,19 @@ pub struct TileInput<'a> {
     pub settings: &'a Settings,
     pub active: bool,
     /// Only with several tiles does the active one need a mark.
-    pub mark_active: bool,
+    pub mark: ActiveMark,
     /// Without it the corners have all, also at the simple level.
     pub title: Option<&'a Title>,
+}
+
+/// Which image the keys and the controls are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveMark {
+    /// Another one, or there is no other one.
+    None,
+    Here,
+    /// The one of a study that has not the keys now.
+    OfOther,
 }
 
 impl TileInput<'_> {
@@ -266,13 +281,24 @@ impl Tile {
             }
             Self::Open(content) => content.draw(ui, rect, response, input),
         }
-        if input.active && input.mark_active {
-            // Around all of it that would be the strongest thing on the screen.
-            let line = Stroke::new(1.0, input.color().gamma_multiply(0.6));
-            ui.painter()
-                .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
-            let top = Rect::from_min_size(rect.min, vec2(rect.width(), 3.0));
-            ui.painter().rect_filled(top, 0.0, input.color());
+        match input.mark {
+            ActiveMark::None => {}
+            ActiveMark::Here => {
+                // The dark line keeps it apart from a light image.
+                for (rect, width, color) in [
+                    (rect.shrink(ACTIVE), 1.0, Color32::from_black_alpha(150)),
+                    (rect, ACTIVE, input.color()),
+                ] {
+                    let line = Stroke::new(width, color);
+                    ui.painter()
+                        .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+                }
+            }
+            ActiveMark::OfOther => {
+                let line = Stroke::new(1.0, input.color().gamma_multiply(0.6));
+                ui.painter()
+                    .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+            }
         }
     }
 }
@@ -327,6 +353,8 @@ impl Content {
             true_size: None,
             arranged,
             spaces: None,
+            slider: None,
+            taken_at: 0.0,
         }
     }
 
@@ -766,6 +794,22 @@ impl Content {
     }
 
     /// `free` is where no controls are. There the text goes, and the image is fitted into `fit`.
+    /// How wide the image is for its height, as it is turned. `None` before there is one, and
+    /// for several images side by side.
+    pub fn shape_on_screen(&self) -> Option<f32> {
+        if self.cells.len() != 1 {
+            return None;
+        }
+        let [columns, rows] = self.viewport.image()?.size.map(|n| f64::from(n) - 0.5);
+        let corners = [[-0.5, -0.5], [columns, -0.5], [columns, rows], [-0.5, rows]];
+        let mut all = Rect::NOTHING;
+        for corner in corners {
+            let [x, y] = self.viewport.pixel_to_screen(corner)?;
+            all.extend_with(pos2(x as f32, y as f32));
+        }
+        (all.is_positive()).then(|| all.width() / all.height())
+    }
+
     pub fn leave_free(&mut self, rect: Rect, free: Rect, fit: Rect, scale: f64) {
         let large = |r: Rect| r.width() > 60.0 && r.height() > 60.0;
         self.free = if large(free) { free } else { rect };
@@ -982,7 +1026,7 @@ impl Content {
         let faults = self.faults(ui, &spots, chip.as_ref().map(|c| c.1.0.height()));
         faults.iter().for_each(|f| placed(f.0, &f.2));
         self.compare_spaces();
-        let more = self.kinds(ui, &spots, &down);
+        let more = self.kinds(ui, &spots, &down, input.settings);
         // Once it is in the pixels, it is not drawn again.
         let is_flat = self.changes.flat.is_some() || self.changes.less.is_some();
         for (i, (rect, place)) in places.iter().enumerate() {
@@ -995,6 +1039,7 @@ impl Content {
                 fault.map(|r| [r.top() - rect.top() - 1.0, r.bottom() - rect.top() + 1.0]);
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
             cell.written.clear();
+            cell.choices.clear();
             let viewport = cell.viewport(&self.viewport, [place.width, place.height]);
             if let Some(viewport) = &viewport {
                 cell.update_overlay(input.settings.overlays, viewport, input.gfx);
@@ -1054,6 +1099,11 @@ impl Content {
             self.above.push(place);
         }
         for (i, (cell, mark, place)) in more.into_iter().enumerate() {
+            let slab = self.cells[cell].on_screen();
+            let slab = slab.and_then(|o| o.frame.header.slab.as_ref());
+            if slab.is_some_and(|s| s.text() == mark.text) {
+                self.cells[cell].choices.push((Choice::Slab, place.0));
+            }
             self.cells[cell].written.push((mark.text.clone(), place.0));
             let place = refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
             self.above.push(place);
@@ -1132,7 +1182,13 @@ impl Content {
 
     /// Images that are made of several ones say so all the time, also without annotations: a
     /// thick slab, and then a fusion. `down` is how much of the top is taken in each cell.
-    fn kinds(&self, ui: &Ui, places: &[(Rect, Area)], down: &[f32]) -> Vec<(usize, Mark, Notice)> {
+    fn kinds(
+        &self,
+        ui: &Ui,
+        places: &[(Rect, Area)],
+        down: &[f32],
+        settings: &Settings,
+    ) -> Vec<(usize, Mark, Notice)> {
         let mut all = Vec::new();
         for ((cell, (rect, _)), down) in places.iter().enumerate().zip(down) {
             let Some(cell_shown) = self.cells.get(cell) else {
@@ -1140,6 +1196,8 @@ impl Content {
             };
             let shown = cell_shown.on_screen();
             let slab = shown.and_then(|o| o.frame.header.slab.as_ref());
+            let told = |f: &FrameHeader| text::tells_slab(f, settings);
+            let slab = slab.filter(|_| !shown.is_some_and(|o| told(&o.frame.header)));
             let slab = slab.map(|facts| {
                 // Where less is in it than the user may think.
                 let less = facts.is_short() || facts.gap.is_some();
@@ -1189,14 +1247,22 @@ impl Content {
             // The marks of the fusion tell a flattened one.
             let less = shown.and_then(|o| o.frame.header.joined.as_ref());
             let less = less.filter(|j| j.how != JoinedHow::Flattened);
-            let less = less
-                .into_iter()
-                .flat_map(|j| j.words.lines())
-                .map(|line| Mark {
-                    text: line.to_owned(),
-                    hint: "The files are not changed. ROIs, MPR and 3D use their values.".into(),
-                    color: theme::ANNOTATION,
-                });
+            let less = less.map_or_else(Vec::new, |joined| {
+                let mut lines: Vec<String> = joined.words.lines().map(str::to_owned).collect();
+                if joined.how == JoinedHow::Colour && lines.len() > 1 {
+                    // The windows of both.
+                    let ours = lines.remove(1);
+                    lines[0] += &format!("\n{ours}");
+                }
+                lines
+            });
+            let less = less.into_iter().map(|text| Mark {
+                hint: format!(
+                    "{text}\nThe files are not changed. ROIs, MPR and 3D use their values."
+                ),
+                text,
+                color: theme::ANNOTATION,
+            });
             let preview = cell_shown.preview_mark();
             let marks = arranged
                 .into_iter()
@@ -1206,7 +1272,12 @@ impl Content {
                 .chain(covered);
             let marks = marks.chain(less).chain(edits).chain(crowded);
             for mark in marks.chain(self.over_marks(cell_shown)) {
-                let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
+                // Only the names where there is more, and all of it with the mouse.
+                let short = match mark.text.split_once(", WL:") {
+                    Some((name, more)) if more.contains('\n') => name,
+                    _ => &mark.text,
+                };
+                let place = refusal_place(ui, *rect, short, mark.color, down);
                 down += place.0.height() + 4.0;
                 all.push((cell, mark, place));
             }
@@ -1356,6 +1427,8 @@ impl Content {
         } else {
             0.0
         };
+        let preset = self.preset_name();
+        let on_top = self.window_on_top(&self.cells[at]);
         let cell = &mut self.cells[at];
         if settings.overlays {
             more.extend(cell.overlay_problem().map(|text| line(text.into(), 1)));
@@ -1379,6 +1452,12 @@ impl Content {
             return;
         };
         let pointer = response.hover_pos().filter(|p| rect.contains(*p));
+        let pointed = pointer.and_then(|p| {
+            let at = (p - rect.min) * scale as f32;
+            let pixel = viewport.screen_to_pixel([at.x, at.y].map(f64::from))?;
+            let place = probe(&o.frame, pixel)?.position?;
+            Some(crate::mpr::position(place))
+        });
         let probe = pointer.map(|p| {
             let at = (p - rect.min) * scale as f32;
             let pixel = viewport.screen_to_pixel([at.x, at.y].map(f64::from));
@@ -1418,6 +1497,7 @@ impl Content {
             obstacles: controls::taken(ui.ctx()),
             free: self.free.intersect(rect),
             line: self.text_line,
+            above: rect.top() + self.margins[1] as f32 / scale as f32,
             width: self.text_width,
             header: &o.frame.header,
             viewport,
@@ -1427,20 +1507,52 @@ impl Content {
             phase,
             covered: cell.covered_by() == Some(false),
             probe,
+            pointed,
+            preset,
+            on_top,
+            clut: table_name(viewport).map(|name| format!("CLUT: {name}")),
             more,
             taken,
             right,
             scale,
         };
         let written = text.draw(&ui.painter().with_clip_rect(rect), rect);
+        let about = AnnotationInput {
+            header: text.header,
+            viewport,
+            identity: Identity::Hide,
+        };
+        let window = annotation_field(AnnotationField::Window, &about);
+        let lines = window.map_or([None, None, None], |w| text.about_window(w));
+        let mut choices = Vec::new();
+        for (line, choice) in lines
+            .into_iter()
+            .zip([Choice::Window, Choice::OnTop, Choice::Clut])
+        {
+            let place = written.iter().find(|w| Some(&w.0) == line.as_ref());
+            choices.extend(place.map(|w| (choice, w.1)));
+        }
+        let slab = text.header.slab.is_some();
+        let number = [
+            text::image_number(text.header, viewport),
+            annotation_field(AnnotationField::Image, &about).unwrap_or_default(),
+        ];
+        let number = written.iter().find(|w| slab && number.contains(&w.0));
+        choices.extend(number.map(|w| (Choice::Slab, w.1)));
+        cell.choices.extend(choices);
         cell.written.extend(written);
     }
 
-    /// Where the image is in the series, along the right edge.
+    /// Where the image is in the series, along the right edge. A slider for the mouse near it.
     fn position_mark(&self, ui: &Ui, rect: Rect) {
         let count = self.viewport.frame_count();
         if count < 2 {
             return;
+        }
+        if self.slider.is_some() {
+            let track = Rect::from_min_max(rect.right_top() - vec2(SLIDER, 0.0), rect.max);
+            ui.painter()
+                .rect_filled(track, 0.0, Color32::from_black_alpha(170));
         }
         let height = (rect.height() / count as f32).max(2.0);
         for i in self.key_images.indices() {
@@ -1449,11 +1561,73 @@ impl Content {
             let mark = Rect::from_min_size(at, vec2(3.0, height));
             ui.painter().rect_filled(mark, 0.0, theme::WARN);
         }
-        let at = self.viewport.state().frame as f32 / (count - 1) as f32;
-        let length = (rect.height() / count as f32).clamp(6.0, 60.0);
+        let Some(held) = self.slider else {
+            let mark = self.place_in_series(rect, 6.0);
+            let mark = mark.with_min_x(rect.right() - 3.0);
+            let mark = mark.with_max_x(rect.right() - 1.0);
+            ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
+            return;
+        };
+        let mark = self.place_in_series(rect, KNOB);
+        ui.painter()
+            .rect_filled(mark.shrink2(vec2(1.5, 0.0)), 3.0, theme::ACCENT);
+        if held {
+            let frame = self.viewport.state().frame + 1;
+            image_text(
+                &ui.painter().with_clip_rect(rect),
+                mark.left_center() - vec2(8.0, 0.0),
+                Align2::RIGHT_CENTER,
+                format!("{frame} of {count}"),
+                14.0,
+                Color32::WHITE,
+            );
+        }
+    }
+
+    /// Of the mark at the right edge, which is at least so high.
+    fn place_in_series(&self, rect: Rect, least: f32) -> Rect {
+        let count = self.viewport.frame_count().max(2) as f32;
+        let at = self.viewport.state().frame as f32 / (count - 1.0);
+        let length = (rect.height() / count).clamp(least, 60.0_f32.max(least));
         let top = rect.top() + at * (rect.height() - length);
-        let mark = Rect::from_min_size(pos2(rect.right() - 3.0, top), vec2(2.0, length));
-        ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
+        Rect::from_min_size(pos2(rect.right() - SLIDER, top), vec2(SLIDER, length))
+    }
+
+    /// The mark at the right edge can be drawn along it. `response` is that of the image, and
+    /// keeps the wheel there.
+    pub(super) fn slide(&mut self, ui: &Ui, id: egui::Id, rect: Rect, response: &mut Response) {
+        let count = self.viewport.frame_count();
+        let track = Rect::from_min_max(rect.right_top() - vec2(SLIDER, 0.0), rect.max);
+        let slider = ui.interact(track, id, Sense::drag());
+        let frame = self.viewport.state().frame + 1;
+        slider.widget_info(|| {
+            let mut info = WidgetInfo::labeled(Role::Slider, true, PLACE);
+            info.value = Some(frame as f64);
+            info
+        });
+        let held = slider.is_pointer_button_down_on() || slider.dragged();
+        if held && let Some(at) = slider.interact_pointer_pos() {
+            let knob = self.place_in_series(rect, KNOB);
+            if ui.input(|i| i.pointer.any_pressed()) {
+                // Where it was taken, or in its middle after a click beside it.
+                let on = knob.y_range().contains(at.y);
+                self.taken_at = if on {
+                    at.y - knob.top()
+                } else {
+                    knob.height() / 2.0
+                };
+            }
+            let way = (rect.height() - knob.height()).max(1.0);
+            let part = ((at.y - self.taken_at - rect.top()) / way).clamp(0.0, 1.0);
+            let to = (part * (count - 1) as f32).round() as usize;
+            if to != self.viewport.state().frame {
+                self.apply(Command::GoTo(to));
+            }
+        }
+        self.slider = (held || slider.hovered()).then_some(held);
+        if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            *response |= slider;
+        }
     }
 
     fn status(&mut self, ui: &mut Ui, places: &[(Rect, Area)]) {
@@ -1502,7 +1676,14 @@ impl Content {
     }
 }
 
-/// Width of the frames of the view that is used and of key images.
+/// What a slider for the place in the series is called.
+pub const PLACE: &str = "Place in the series";
+/// Its width, and its least height.
+const SLIDER: f32 = 10.0;
+const KNOB: f32 = 28.0;
+/// Width of the frame of the view that is used.
+pub(super) const ACTIVE: f32 = 2.5;
+/// Width of the frame of key images, and their distance from the edge.
 const FRAME: f32 = 3.0;
 
 /// Where the image of another tile cuts this one.

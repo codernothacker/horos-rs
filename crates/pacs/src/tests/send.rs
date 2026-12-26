@@ -195,12 +195,14 @@ fn deleted_files_are_reported() {
     let (side, sink) = (Side::new(), Sink::new());
     let study = with_study(&side);
     let node = side.node("sink", sink.port, "SINK");
-    let later = Schedule::After(Duration::from_secs(1));
+    // Not before the files are gone, however slow the computer is.
+    let later = Schedule::After(Duration::from_secs(3600));
     let job = side.service.send_study(study, node, later).unwrap();
     let series = side.library.series(study).unwrap();
     let reports = series.iter().find(|s| s.modality == "SR").unwrap();
     side.library.delete_series(&[reports.id]).unwrap();
     assert_eq!(sink.count(), 0);
+    side.service.retry_send_job(job).unwrap();
     let done = side.finished(job);
     assert_eq!((done.counts.sent, done.counts.missing), (3, 1));
     assert_eq!(done.problem, Some(Reason::Missing));

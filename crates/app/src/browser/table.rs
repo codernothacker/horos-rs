@@ -157,7 +157,8 @@ impl Column {
                 r.accession_number.clone()
             }),
             Self::Description => ColumnInfo {
-                series: |s| or_unknown(&s.protocol),
+                // Without one it is empty. "unknown" would be read as a missing description.
+                series: |s| s.protocol.trim().to_owned(),
                 ..column("Study Description", S::Description, 155.0, 50.0, |r| {
                     r.description.clone()
                 })
@@ -725,8 +726,14 @@ impl Browser {
                 Column::Name => (Weight::Semi, INK),
                 _ => (Weight::Medium, if selected { INK } else { VALUE }),
             };
-            let galley = widgets::line(ui, text, input.size.text(), weight, color, cell.width());
-            draw_text(ui, galley, cell, place.info.right, color);
+            let info = &place.info;
+            let on_page = self.pages.get(&(index / PAGE)).map_or(&[][..], |p| p);
+            let others =
+                (on_page.iter()).filter(|_| may_be_cut(place.column) && !self.names_hidden);
+            let others: Vec<String> = others.map(|r| (info.text)(r)).collect();
+            let size = input.size.text();
+            let galley = told_line(ui, text, &others, (size, weight, color), cell.width());
+            draw_text(ui, galley, cell, info.right, color);
         }
         // Over the row, because they lie on it.
         let mut handled = false;
@@ -815,7 +822,15 @@ impl Browser {
             }
             let known = *text != UNKNOWN;
             let color = if known { VALUE } else { DIM };
-            let galley = widgets::line(ui, text, small, Weight::Medium, color, cell.width());
+            let others: Vec<String> = match place.column {
+                Column::Name => {
+                    let all = self.outline.series(study).iter();
+                    all.map(|s| (place.info.series)(s)).collect()
+                }
+                _ => Vec::new(),
+            };
+            let look = (small, Weight::Medium, color);
+            let galley = told_line(ui, text, &others, look, cell.width());
             draw_text(ui, galley, cell, place.info.right, color);
         }
         let modifiers = ui.input(|i| i.modifiers);
@@ -1171,6 +1186,29 @@ impl RowInput<'_> {
         let cell = Rect::from_min_size(at, vec2(place.width, self.size.height()));
         ui.is_rect_visible(cell).then_some(cell)
     }
+}
+
+/// Columns whose texts can be long and have to be told apart.
+fn may_be_cut(column: Column) -> bool {
+    matches!(column, Column::Name | Column::Id | Column::Description)
+}
+
+/// One line. When it has to be cut it is not like one of the `others`, which stand there too.
+fn told_line(
+    ui: &Ui,
+    text: &str,
+    others: &[String],
+    (size, weight, color): (f32, Weight, Color32),
+    room: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let whole = widgets::line(ui, text, size, weight, color, room);
+    if !whole.elided || others.is_empty() {
+        return whole;
+    }
+    let font = look::text(size, weight);
+    let width = |t: &str| super::fit::width(ui, t, &font) + 2.0;
+    let short = super::fit::short(text, room, width, others.iter().map(String::as_str));
+    widgets::line(ui, &short, size, weight, color, room)
 }
 
 fn draw_text(

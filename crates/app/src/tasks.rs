@@ -31,6 +31,8 @@ pub enum Message {
     Opened(Option<StudyId>, browser::Report),
     Browser(browser::Answer),
     View(ViewId, viewer::Answer),
+    /// Which open views are of studies that have changed.
+    Shown(crate::app::Shown),
     /// Studies with such images, all of them or those of one series.
     Marked(Marked, Option<SeriesId>, Result<Vec<StudyId>, String>),
     /// The study of the next patient in the list, or of the one before with `false`.

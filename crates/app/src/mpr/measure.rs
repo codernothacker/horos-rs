@@ -325,7 +325,7 @@ pub fn value(points: &[Vec3]) -> Option<f64> {
 fn words(points: &[Vec3]) -> Option<String> {
     let value = value(points)?;
     Some(if points.len() == 2 {
-        format!("{value:.1} mm")
+        crate::length::short(value)
     } else {
         format!("{value:.1}°")
     })
@@ -381,11 +381,15 @@ pub fn depth(reach: &[Vec3; 2]) -> f64 {
 /// What is not certain about points that were found in a 3D picture.
 pub fn unsure(m: &SpaceMeasure) -> Option<String> {
     if let Some([low, high]) = range(m) {
-        return Some(format!("Ends not certain: {low:.1} to {high:.1} mm"));
+        return Some(format!(
+            "Ends not certain: {} to {}",
+            crate::length::short(low),
+            crate::length::short(high)
+        ));
     }
     let deepest = m.sight.as_ref()?.reach.iter().map(depth);
     let deepest = deepest.fold(0.0, f64::max);
-    (deepest > 0.0).then(|| format!("Depth not certain: {deepest:.1} mm"))
+    (deepest > 0.0).then(|| format!("Depth not certain: {}", crate::length::short(deepest)))
 }
 
 /// Where it was made, when that was not in a plane.
@@ -1114,7 +1118,7 @@ impl Scene {
         }
         if m.shape.is_some() {
             if let Some(Size::Area { around, .. }) = self.size_of(m) {
-                about += &format!("\nPerimeter {around:.1} mm");
+                about += &format!("\nPerimeter {}", crate::length::short(around));
             }
             for line in self.lines_of(m, false).into_iter().skip(1) {
                 about += &format!("\n{line}");

@@ -59,6 +59,20 @@ pub struct Image {
     pub named: bool,
     /// Texts of the file are, which nobody has looked at.
     pub text: bool,
+    /// The images of the other windows in the same picture.
+    pub beside: Vec<Beside>,
+}
+
+/// The study of the file, and what has made the image of it.
+pub type Beside = (Option<StudyId>, Option<(Arc<Remade>, usize)>);
+
+impl Image {
+    /// All images in the picture.
+    fn parts(&self) -> impl Iterator<Item = (Option<StudyId>, Option<&(Arc<Remade>, usize)>)> {
+        let first = (self.study, self.made.as_ref());
+        let beside = self.beside.iter().map(|b| (b.0, b.1.as_ref()));
+        std::iter::once(first).chain(beside)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,10 +145,15 @@ fn write(
     let kept = Images::default();
     for (page, image) in order.images.iter().enumerate() {
         let mut patients = nobody.nobody();
-        patients.add(image.study.ok_or_else(gone)?);
-        let (picture, _) = order.film.on_page(page).next().ok_or_else(gone)?;
-        patients.add_sources(std::slice::from_ref(&picture.source))?;
-        if let Some((made, at)) = &image.made {
+        if image.beside.len() + 1 != order.film.on_page(page).count() {
+            return Err("the pictures have changed".into());
+        }
+        for ((study, made), (picture, _)) in image.parts().zip(order.film.on_page(page)) {
+            patients.add(study.ok_or_else(gone)?);
+            patients.add_sources(std::slice::from_ref(&picture.source))?;
+            let Some((made, at)) = made else {
+                continue;
+            };
             patients.add_sources(&made.sources(*at))?;
             if let Some((series, wanted)) = made.other() {
                 patients.add_series(series)?;
@@ -179,9 +198,13 @@ fn write(
             open = Some((path.clone(), file));
         }
         let (_, file) = open.as_ref().ok_or_else(gone)?;
-        let mut sources = vec![picture.source.clone()];
-        if let Some((made, at)) = &image.made {
-            sources = made.sources(*at);
+        let mut sources = Vec::new();
+        for ((_, made), (picture, _)) in image.parts().zip(film.on_page(page)) {
+            let Some((made, at)) = made else {
+                sources.push(picture.source.clone());
+                continue;
+            };
+            sources.extend(made.sources(*at));
             let other = others.iter().find(|o| o.0 == Arc::as_ptr(made));
             sources.extend(
                 other.map_or_else(Vec::new, |o| o.1.beside(picture.header.geometry.as_ref())),
@@ -202,7 +225,11 @@ fn write(
         let one = One {
             file,
             header: &picture.header,
-            placed: Placed::of(film, page, size, &picture.header),
+            beside: film.on_page(page).skip(1).map(|p| &*p.0.header).collect(),
+            placed: match image.beside.is_empty() {
+                true => Placed::of(film, page, size, &picture.header),
+                false => Placed::nowhere(),
+            },
             size,
             image,
             series: &series[&study].0,
@@ -247,6 +274,15 @@ pub enum Placed {
 const MM: f64 = 25.4;
 
 impl Placed {
+    /// Of several images side by side, which have no place and no size together.
+    fn nowhere() -> Self {
+        Self::Sides {
+            sides: Default::default(),
+            spacing: None,
+            at_detector: false,
+        }
+    }
+
     pub fn of(film: &Film, page: usize, size: Size, header: &FrameHeader) -> Self {
         let mut found = Self::Sides {
             sides: Default::default(),
@@ -360,6 +396,8 @@ struct One<'a> {
     file: &'a DicomFile,
     /// As the picture has it, after all that was done to the image.
     header: &'a FrameHeader,
+    /// The other images in the picture.
+    beside: Vec<&'a FrameHeader>,
     placed: Placed,
     size: Size,
     image: &'a Image,
@@ -373,22 +411,30 @@ struct One<'a> {
 impl One<'_> {
     /// What was done, without a name of anybody.
     fn words(&self) -> String {
-        let mut words = "Not for diagnostic use. Picture of an image as it was shown, with \
-                         window and colours."
-            .to_owned();
+        let what = match self.beside.len() {
+            0 => "an image as it was".to_owned(),
+            n => format!("{} images side by side as they were", n + 1),
+        };
+        let mut words =
+            format!("Not for diagnostic use. Picture of {what} shown, with window and colours.");
         match self.image.rois {
             0 => {}
             1 => words += " One ROI is drawn in the pixels.",
             n => words += &format!(" {n} ROIs are drawn in the pixels."),
         }
-        let header = self.header;
-        for what in header.done_to_it() {
-            words += &format!(" {}.", what.trim_end_matches('.'));
+        let headers = || std::iter::once(self.header).chain(self.beside.iter().copied());
+        let mut done = Vec::new();
+        for what in headers().flat_map(|h| h.done_to_it()) {
+            let what = format!(" {}.", what.trim_end_matches('.'));
+            if !done.contains(&what) {
+                words += &what;
+                done.push(what);
+            }
         }
-        if header.changed {
+        if headers().any(|h| h.changed) {
             words += " Pixel values changed by hand.";
         }
-        if header.by_hand {
+        if headers().any(|h| h.by_hand) {
             words += " Lengths in the pixels come from a calibration by hand; the size of the \
                       pixels is not in this file.";
         }
@@ -417,6 +463,11 @@ impl One<'_> {
         };
         put(out, tags::ROWS, VR::US, rows.into());
         put(out, tags::COLUMNS, VR::US, columns.into());
+        if !self.beside.is_empty() {
+            // The other images can be of the other side.
+            put(out, tags::LATERALITY, VR::CS, PrimitiveValue::Empty);
+            out.remove_element(tags::IMAGE_LATERALITY);
+        }
         self.placed.write(self.file, self.header, out);
         samples(out, 3, 8);
         put(out, tags::PLANAR_CONFIGURATION, VR::US, 0_u16.into());

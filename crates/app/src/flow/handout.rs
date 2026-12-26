@@ -445,15 +445,16 @@ impl Step for HandOn {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        let pages = match self.1 {
-            To::Paper => app.features.print.pages.len(),
-            _ => app.features.movie.pages.len(),
+        // Not by the number of pages: one that has done its work goes when another is asked for.
+        let last = match self.1 {
+            To::Paper => app.features.print.last,
+            _ => app.features.movie.last,
         };
         let kind = match self.1 {
             To::Paper => Kind::Print,
             _ => Kind::Movie,
         };
-        stage.tab = Some(FeatureTab(kind, pages as u32 + 1));
+        stage.tab = Some(FeatureTab(kind, last + 1));
         app.request(Request::To(self.0, Command::HandOn(1, self.1)));
         Ok(())
     }

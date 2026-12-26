@@ -42,7 +42,7 @@ mod side;
 mod split;
 mod table;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod thumbnails;
 mod tool_icons;
 mod tools;
@@ -137,6 +137,7 @@ pub enum Request {
     CloseStudies(Vec<StudyId>),
     /// The files or data of a study are others now. A view that shows it reads it again.
     StudyChanged(StudyId),
+    StudiesChanged(Vec<StudyId>),
     SaveSettings,
 }
 
@@ -197,6 +198,9 @@ pub struct BrowserContext<'a> {
     pub importing: Option<&'a Importing>,
     /// Studies with a tab or window.
     pub open_studies: Vec<StudyId>,
+    /// Something was merged or taken apart, and it is not known yet which studies the open ones
+    /// belong to now.
+    pub merges_asked: bool,
     /// The list has the keys of the main window.
     pub keys: bool,
     /// For the application.

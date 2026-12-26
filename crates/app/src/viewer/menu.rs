@@ -1,18 +1,25 @@
 //! The menus "2D Viewer" and "ROI" of the menu bar, in the order and with the words of Horos.
 //! They do the same as the toolbar and the keys.
 
+use super::controls::Panel;
 use super::key_images::Many;
 use super::own::own_names;
 use super::settings::Annotations;
+use super::text::Choice;
 use super::toolbar::VIEWS;
 use super::true_size::PIXEL_BY_PIXEL;
 use super::{Content, KeyImages, Settings, StudyView, SyncBy, ViewContext, ViewRequest};
 use crate::feature::{self, Kind};
 use crate::keys;
 use crate::look::search;
-use eframe::egui::{Button, ScrollArea, Ui};
+use crate::theme;
+use eframe::egui::{
+    Button, CursorIcon, Id, Popup, PopupAnchor, PopupKind, Response, ScrollArea, Stroke,
+    TextWrapMode, Ui,
+};
 use std::f64::consts::{FRAC_PI_2, PI};
 use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
+use viewer_types::VoiFunction;
 
 /// The usual key of a function, or for one without any its name in [`keys::actions`].
 pub(super) fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
@@ -320,6 +327,7 @@ impl StudyView {
             self.add_window();
             ui.close();
         }
+        chosen = self.function_entries(ui).or(chosen);
         let (usual, file) = self.presets();
         let mut number = 0;
         for list in [usual, file] {
@@ -338,6 +346,80 @@ impl StudyView {
         if let Some(command) = chosen {
             self.apply(command);
         }
+    }
+
+    /// A click on the window, the colours or the slab that an image tells has the choice there.
+    pub(super) fn choice_on_image(&mut self, ui: &Ui, tile: usize, response: &Response) {
+        if let Some((of, choice, place)) = self.choosing.filter(|c| c.0 == tile) {
+            let mut open = true;
+            let id = Id::unique(("choice on an image", self.id));
+            Popup::new(
+                id,
+                ui.ctx().clone(),
+                PopupAnchor::ParentRect(place),
+                ui.layer_id(),
+            )
+            .kind(PopupKind::Menu)
+            .open_bool(&mut open)
+            .show(|ui| {
+                ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                let height = ui.ctx().content_rect().height() * 0.7;
+                let list = ScrollArea::vertical().max_height(height);
+                list.show(ui, |ui| match choice {
+                    Choice::Window => self.window_entries(ui),
+                    Choice::Clut => self.colour_entries(ui),
+                    Choice::Slab | Choice::OnTop => {}
+                });
+            });
+            self.choosing = open.then_some((of, choice, place));
+        }
+        // ROIs come first, and a tool draws on every place.
+        let Some(at) = response.hover_pos().filter(|_| self.rois.tool().is_none()) else {
+            return;
+        };
+        let cells = self.tiles[tile].content().map_or(&[][..], Content::cells);
+        let mut all = cells.iter().flat_map(|c| &c.choices);
+        let Some((choice, place)) = all.find(|c| c.1.contains(at)).copied() else {
+            return;
+        };
+        if self.rois.is_any_under_pointer(ui, tile) {
+            return;
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        let line = Stroke::new(1.0, theme::ANNOTATION);
+        ui.painter().hline(place.x_range(), place.bottom(), line);
+        if !response.clicked() {
+            return;
+        }
+        match choice {
+            Choice::Slab => self.extra = Some(Panel::Slab),
+            Choice::OnTop => self.extra = Some(Panel::Fusion),
+            // The click that opens it would close it at once.
+            _ => self.choosing = Some((tile, choice, place)),
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// For images whose file asks for another function than a linear one.
+    pub(super) fn function_entries(&self, ui: &mut Ui) -> Option<Command> {
+        let viewport = &self.active()?.viewport;
+        let now = viewport.windowing()?.function == VoiFunction::Sigmoid;
+        let mut chosen = None;
+        for (on, name) in [
+            (true, "SIGMOID, as in the file"),
+            (false, "Linear, as in Horos"),
+        ] {
+            let Some(command) = viewport.with_sigmoid(on) else {
+                break;
+            };
+            if on {
+                ui.separator();
+            }
+            if ui.radio(now == on, name).clicked() {
+                chosen = Some(command);
+            }
+        }
+        chosen
     }
 
     pub(super) fn colour_entries(&mut self, ui: &mut Ui) {

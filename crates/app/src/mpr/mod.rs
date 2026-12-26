@@ -104,14 +104,14 @@ type Made = Result<Arc<Gfx>, RenderError>;
 #[derive(Default)]
 pub struct Mpr {
     /// Number of the newest tab.
-    last: u32,
+    pub(crate) last: u32,
     windows: BTreeMap<u32, Window>,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
     pub gfx: Option<Arc<Gfx>>,
     /// The shaders are being compiled.
     making: Option<Receiver<Made>>,
     gfx_error: Option<String>,
-    has_gpu: bool,
+    pub(crate) has_gpu: bool,
     /// Of the studies that its windows show, or that are still being written.
     measures: BTreeMap<StudyId, Arc<measure::Store>>,
 }

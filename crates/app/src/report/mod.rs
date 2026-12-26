@@ -143,6 +143,8 @@ pub enum Answer {
     Template(Option<PathBuf>),
     Page(u32, Step),
     Finished(Vec<(StudyId, u32, bool)>),
+    /// Something was imported for the studies of these pages.
+    Imported(Vec<u32>),
 }
 
 /// Asks for a file with this ending. None when the user has cancelled.
@@ -646,6 +648,11 @@ impl Report {
                     self.states.learn(study, images, finished);
                 }
             }
+            Answer::Imported(tabs) => {
+                for tab in tabs {
+                    self.read(tab, services);
+                }
+            }
         }
     }
 
@@ -725,15 +732,20 @@ impl Feature for Report {
     }
 
     fn imported(&mut self, studies: &[StudyId], cx: &mut FeatureContext) {
-        let library = cx.services.library;
-        let shown: Vec<StudyId> = studies.iter().map(|s| library.shown_in(*s)).collect();
-        let tabs = self
-            .pages
-            .iter()
-            .filter(|(_, p)| studies.contains(&p.study) || shown.contains(&p.study));
-        for tab in tabs.map(|(tab, _)| *tab).collect::<Vec<_>>() {
-            self.read(tab, cx.services);
+        if self.pages.is_empty() {
+            return;
         }
+        // Not here: while much is imported, the database can take seconds to answer.
+        let pages: Vec<(u32, StudyId)> = self.pages.iter().map(|(t, p)| (*t, p.study)).collect();
+        let studies = studies.to_vec();
+        self.run(cx.services, move |library, post, _| {
+            let shown: Vec<StudyId> = studies.iter().map(|s| library.shown_in(*s)).collect();
+            let of = |study| studies.contains(study) || shown.contains(study);
+            let tabs: Vec<u32> = pages.iter().filter(|p| of(&p.1)).map(|p| p.0).collect();
+            if !tabs.is_empty() {
+                post.send(Answer::Imported(tabs));
+            }
+        });
     }
 
     fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {

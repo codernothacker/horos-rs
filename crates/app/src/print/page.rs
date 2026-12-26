@@ -7,7 +7,7 @@ use super::printer::{Note, Output, PdfFile, PerSheet, Printer, Printing, SIZES, 
 use super::work::{Images, preview, print};
 use super::{Answer, Settings};
 use crate::browser::series_title;
-use crate::feature::{FeatureContext, Request};
+use crate::feature::{Fate, FeatureContext, Request, titled};
 use crate::films;
 use crate::made::Made;
 use crate::pacs::widgets::{
@@ -115,6 +115,10 @@ struct Form {
 
 pub struct PrintPage {
     number: u32,
+    /// Of the tab.
+    pub title: String,
+    /// Something was chosen here that is on no paper yet.
+    touched: bool,
     post: Post<Answer>,
     writing: Arc<()>,
     pub printing: Option<Arc<dyn Printing>>,
@@ -208,6 +212,8 @@ impl PrintPage {
         let mut page = Self {
             _held: cx.services.library.hold_files(),
             number,
+            title: titled("Print", cx.services.library, study),
+            touched: false,
             post,
             writing,
             printing,
@@ -715,6 +721,25 @@ impl PrintPage {
         }
     }
 
+    /// What becomes of its place when another page is asked for.
+    pub fn fate(&self, study: StudyId, shown: Option<&SavedView>, made: bool) -> Fate {
+        let of_study = self.study == study && self.made.is_none() && !made;
+        let busy = self.running.is_some() || self.picking || self.waiting || self.asking.is_some();
+        let is_done = matches!(self.report, Some(Report::Printed { .. }));
+        match () {
+            _ if busy || self.editor.is_some() => Fate::Stays,
+            _ if self.touched && of_study && self.shown.as_ref() == shown => Fate::IsTheOne,
+            _ if self.touched => Fate::Stays,
+            _ if is_done || of_study => Fate::Goes,
+            _ => Fate::Stays,
+        }
+    }
+
+    /// Its choices are those of the user.
+    pub fn keep(&mut self) {
+        self.touched = true;
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }
@@ -1114,6 +1139,7 @@ impl PrintPage {
             }
             Step::Done(report) => {
                 self.running = None;
+                self.touched &= !matches!(report, Report::Printed { .. });
                 self.report = Some(report);
             }
         }
@@ -1183,9 +1209,11 @@ impl PrintPage {
                                 }
                                 return;
                             }
+                            let before = self.choices();
                             self.what_ui(ui, cx);
                             ui.add_space(10.0);
                             self.form_ui(ui, cx);
+                            self.touched |= before != self.choices();
                         });
                 });
             Frame::new().show(ui, |ui| {
@@ -1193,6 +1221,12 @@ impl PrintPage {
                 self.pages_ui(ui, cx);
             });
         });
+    }
+
+    fn choices(&self) -> (What, [usize; 4], Settings) {
+        let on = [self.same_part, self.patient, self.rois].map(usize::from);
+        let numbers = [self.every, on[0], on[1], on[2]];
+        (self.what, numbers, self.form.clone())
     }
 
     fn what_ui(&mut self, ui: &mut Ui, cx: &FeatureContext) {

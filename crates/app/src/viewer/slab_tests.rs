@@ -116,9 +116,12 @@ fn a_slab_has_the_values_of_its_images_and_says_what_it_is() {
             };
             assert_eq!(*v, wanted as f32, "{kind:?} {images} {i}");
         }
-        let text = format!("{} of {images} images, {images}", kind.name());
-        let wanted = text.replace(&format!(", {images}"), &format!(", {}.00 mm", 2 * images));
-        assert!(written(&mut p).contains(&wanted), "{:?}", written(&mut p));
+        // Which images, and no box over the image.
+        let (name, mm) = (kind.name(), 2 * images);
+        let wanted = format!("30-{} of 59, {name} {mm}.00 mm", 29 + images);
+        let texts = written(&mut p);
+        assert!(texts.contains(&wanted), "{wanted}: {texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("images")), "{texts:?}");
     }
     // Always, also when the annotations are switched off.
     app(&mut p).settings_mut().viewer.annotations = false;

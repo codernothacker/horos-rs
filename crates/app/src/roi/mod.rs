@@ -104,7 +104,7 @@ pub use bar::{TOOLS, usual_key};
 use crate::feature::Request;
 use crate::tasks::{Bus, Services, lock};
 use crate::viewer::ViewId;
-use eframe::egui::{self, Color32, Rect, Vec2};
+use eframe::egui::{self, Rect, Vec2};
 use growing::Growing;
 use images::{Facts, Images, Known};
 use order::Order;
@@ -202,6 +202,9 @@ pub struct Label {
     base: egui::Pos2,
     /// Nothing of the image can be seen below it.
     card: bool,
+    /// The line from the outline of its ROI, where there is one.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests look where it goes"))]
+    tie: places::Tie,
     pub lines: Vec<String>,
 }
 
@@ -242,6 +245,8 @@ pub struct Rois {
     /// Pixels that cannot be read.
     unreadable: HashMap<RoiId, Arc<Roi>>,
     texts: HashMap<RoiId, (Arc<Roi>, Vec<String>)>,
+    /// Of the lengths in the texts that are kept.
+    unit: crate::length::Unit,
     /// How many ROIs there were at this revision, for `color_in_turn`.
     counted: Option<(u64, usize)>,
     /// The same on thick images. These are never saved.
@@ -280,8 +285,6 @@ pub struct Rois {
     on_screen: Vec<(usize, Canvas)>,
     /// How far the user moved the values of an ROI.
     moved_labels: HashMap<RoiId, Vec2>,
-    /// The colour of the study, for the values.
-    pub accent: Color32,
     /// Small labels instead of cards.
     pub plain: bool,
     /// The mouse works on the image, and the values give way.
@@ -317,6 +320,8 @@ pub struct Rois {
     table: Option<commands::Table>,
     /// Histogram and plot.
     graphs: [Option<graphs::Graph>; 2],
+    /// How large their pictures are.
+    graph_size: Vec2,
     /// Where the pointer is in the plot.
     marked: Option<(ImageKey, Point)>,
     /// To be saved for Horos while a name for the file is chosen.
@@ -385,6 +390,7 @@ impl Rois {
             measured: HashMap::new(),
             unreadable: HashMap::new(),
             texts: HashMap::new(),
+            unit: crate::length::unit(),
             counted: None,
             slabs: slab::Texts::default(),
             fused: fused::Texts::default(),
@@ -408,7 +414,6 @@ impl Rois {
             labels: Vec::new(),
             on_screen: Vec::new(),
             moved_labels: HashMap::new(),
-            accent: crate::look::NOW,
             plain: false,
             faded: false,
             drawings: paint::Drawings::default(),
@@ -430,6 +435,7 @@ impl Rois {
             volume: None,
             table: None,
             graphs: [None, None],
+            graph_size: graphs::USUAL,
             marked: None,
             said_at: None,
             offered: None,
@@ -460,8 +466,9 @@ impl Rois {
         self.tool
     }
 
-    /// Nothing is on its way that would change what is on the screen.
-    pub fn settled(&self) -> bool {
+    /// Nothing is on its way that would change what is on the screen, but for
+    /// [`Self::counts_pixels`].
+    pub fn answered(&self) -> bool {
         !matches!(self.reading, Reading::Runs)
             && self.waiting.is_none()
             && self.pending.is_none()
@@ -478,7 +485,11 @@ impl Rois {
             && self.ordered > 0
             && !self.places.is_open()
             && self.crowded == self.crowded_before
-            && self.labels.iter().all(|l| !l.is_waiting())
+    }
+
+    /// Beside an ROI it is said that its values are still to come.
+    pub fn counts_pixels(&self) -> bool {
+        self.labels.iter().any(Label::is_waiting)
     }
 
     /// The images that have ROIs now, saved or not. `None` until they have been read.

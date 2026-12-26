@@ -5,6 +5,7 @@
 mod menu;
 #[cfg(test)]
 mod menu_tests;
+mod tabs;
 
 use crate::adapter;
 use crate::args::Args;
@@ -39,10 +40,11 @@ use eframe::egui::{
 use eframe::egui_wgpu::{RenderState, WgpuError};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, Node, Split, SurfaceIndex, TabViewer};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use viewer_engine::{FrameLoader, LoaderConfig};
 use viewer_library::{ImportEvent, Library, SeriesId, StudyId};
@@ -197,6 +199,33 @@ pub fn run(args: &Args) -> Result<u8, String> {
     })?;
     outcome.as_ref().map_or(Ok(()), Outcome::result)?;
     Ok(0)
+}
+
+/// What is new about studies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum News {
+    Arrived,
+    Changed,
+}
+
+impl News {
+    fn work(self) -> fn(&mut StudyView, Services) {
+        match self {
+            Self::Arrived => StudyView::follow_arrivals,
+            Self::Changed => StudyView::read,
+        }
+    }
+}
+
+/// An answer to [`App::tell_views`].
+pub struct Shown {
+    /// The library that was asked, see [`App::opened`].
+    opened: u64,
+    news: News,
+    /// These are to be told, too.
+    views: Vec<ViewId>,
+    /// The study that each open one is shown in.
+    merged: HashMap<StudyId, StudyId>,
 }
 
 /// What eframe drives.
@@ -513,6 +542,8 @@ pub struct App {
     pub listed: bool,
     /// Opened already, and held until this one has ended.
     next: Option<Next>,
+    /// Chosen in the list of all tabs.
+    wanted_tab: Option<Tab>,
     /// All work has ended, and the next one can begin.
     ended: bool,
     /// The window that shows its menu bar for now.
@@ -522,8 +553,16 @@ pub struct App {
     /// Two studies side by side have their controls together: over the whole main window, with
     /// the tools for this view.
     stage: Option<(egui::Rect, ViewId)>,
+    /// Tabs are beside each other, so that it has to be seen which one has the keys.
+    several_fronts: bool,
     folder: PathBuf,
     shelf: Shelf,
+    /// Another number for each library that was opened, in the whole process.
+    opened: u64,
+    /// The studies that the open ones are shown in, as far as something was merged since then.
+    merged: HashMap<StudyId, StudyId>,
+    /// Questions about it that are on their way.
+    merges_asked: usize,
     settings: Settings,
     tasks: Tasks,
     loader: FrameLoader,
@@ -638,6 +677,9 @@ impl App {
             next: None,
             ended: false,
             shelf: Shelf::Opening,
+            opened: 0,
+            merged: HashMap::new(),
+            merges_asked: 0,
             settings: Settings::default(),
             loader,
             thumbnails: Thumbnails::new(ctx)?,
@@ -684,7 +726,9 @@ impl App {
             menu_window: None,
             alt: None,
             stage: None,
+            several_fronts: false,
             full_screen: None,
+            wanted_tab: None,
             features: Features::default(),
             handout: Handout::default(),
             backups: Backups::default(),
@@ -1704,6 +1748,7 @@ impl App {
         }
         self.take_handed_over();
         self.text_shown = self.settings.share_text(self.text_shown);
+        crate::length::use_unit(self.settings.program.length);
         self.databases.logic(&self.tasks);
         self.preferences.logic(&self.settings, &self.tasks);
         self.thumbnails.update(ctx);
@@ -1716,11 +1761,9 @@ impl App {
                 continue;
             };
             let (asks, stays) = (view.begins_to_ask(), view.stays());
-            let study = match &self.shelf {
-                // A tab from before it was merged.
-                Shelf::Open(library) if stays || left.is_some() => library.shown_in(view.study),
-                _ => view.study,
-            };
+            // It can be a tab from before it was merged.
+            let opened = view.study;
+            let study = self.shown_as(opened);
             if left == Some(Leaving::Tab) {
                 self.close_view(id);
                 if self.browser.deletes(study) {
@@ -1844,6 +1887,10 @@ impl App {
         library.set_comment_rule(self.settings.browser.comments.rule());
         // Made or fetched before the program ended.
         self.import(crate::browser::incoming::left_over(library.root()));
+        static OPENED: AtomicU64 = AtomicU64::new(1);
+        self.opened = OPENED.fetch_add(1, Ordering::Relaxed);
+        self.merged.clear();
+        self.merges_asked = 0;
         self.shelf = Shelf::Open(library);
         self.with_features(|features, cx| {
             for kind in Kind::ALL {
@@ -1879,6 +1926,7 @@ impl App {
             Message::View(id, answer) => {
                 self.with_view(id, |view, services| view.receive(answer, services));
             }
+            Message::Shown(answer) => self.shown_now(answer),
             Message::Request(request) => self.request(request),
             Message::Import(event) => {
                 if let ImportEvent::Imported(images) = &event {
@@ -1906,9 +1954,7 @@ impl App {
                         _ => self.add_report(report),
                     }
                     self.browser.refresh();
-                    for study in studies {
-                        self.on_views_of(study, StudyView::follow_arrivals);
-                    }
+                    self.tell_views(News::Arrived, studies);
                 }
             }
             Message::Opened(study, report) => {
@@ -2156,6 +2202,7 @@ impl App {
         for (_, leaf) in self.windows.dock.iter_leaves_mut() {
             leaf.tab_bar_hidden = no_strip;
         }
+        self.several_fronts = self.windows.fronts().len() > 1;
         self.stage = match self.windows.fronts()[..] {
             [Tab::View(a), Tab::View(b)] if self.pairs.iter().any(|p| p.has(a) && p.has(b)) => {
                 let leads = if keys == Some(Tab::View(b)) { b } else { a };
@@ -2163,13 +2210,18 @@ impl App {
             }
             _ => None,
         };
+        let names = self.tab_names(ui);
         let mut dock = std::mem::replace(&mut self.windows.dock, DockState::new(Vec::new()));
+        dock.translations.accessibility.add_button = tabs::ALL_TABS.into();
+        let fronts = names.too_many.then(|| dock.clone());
         let style = theme::dock_style(ui);
         DockArea::new(&mut dock)
             .style(style)
             .hidable_tab_bars(no_strip)
             .show_leaf_close_all_buttons(false)
             .show_leaf_collapse_buttons(false)
+            .show_add_buttons(names.too_many)
+            .show_add_popup(names.too_many)
             .show_inside(
                 ui,
                 &mut Tabs {
@@ -2178,10 +2230,19 @@ impl App {
                     requests: &mut requests,
                     views: &mut views,
                     closed: &mut closed,
+                    names: &names,
+                    fronts: fronts.as_ref(),
                 },
             );
+        if names.too_many && !no_strip {
+            tabs::mark_lists(ui, &dock);
+        }
         self.windows.dock = dock;
         self.windows.adopt_floating();
+        if let Some(tab) = self.wanted_tab.take() {
+            self.show(tab);
+            ui.ctx().request_repaint();
+        }
         for (id, request) in views {
             self.view_request(id, request);
         }
@@ -2302,6 +2363,9 @@ impl App {
         let chosen = &self.settings.pacs.on_demand;
         let row = self.browser.page_row();
         self.features.pacs.look_at(row, chosen);
+        let open = self.views.values().map(|v| v.study);
+        let mut open_studies: Vec<StudyId> = open.flat_map(|s| [s, self.shown_as(s)]).collect();
+        open_studies.dedup();
         let mut cx = BrowserContext {
             services: Services {
                 library,
@@ -2321,7 +2385,8 @@ impl App {
             activity,
             distant: self.features.pacs.distant(),
             importing: self.importing.as_ref(),
-            open_studies: self.views.values().map(|v| v.study).collect(),
+            open_studies,
+            merges_asked: self.merges_asked > 0,
             keys,
             requests: Vec::new(),
         };
@@ -2366,6 +2431,7 @@ impl App {
         });
         let mut cx = ViewContext {
             loaded,
+            beside: self.several_fronts && !own_window && !full_screen,
             stage: stage.map(|s| s.0),
             leads: stage.is_none_or(|s| s.1 == id),
             place,
@@ -2461,14 +2527,14 @@ impl App {
             }
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
-            R::StudyChanged(study) => self.study_changed(study),
+            R::StudyChanged(study) => self.studies_changed(vec![study]),
             R::StudiesArrived => {
                 let views: Vec<ViewId> = self.views.values().map(|v| v.id).collect();
                 for view in views {
                     self.with_view(view, StudyView::follow_arrivals);
                 }
             }
-            R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
+            R::ImagesArrived(study) => self.tell_views(News::Arrived, vec![study]),
             R::SaveSettings => self.save_settings(),
             R::ShowStudies => self.list_in_front(),
             R::ShowOnly(studies) => {
@@ -2516,24 +2582,69 @@ impl App {
         }
     }
 
-    fn study_changed(&mut self, study: StudyId) {
-        if let Shelf::Open(library) = &self.shelf {
-            self.features.plugins.images_changed(&[study], library);
-        }
-        self.on_views_of(study, StudyView::read);
+    fn studies_changed(&mut self, studies: Vec<StudyId>) {
+        self.with_features(|features, cx| features.plugins.images_changed(&studies, cx.services));
+        self.tell_views(News::Changed, studies);
     }
 
-    fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {
-        let shown = match &self.shelf {
-            Shelf::Open(library) => library.shown_in(study),
-            _ => study,
+    /// The open views of these studies show what is new. Those that were opened before their
+    /// study was merged into one of them are found in the background: an import can bring
+    /// thousands, and the window goes on meanwhile.
+    fn tell_views(&mut self, news: News, studies: Vec<StudyId>) {
+        let Shelf::Open(library) = &self.shelf else {
+            return;
         };
-        let views = self.views.values();
-        let views = views.filter(|v| v.study == study || v.study == shown);
-        let views: Vec<ViewId> = views.map(|v| v.id).collect();
-        for view in views {
-            self.with_view(view, &work);
+        if self.views.is_empty() && self.merges_asked == 0 {
+            // It may be taken apart before one of them is opened again.
+            self.merged.clear();
+            return;
         }
+        if studies.is_empty() {
+            return;
+        }
+        let library = library.clone();
+        let open: Vec<(ViewId, StudyId)> = self.views.values().map(|v| (v.id, v.study)).collect();
+        let named: HashSet<StudyId> = studies.iter().copied().collect();
+        let (these, others): (Vec<_>, Vec<_>) = open.iter().partition(|v| named.contains(&v.1));
+        for (view, _) in these {
+            self.with_view(view, news.work());
+        }
+        if news == News::Changed {
+            self.merges_asked += 1;
+        } else if others.is_empty() {
+            return;
+        }
+        let opened = self.opened;
+        self.tasks.query(move |bus| {
+            let shown: HashSet<StudyId> = studies.iter().map(|s| library.shown_in(*s)).collect();
+            let views = others.into_iter().filter(|v| shown.contains(&v.1));
+            bus.send(Message::Shown(Shown {
+                opened,
+                news,
+                views: views.map(|v| v.0).collect(),
+                merged: open.iter().map(|v| (v.1, library.shown_in(v.1))).collect(),
+            }));
+        });
+    }
+
+    fn shown_now(&mut self, answer: Shown) {
+        // The numbers of studies and views mean others in another library.
+        if answer.opened != self.opened {
+            return;
+        }
+        if answer.news == News::Changed {
+            self.merges_asked = self.merges_asked.saturating_sub(1);
+        }
+        self.merged = answer.merged;
+        for view in answer.views {
+            self.with_view(view, answer.news.work());
+        }
+    }
+
+    /// The study that an open one is shown in: another one when it was merged after it was
+    /// opened.
+    fn shown_as(&self, study: StudyId) -> StudyId {
+        self.merged.get(&study).copied().unwrap_or(study)
     }
 
     /// From the menus. The window with the settings is drawn above the main window.
@@ -2555,6 +2666,8 @@ impl App {
             Page::Keys => show(Kind::Arrange, arrange::KEYS),
             Page::Protocols => show(Kind::Arrange, arrange::PROTOCOLS),
             Page::Nodes => show(Kind::Pacs, pacs::SETTINGS),
+            Page::Rules => show(Kind::Pacs, pacs::RULES),
+            Page::FilmPrinters => show(Kind::Print, crate::print::PRINTERS),
             Page::Auto => show(Kind::Pacs, pacs::AUTO),
             Page::Shared => show(Kind::Pacs, pacs::SHARED),
             Page::Web => show(Kind::Web, web::TAB),
@@ -2687,12 +2800,8 @@ impl App {
             }
             Request::CloseStudies(studies) => {
                 // Also one that was opened before it was merged into one of them.
-                let shown = |study| match &self.shelf {
-                    Shelf::Open(library) => library.shown_in(study),
-                    _ => study,
-                };
-                let views = self.views.values();
-                let views = views.filter(|v| studies.contains(&shown(v.study)));
+                let is_one = |s| studies.contains(&s) || studies.contains(&self.shown_as(s));
+                let views = self.views.values().filter(|v| is_one(v.study));
                 let views: Vec<ViewId> = views.map(|v| v.id).collect();
                 for view in views {
                     // It asks first, and closes by itself unless the user wants to stay.
@@ -2707,7 +2816,8 @@ impl App {
                 self.loader.forget_closed();
                 films::films().close();
             }
-            Request::StudyChanged(study) => self.study_changed(study),
+            Request::StudyChanged(study) => self.studies_changed(vec![study]),
+            Request::StudiesChanged(studies) => self.studies_changed(studies),
             Request::SaveSettings => self.save_settings(),
         }
     }
@@ -3060,6 +3170,9 @@ struct Tabs<'a> {
     requests: &'a mut Vec<Request>,
     views: &'a mut Vec<(ViewId, ViewRequest)>,
     closed: &'a mut Vec<FeatureTab>,
+    names: &'a tabs::Names,
+    /// Which tabs are in front, when there is a list of all.
+    fronts: Option<&'a DockState<Tab>>,
 }
 
 /// Windows that say themselves what has to be visible in them.
@@ -3083,13 +3196,19 @@ impl TabViewer for Tabs<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
-        match tab {
-            Tab::Studies => "Local Database".into(),
-            Tab::View(id) => match self.app.view(*id) {
-                Some(view) => view.title().into(),
-                None => "Study".into(),
-            },
-            Tab::Feature(tab) => self.app.features.get(tab.0).title(tab.1).into(),
+        self.names.shown(*tab).into()
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        let (whole, shown) = (self.names.whole(*tab), self.names.shown(*tab));
+        if whole != shown {
+            response.clone().on_hover_text(whole);
+        }
+    }
+
+    fn add_popup(&mut self, ui: &mut Ui, _: egui_dock::NodePath) {
+        if let Some(dock) = self.fronts {
+            self.app.all_tabs_menu(ui, dock, self.names);
         }
     }
 
@@ -3166,5 +3285,152 @@ mod tests {
         w.remove(a);
         w.remove(b);
         assert_eq!((w.torn_off.len(), docked(&w)), (0, vec![Tab::Studies]));
+    }
+
+    use crate::browser::tests::{idle, small};
+    use crate::testing::{Program, app, until};
+    use viewer_library::questions_of_this_thread as asked;
+
+    fn studies(p: &mut Program) -> Vec<StudyId> {
+        let all = app(p).browser.total().unwrap();
+        let rows = (0..all).map(|i| app(p).browser.row(i).unwrap().id);
+        rows.collect()
+    }
+
+    fn settled(p: &mut Program) {
+        until(p, "views", |a| {
+            a.merges_asked == 0 && a.views.values().all(StudyView::settled)
+        });
+        idle(p);
+    }
+
+    /// One study is opened, and merged into another one after that. Nothing that is told about
+    /// studies, however many, is asked on the thread of the window.
+    #[test]
+    fn many_changes_and_a_deletion_do_not_ask_on_the_windows_thread() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut p = small(folder.path(), 40);
+        let all = studies(&mut p);
+        let (part, whole) = (all[0], all[1]);
+        let view = app(&mut p).open(part, None).unwrap();
+        settled(&mut p);
+        let library = app(&mut p).library().unwrap().clone();
+        library.merge_studies(whole, &[part]).unwrap();
+
+        let before = asked();
+        app(&mut p).browser_request(Request::StudyChanged(whole));
+        assert!(app(&mut p).merges_asked > 0);
+        settled(&mut p);
+        assert_eq!(app(&mut p).shown_as(part), whole);
+        app(&mut p).browser_request(Request::StudiesChanged(all.clone()));
+        app(&mut p).tell_views(News::Arrived, all.clone());
+        app(&mut p).browser.select_all();
+        app(&mut p)
+            .browser
+            .set_status(viewer_library::StudyStatus::Reviewed);
+        settled(&mut p);
+        assert_eq!(asked(), before);
+
+        // The one that it is shown in is deleted, so its images are not left open.
+        app(&mut p).browser_request(Request::CloseStudies(vec![all[2]]));
+        assert!(app(&mut p).view(view).is_some());
+        app(&mut p).show(Tab::Studies);
+        app(&mut p).browser.refresh();
+        idle(&mut p);
+        let at = studies(&mut p).iter().position(|s| *s == whole).unwrap();
+        app(&mut p).browser.select(at as u32, whole);
+        let before = asked();
+        app(&mut p).browser.ask_delete();
+        idle(&mut p);
+        app(&mut p).browser.confirm_delete().unwrap();
+        until(&mut p, "deleted", |a| a.browser.total() == Some(38));
+        assert!(app(&mut p).view(view).is_none());
+        assert_eq!(asked(), before);
+    }
+
+    /// Studies and views of two libraries have the same numbers.
+    #[test]
+    fn an_answer_about_another_library_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut p = small(folder.path(), 3);
+        let all = studies(&mut p);
+        let view = app(&mut p).open(all[0], None).unwrap();
+        settled(&mut p);
+        let answer = |opened| Shown {
+            opened,
+            news: News::Changed,
+            views: vec![view],
+            merged: [(all[0], all[1])].into(),
+        };
+        let opened = app(&mut p).opened;
+        let bus = app(&mut p).tasks.bus.clone();
+        bus.send(Message::Shown(answer(opened - 1)));
+        p.step();
+        assert_eq!(app(&mut p).shown_as(all[0]), all[0]);
+        assert!(app(&mut p).view(view).unwrap().settled());
+        // One about this library is taken.
+        app(&mut p).receive(Message::Shown(answer(opened)));
+        assert_eq!(app(&mut p).shown_as(all[0]), all[1]);
+        assert!(!app(&mut p).view(view).unwrap().settled());
+        settled(&mut p);
+    }
+
+    /// More images come for the series that is shown with a ROI, in an MPR and in 3D, while the
+    /// pages for sharing and arrangement are open. Each of them is in front during an import.
+    #[test]
+    fn no_page_asks_on_the_windows_thread_during_an_import() {
+        use crate::feature::{Command, Request as Ask};
+        use crate::testing::{make_test_data, with_data};
+        use make_test_data::volume3d as data;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut p = with_data(folder.path(), data::STUDIES, data::make);
+        let library = app(&mut p).library().unwrap().clone();
+        let uid = "2.25.301794261948172.4000";
+        let study = library.studies_by_study_instance_uid(uid).unwrap()[0].id;
+        let all = library.series(study).unwrap();
+        let series = all.iter().find(|s| s.description == "Straight").unwrap().id;
+
+        for kind in [Kind::Mpr, Kind::Volume3d] {
+            app(&mut p).request(Ask::To(kind, Command::OpenSeries(series)));
+            p.step();
+        }
+        let pages = [
+            FeatureTab(Kind::Web, crate::web::TAB),
+            FeatureTab(Kind::Arrange, crate::arrange::PROTOCOLS),
+            FeatureTab(Kind::Arrange, crate::arrange::WORKSPACES),
+        ];
+        for page in pages {
+            app(&mut p).request(Ask::Show(page));
+            p.step();
+        }
+        let view = app(&mut p).open(study, Some(series)).unwrap();
+        settled(&mut p);
+        let view = app(&mut p).views.get_mut(&view.0).unwrap();
+        view.rois_mut().set_tool(Some(viewer_roi_tools::Tool::Oval));
+        until(&mut p, "all pages", |a| {
+            let open = [Kind::Mpr, Kind::Volume3d, Kind::Web, Kind::Arrange];
+            open.into_iter().all(|k| a.features.get(k).settled())
+        });
+        let tabs = app(&mut p).windows.dock.iter_all_tabs();
+        let tabs: Vec<Tab> = tabs.map(|t| *t.1).collect();
+        assert_eq!(tabs.len(), 7, "{tabs:?}");
+
+        for (round, tab) in tabs.into_iter().enumerate() {
+            app(&mut p).show(tab);
+            p.run_steps(3);
+            app(&mut p).report = None;
+            let more = folder.path().join(format!("more-{round}"));
+            make_test_data::browser::make_some(&more, 10 + round as u32).unwrap();
+            let before = asked();
+            app(&mut p).import(vec![more]);
+            until(&mut p, "import", |a| a.report.is_some());
+            app(&mut p).request(Ask::ImagesArrived(study));
+            app(&mut p).request(Ask::StudyChanged(study));
+            // The study itself is only drawn when it is in front.
+            until(&mut p, "answers", |a| a.merges_asked == 0);
+            p.run_steps(5);
+            assert_eq!(asked(), before, "{tab:?}");
+        }
     }
 }

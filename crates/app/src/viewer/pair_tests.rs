@@ -350,6 +350,47 @@ fn windows_closing_and_a_new_start() {
     assert_eq!(z(&mut p, a), 145.0);
 }
 
+/// Each study has one image, and still everybody sees which of them the keys are for.
+#[test]
+fn the_study_with_the_keys_is_marked() {
+    use crate::viewer::tile::ACTIVE;
+    use eframe::egui::{Rect, Shape};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let [a, b] = linked(&mut p, "Same coordinates");
+    let frames = |p: &Program| -> Vec<Rect> {
+        let shapes = p.output().shapes.iter();
+        let frame = |s: &eframe::egui::epaint::ClippedShape| match &s.shape {
+            // The small pictures of the series have frames too.
+            Shape::Rect(r) if r.stroke.width == ACTIVE && r.rect.height() > 200.0 => Some(r.rect),
+            _ => None,
+        };
+        shapes.filter_map(frame).collect()
+    };
+    for id in [a, b, a] {
+        let tile = at(&mut p, id).own;
+        p.hover_at(tile.center());
+        p.step();
+        for pressed in [true, false] {
+            p.event(eframe::egui::Event::PointerButton {
+                pos: tile.center(),
+                button: eframe::egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            p.step();
+        }
+        p.run_steps(3);
+        let frames = frames(&p);
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert!(tile.contains(frames[0].center()), "{tile} {frames:?}");
+    }
+    // Alone there is nothing to tell apart.
+    app(&mut p).close_view(b);
+    p.run_steps(3);
+    assert!(frames(&p).is_empty());
+}
+
 /// Also where the tabs above one of them have a scroll bar, and the thumbnails take room at one
 /// side only.
 #[test]
