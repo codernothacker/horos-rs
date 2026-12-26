@@ -2247,3 +2247,26 @@ fn all_nodes_are_seen_together_and_the_rules_have_a_page() {
     let rules = p.get_by_label_contains("New rule").rect();
     assert!(rules.top() < 300.0, "{rules:?}");
 }
+
+#[test]
+fn the_part_below_the_results_shows_all_its_lines() {
+    let folder = tempfile::tempdir().unwrap();
+    let archive = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", archive.port)]);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    p.run_steps(3);
+    let before = p.get_by_label("Retrieve").rect();
+    select(&mut p, "EX-2010");
+    p.run_steps(3);
+    let button = p.get_by_label("Retrieve").rect();
+    let last = p.get_by_label("The series are asked for only when you want to see them.");
+    let status = p.get_by_label("PACS").rect();
+    assert!(last.rect().bottom() + 4.0 < status.top());
+    // Its buttons are where they were before a study was chosen.
+    assert!(
+        (button.top() - before.top()).abs() < 1.5,
+        "{before} {button}"
+    );
+}

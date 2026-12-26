@@ -32,7 +32,7 @@ const ROOMY: f32 = 520.0;
 /// From this width on several groups of conditions stand in one row.
 const WIDE: f32 = 1200.0;
 /// Of the part below the results: the name of the study and how its retrieve goes.
-const STUDY_HEIGHT: f32 = 2.0 * theme::CONTROL + 26.0;
+const STUDY_HEIGHT: f32 = 2.0 * theme::CONTROL + 44.0;
 /// And its series.
 const SERIES_HEIGHT: f32 = 190.0;
 /// So many are fetched without a question.
