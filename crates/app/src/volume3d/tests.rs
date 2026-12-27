@@ -1321,11 +1321,10 @@ fn the_preset_in_use_is_marked() {
     let marked = |p: &mut Program| {
         open_presets(p, tab);
         let names = ["Muscles, vessels, bone", "Bone", "Skin"];
-        let on = names.map(|n| {
+        names.map(|n| {
             let node = p.get_by_label(n).accesskit_node();
             node.toggled() == Some(Toggled::True)
-        });
-        on
+        })
     };
     assert_eq!(marked(&mut p), [true, false, false]);
     preset(&mut p, tab, "Skin");
