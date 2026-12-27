@@ -5,7 +5,7 @@
 //! picture it is, and would be wrong as soon as the curve or the crop box changes. So some rays
 //! are followed through the blocks of the volume, on the processor.
 
-use super::{Params, RayMode, RaycastJob, RenderError};
+use super::{Params, RayMode, RaycastJob, RenderError, SlabMode};
 use crate::blocks::is_set;
 use std::sync::Arc;
 
@@ -21,6 +21,11 @@ const LEAST: f64 = 0.01;
 
 /// What passing through a clear block costs beside reading it.
 const PASSING: f64 = 0.03;
+
+/// What a ray for a maximum or minimum costs, compared with one that reads every sample as for a
+/// mean: it leaves out the blocks that cannot change it. In a CT of the abdomen; there is no
+/// other way to know it before. The speed that a maximum teaches is right for a mean by that.
+const EXTREME: f64 = 0.4;
 
 /// Of a picture of one job, whatever its size and the distance between its samples.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,6 +184,13 @@ impl RaycastJob<'_> {
         let solids = 2.0 * f64::from(u8::from(self.solids.is_some())) / all;
         let own = 1.0 - top - solids;
         let skips = matches!(self.mode, RayMode::Volume(_));
+        let all_read = match self.mode {
+            RayMode::Projection {
+                mode: SlabMode::Max | SlabMode::Min,
+                ..
+            } => EXTREME,
+            _ => 1.0,
+        };
         let mut furthest = 0.0f64;
         let mut share = |band: u32| {
             let mut sum = [0.0; 2];
@@ -188,10 +200,9 @@ impl RaycastJob<'_> {
                 furthest = furthest.max(f64::from(way.longest));
             }
             let [inside, found] = sum.map(|v| f64::from(v) / f64::from(RAYS) / longest);
-            let read = if skips {
-                found + PASSING * (inside - found).max(0.0)
-            } else {
-                inside
+            let read = match skips {
+                true => found + PASSING * (inside - found).max(0.0),
+                false => inside * all_read,
             };
             (own * read + solids * inside + top).clamp(LEAST, 1.0) as f32
         };
