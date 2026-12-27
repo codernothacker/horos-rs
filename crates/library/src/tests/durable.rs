@@ -21,6 +21,10 @@ struct State {
     /// Those after it go well again.
     once: bool,
     settled: Vec<usize>,
+    /// Rows were added, and the disk was not told to empty its cache since.
+    recorded: bool,
+    /// A source was taken away in that time.
+    early: bool,
 }
 
 /// Knows what a power cut would take away.
@@ -57,7 +61,9 @@ impl Disk {
 
     fn is_safe(&self, path: &Path) -> bool {
         let state = self.state();
-        path.exists() && !state.open.contains(path) && !state.unnamed.contains(path)
+        path.exists()
+            && !state.open.contains(path)
+            && !path.ancestors().any(|p| state.unnamed.contains(p))
     }
 
     /// The database is kept as it is, which is the worst case for the files.
@@ -69,7 +75,7 @@ impl Disk {
             }
         }
         for path in &state.unnamed {
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir_all(path));
         }
     }
 
@@ -84,6 +90,7 @@ impl Disk {
                 "conflict" => CONFLICTS,
                 _ => return,
             };
+            disk.state().recorded = true;
             let safe = disk.is_safe(&stored_path(&root, kind, FileId(id)));
             seen.lock().unwrap().push(safe);
         });
@@ -115,16 +122,30 @@ impl FileSystem for Disk {
     fn remove(&self, path: &Path) -> io::Result<()> {
         let remove = || RealFs.remove(path);
         self.change(remove, |s| {
+            s.early |= s.recorded && path.parent().is_some_and(|p| p.ends_with("incoming"));
             s.open.remove(path);
             s.unnamed.remove(path);
         })
     }
     fn create_dir(&self, path: &Path) -> io::Result<()> {
-        self.change(|| RealFs.create_dir(path), |_| {})
+        // One of the many with files, and not those of the library itself.
+        let shard = |p: &Path| p.ends_with(IMAGES) || p.ends_with(CONFLICTS);
+        let new = !path.exists() && path.parent().is_some_and(shard);
+        self.change(
+            || RealFs.create_dir(path),
+            |s| {
+                if new {
+                    s.unnamed.insert(path.to_owned());
+                }
+            },
+        )
     }
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         let sync = || RealFs.sync_dir(path);
-        self.change(sync, |s| s.unnamed.retain(|f| f.parent() != Some(path)))
+        self.change(sync, |s| {
+            s.unnamed.retain(|f| f.parent() != Some(path));
+            s.recorded &= !path.join("library.sqlite").exists();
+        })
     }
     fn available_space(&self, _: &Path) -> io::Result<u64> {
         Ok(u64::MAX)
@@ -237,6 +258,7 @@ fn power_cut_after_each_change(way: Way, once: bool) {
         let on = disk.state().done <= cut;
         drop(t);
         disk.lose();
+        assert!(!disk.state().early, "{cut}");
         assert!(rows.lock().unwrap().iter().all(|safe| *safe), "{cut}");
 
         let t = Library::open(&root).unwrap();

@@ -158,7 +158,7 @@ impl Target {
 /// place yet, see `Inner::settle`.
 pub(crate) struct Prepared {
     pub source: PathBuf,
-    stamp: Stamp,
+    pub stamp: Stamp,
     file: Box<Parsed>,
     target: Target,
     mode: Mode,
@@ -246,6 +246,8 @@ pub(crate) struct Inner {
     pub upgraded: Option<Upgraded>,
     pub fs: Box<dyn FileSystem>,
     ids: Mutex<Ids>,
+    /// Folders of files that were made, but whose names may not be durable yet.
+    new_shards: Mutex<BTreeSet<PathBuf>>,
     /// Sources being imported, so that the watch and the network receiver do
     /// not take the same file.
     claims: Mutex<HashSet<PathBuf>>,
@@ -415,6 +417,7 @@ impl Inner {
             upgraded,
             fs,
             ids: Mutex::default(),
+            new_shards: Mutex::default(),
             claims: Mutex::default(),
             held: Mutex::default(),
             comments: Mutex::default(),
@@ -938,7 +941,7 @@ impl Inner {
         });
         let placed = placed.collect();
         for folder in folders {
-            self.fs.sync_dir(&folder).map_err(Error::io(action))?;
+            self.sync_shard(&folder).map_err(Error::io(action))?;
         }
         Ok(placed)
     }
@@ -955,17 +958,28 @@ impl Inner {
     /// Bring a file that is durable into its place, durably.
     pub fn move_in(&self, from: &Path, kind: &str, id: FileId) -> Result<()> {
         let folder = self.place(from, kind, id)?;
-        let synced = self.fs.sync_dir(&folder);
+        let synced = self.sync_shard(&folder);
         synced.map_err(Error::io("store a file"))
     }
 
-    /// Gives the folder, which has to be synced after it.
+    fn sync_shard(&self, folder: &Path) -> io::Result<()> {
+        self.fs.sync_dir(folder)?;
+        let new = lock(&self.new_shards).contains(folder);
+        if let Some(parent) = folder.parent().filter(|_| new) {
+            self.fs.sync_dir(parent)?;
+            lock(&self.new_shards).remove(folder);
+        }
+        Ok(())
+    }
+
+    /// Gives the folder, for `sync_shard` after it.
     fn place(&self, from: &Path, kind: &str, id: FileId) -> Result<PathBuf> {
         let folder = self.shard(kind, id);
         let store = |f: &dyn Fn() -> io::Result<()>| f().map_err(Error::io("store a file"));
         if !folder.is_dir() {
+            // First, so that others who find the folder know that it is new.
+            lock(&self.new_shards).insert(folder.clone());
             store(&|| self.fs.create_dir(&folder))?;
-            store(&|| self.fs.sync_dir(&self.root.join(kind)))?;
         }
         let to = self.stored_path(kind, id);
         // Numbers are not used again, so this cannot be. But if it were, it would be the
@@ -1114,16 +1128,22 @@ impl Inner {
         })
     }
 
-    /// Delete a source that is safely recorded, unless it has changed. When
-    /// that fails it is found to be a duplicate the next time.
-    pub fn remove_source(&self, source: &Path, stamp: Stamp) {
-        if Stamp::of(source).is_ok_and(|s| s == stamp) {
-            let _ = self.fs.remove(source);
+    /// Delete sources that are recorded, unless they have changed. When one stays it is found to
+    /// be a duplicate the next time. After an error all of them are still there.
+    pub fn remove_sources(&self, sources: &[(&Path, Stamp)]) -> Result<()> {
+        if sources.is_empty() {
+            return Ok(());
         }
-    }
-
-    pub fn finish_source(&self, item: &Prepared) {
-        self.remove_source(&item.source, item.stamp);
+        // On macOS a commit can still be in the cache of the disk only. This empties it; that it
+        // is this folder does not matter. Without the commit, the sweep would remove the copies.
+        let synced = self.fs.sync_dir(&self.root);
+        synced.map_err(Error::io("store the changes of the database"))?;
+        for (source, stamp) in sources {
+            if Stamp::of(source).is_ok_and(|s| s == *stamp) {
+                let _ = self.fs.remove(source);
+            }
+        }
+        Ok(())
     }
 
     /// Move a file out of the way. The row is written first; without its file
