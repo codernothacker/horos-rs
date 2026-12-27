@@ -261,16 +261,20 @@ fn render(p: vec2f) -> vec4f {
     var part = -1;
     // Samples before this one are in a block that is known to have something. To ask for each of
     // them takes long without a graphics card.
+    // Not with `continue` in a condition within a condition: the compiler of Direct3D 12 made a
+    // black picture of that.
     var known = 0;
     for (var j = 0; j < ray.count; j++) {
         let v = ray.start + distance_of(ray, j) * ray.move_by;
+        var next = j;
         if j >= known {
             let block = block_of(v);
             known = after_block(ray, j, block);
-            if !is_seen(block) {
-                j = known - 1;
-                continue;
-            }
+            next = select(known, j, is_seen(block));
+        }
+        if next > j {
+            j = next - 1;
+            continue;
         }
         if hidden(v) {
             continue;
@@ -314,13 +318,15 @@ fn pick(pixel: i32) -> vec4f {
         let t = distance_of(ray, j);
         let v = ray.start + t * ray.move_by;
         // Every block is seen in a projection.
+        var next = j;
         if j >= known {
             let block = block_of(v);
             known = after_block(ray, j, block);
-            if !is_seen(block) {
-                j = known - 1;
-                continue;
-            }
+            next = select(known, j, is_seen(block));
+        }
+        if next > j {
+            j = next - 1;
+            continue;
         }
         if hidden(v) {
             continue;
