@@ -66,7 +66,7 @@ impl Pace {
         work: Duration::from_millis(12),
         beyond: 4.0,
         draft: 1.3,
-        quiet: 4.0,
+        quiet: 2.0,
     };
     /// About 26 million samples in a second on a computer of GitHub, where the rest of a frame
     /// takes 90 ms.
@@ -91,6 +91,10 @@ const WAITING: u32 = 2;
 const SOON: u64 = 8;
 /// ... which may take so many times the work of the draft before.
 const FINER: u64 = 4;
+/// While something moves, what a draft may have grows by no more than this from one to the next:
+/// one that is too large is seen as a stop. Not the draft itself, as some of [`DRAFTS`] have more
+/// than twice the work of the one before.
+const STEP: u64 = 2;
 /// Without a sign of the adapter for this long, the next frame looks whether it is there.
 const LOST: Duration = Duration::from_secs(1);
 /// So long the shader for volume rendering waits for the first projection.
@@ -219,6 +223,10 @@ impl Speed {
                 quick.min(safe * 1.3).max(self.now * 1.05).min(far)
             });
             self.now = new.min(most).clamp(pace.least, Self::MOST);
+            // As it was believed and not as it was measured: a time can be far too short when the
+            // signs that a frame began and ended come together. In a draft of two frames the
+            // second lowest is the higher one.
+            let new = self.now;
             self.low = match self.low {
                 [a, _] if new < a => [new, a],
                 [a, b] => [a, new.min(b)],
@@ -929,6 +937,12 @@ struct Part {
     passes: RaycastPasses,
 }
 
+/// Samples that the next draft may have while something moves, when it was `before` for the last
+/// one.
+fn in_steps(budget: u64, before: Option<u64>) -> u64 {
+    before.map_or(budget, |n| budget.min(n.saturating_mul(STEP)))
+}
+
 /// Whether a frame has all that it may have. A rest that is less than a row of pixels does not
 /// count, if a frame can have rows at all: parts of rows would need submissions of their own.
 fn is_enough(handed: u64, row: u64, budget: u64) -> bool {
@@ -1094,6 +1108,8 @@ pub struct Picture {
     spare: Vec<RaycastTarget>,
     /// What was wanted last, and since when.
     asked: Option<(Wanted, Instant)>,
+    /// Samples that the last draft could have, while something moves.
+    moving: Option<u64>,
     waiting: Arc<Mutex<Waiting>>,
     watch: Watch,
     error: Option<RenderError>,
@@ -1171,10 +1187,11 @@ impl Picture {
     fn next(&self, gfx: &Gfx, wanted: &Wanted, ctx: &egui::Context) -> Option<Quality> {
         let shown = self.latest().filter(|s| s.wanted == *wanted);
         let Some(shown) = shown else {
-            if wanted.cost(FULL) <= gfx.budget(wanted, false) {
+            let limited = |budget| in_steps(budget, self.moving);
+            if wanted.cost(FULL) <= limited(gfx.budget(wanted, false)) {
                 return Some(FULL);
             }
-            let budget = gfx.budget(wanted, true);
+            let budget = limited(gfx.budget(wanted, true));
             let fits = |q: &&Quality| wanted.cost(**q) <= budget;
             return Some(
                 *DRAFTS
@@ -1218,6 +1235,8 @@ impl Picture {
                 target,
             });
         }
+        let is_first = self.latest().is_none_or(|s| s.wanted != *wanted);
+        self.moving = is_first.then(|| in_steps(gfx.budget(wanted, true), self.moving).max(1));
         if quality == FULL {
             self.counts.fulls += 1;
         } else {
@@ -1784,6 +1803,65 @@ mod tests {
         assert_eq!(pace.filled(1.0, false, ms(12.0)), 1.0);
         assert_eq!(pace.filled(2.0, true, ms(30.0)), 1.6);
         assert_eq!(Pace::SOFTWARE.filled(1.0, true, ms(12.0)), 1.0);
+    }
+
+    /// The signs that a frame began and ended can come together, and then it took no time.
+    #[test]
+    fn a_time_that_is_far_too_short_does_not_make_the_next_draft_large() {
+        for pace in [Pace::HARDWARE, Pace::SOFTWARE] {
+            let mut speed = Speed::START;
+            speed.measured(pace.frame as f64 / pace.work.as_secs_f64(), &pace);
+            let usual = (pace.frame as f64 * 0.2) as u64;
+            for _ in 0..20 {
+                speed.learn(usual, pace.work, true, &pace);
+                speed.learn(usual / 2, pace.work, true, &pace);
+                speed.finish(&pace);
+            }
+            let before = speed.now;
+            // A draft of two frames, whose second one is what is left of it.
+            speed.learn(usual, Duration::from_micros(5), true, &pace);
+            speed.learn(usual / 20, pace.work / 4, false, &pace);
+            speed.finish(&pace);
+            let now = speed.now;
+            assert!(now <= 1.6 * before, "{before} then {now}");
+        }
+    }
+
+    /// The speed is far too high for one draft. And from a view with nearly nothing to a full one
+    /// and back, which is known before.
+    #[test]
+    fn one_wrong_speed_does_not_make_the_next_draft_the_finest() {
+        // Samples of a full picture, and of the drafts.
+        let of = |full: f64, q: &Quality| {
+            (full * 0.5 / q.gap / f64::from(q.pixels).powi(2)).ceil() as u64
+        };
+        let mut before = None;
+        let mut next = |full: f64, budget: u64| {
+            let budget = in_steps(budget, before);
+            before = Some(budget);
+            let quality = DRAFTS.iter().find(|q| of(full, q) <= budget);
+            of(full, quality.unwrap_or(&DRAFTS[DRAFTS.len() - 1]))
+        };
+        let (usual, empty, full) = (40_000_000, 10e6, 3600e6);
+        let drafts = |all: f64| DRAFTS.map(|q| of(all, &q));
+        let right = next(full, usual);
+        assert!(right <= usual);
+        // It was the finest one, with ten times the work of a frame and more.
+        assert!(drafts(full)[0] > 10 * usual);
+        assert!(next(full, 1 << 40) <= 2 * usual);
+        assert_eq!(next(full, usual), right);
+        for _ in 0..3 {
+            assert_eq!(next(empty, usual), drafts(empty)[0]);
+            assert_eq!(next(full, usual), right);
+        }
+        // An adapter that has become faster is believed after some pictures.
+        let mut last = right;
+        for _ in 0..6 {
+            last = next(full, 500_000_000);
+        }
+        assert_eq!(last, drafts(full)[0]);
+        // The first one after a rest is as large as the speed allows.
+        assert_eq!(in_steps(usual, None), usual);
     }
 
     #[test]
