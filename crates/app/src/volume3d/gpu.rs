@@ -55,6 +55,9 @@ pub struct Pace {
     /// The same of a frame of a full picture when nothing has moved for a while, at most. See
     /// [`Self::filled`].
     pub quiet: f64,
+    /// Work that is done within this time is no reason to give less. Without a graphics card
+    /// some of what the window needs is in that time, so that a little work seems to be slow.
+    pub in_time: Duration,
 }
 
 impl Pace {
@@ -67,6 +70,7 @@ impl Pace {
         beyond: 4.0,
         draft: 1.3,
         quiet: 1.5,
+        in_time: Duration::ZERO,
     };
     /// About 26 million samples in a second on a computer of GitHub, where the rest of a frame
     /// takes 90 ms.
@@ -76,10 +80,13 @@ impl Pace {
         frame: 1 << 20,
         least: 0.125,
         work: Duration::from_millis(120),
-        beyond: 2.0,
+        // Most rays end early, and then it does several times as much as in the trial.
+        beyond: 4.0,
         draft: 1.5,
         // Its frames wait for the work, whatever they last.
         quiet: 1.0,
+        // As long as a draft may take.
+        in_time: Duration::from_millis(180),
     };
 }
 
@@ -211,6 +218,9 @@ impl Speed {
     fn learn(&mut self, samples: u64, took: Duration, whole: bool, pace: &Pace) {
         let fits = pace.work.as_secs_f64() / took.as_secs_f64().max(1e-6);
         let new = samples as f64 * fits / pace.frame as f64;
+        if new < self.now && took <= pace.in_time {
+            return;
+        }
         // Down at once. Up in steps, because the rays of the next rows can be much longer than
         // these, and not from a little work, which is mostly the effort to begin.
         if new < self.now || whole {
@@ -943,10 +953,11 @@ fn in_steps(budget: u64, before: Option<u64>) -> u64 {
     before.map_or(budget, |n| budget.min(n.saturating_mul(STEP)))
 }
 
-/// Whether a frame has all that it may have. A rest that is less than a row of pixels does not
-/// count, if a frame can have rows at all: parts of rows would need submissions of their own.
-fn is_enough(handed: u64, row: u64, budget: u64) -> bool {
-    handed >= budget || (row <= budget && handed + row > budget)
+/// Whether a frame has all that it may have. A small rest does not count, as every submission
+/// costs time of its own. Nor does one that is less than the next `row` of pixels, when that is
+/// handed out as a whole.
+fn is_enough(handed: u64, row: Option<u64>, budget: u64) -> bool {
+    handed + budget / 16 >= budget || row.is_some_and(|r| r <= budget && handed + r > budget)
 }
 
 impl Part {
@@ -1328,7 +1339,7 @@ impl Picture {
                 break;
             }
             self.counts.pieces += 1;
-            let row = part.passes.next_row();
+            let row = part.passes.next_row(piece);
             handed = samples(&work.parts) - before;
             whole = is_enough(handed, row, budget);
             if whole {
@@ -1867,11 +1878,57 @@ mod tests {
     #[test]
     fn a_frame_ends_with_a_whole_row() {
         // Ten rows fit, and a bit more.
-        assert!(!is_enough(90, 10, 105));
-        assert!(is_enough(100, 10, 105));
+        assert!(!is_enough(90, Some(10), 105));
+        assert!(is_enough(100, Some(10), 105));
+        assert!(is_enough(80, Some(30), 105));
         // Not one row fits: parts of it, as many as may be.
-        assert!(!is_enough(50, 200, 105));
-        assert!(is_enough(105, 200, 105));
+        assert!(!is_enough(50, Some(200), 105));
+        assert!(is_enough(105, Some(200), 105));
+        // The same where a row needs several submissions anyway. The last one is not tiny.
+        assert!(!is_enough(80, None, 105));
+        assert!(is_enough(100, None, 105));
+    }
+
+    /// Numbers of a run on Windows without a graphics card. A row had 0.6 million samples and
+    /// needed three submissions, and what the window needed took most of the time.
+    #[test]
+    fn a_picture_does_not_get_slow_because_the_window_needs_time_as_well() {
+        let pace = Pace::SOFTWARE;
+        let (all, row, part) = (411_000_000u64, 611_000u64, 210_000u64);
+        // Before it the computer was busy with opening the window.
+        let mut speed = Speed {
+            now: 0.72,
+            known: Some(0.72),
+            trial: 0.67,
+            ..Speed::START
+        };
+        for _ in 0..3 {
+            let (mut done, mut frames) = (0, 0);
+            let (mut seconds, mut longest) = (0.0, 0.0f64);
+            while done < all {
+                let budget = (pace.frame as f64 * speed.now) as u64;
+                let mut handed = 0;
+                let mut whole = false;
+                while done < all && !whole {
+                    let next = part.min(row - done % row).min(budget - handed);
+                    let next = next.min(all - done);
+                    (handed, done) = (handed + next, done + next);
+                    // The next row is never handed out as a whole.
+                    whole = is_enough(handed, None, budget);
+                }
+                let window = [0.01, 0.08, 0.03, 0.085][frames % 4];
+                let took = window + handed as f64 / 33e6;
+                speed.learn(handed, Duration::from_secs_f64(took), whole, &pace);
+                longest = longest.max(took);
+                seconds += took + 0.1;
+                frames += 1;
+            }
+            // With 0.4 million in each frame it took 145 s.
+            assert!(seconds < 45.0 && longest < 0.2, "{seconds} s, {longest}");
+            // The last draft of another view: little work beside the window.
+            speed.learn(100_000, Duration::from_millis(95), false, &pace);
+            speed.finish(&pace);
+        }
     }
 
     /// Numbers of a run on Windows without a graphics card: the trial said 138 574 samples in a

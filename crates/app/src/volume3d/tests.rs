@@ -472,6 +472,7 @@ pub const SLOW: Pace = Pace {
     beyond: 1.0,
     draft: 1.0,
     quiet: 1.0,
+    in_time: Duration::ZERO,
 };
 
 /// The picture as it is drawn, red, green, blue and alpha of each pixel.
