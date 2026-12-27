@@ -1,5 +1,5 @@
-//! The toolbar of the 3D window, in the order and with the words of Horos, and the line below
-//! it for what the tool in the hand needs and says.
+//! The toolbar of the 3D window, with the words of Horos and in groups of what belongs together,
+//! and the line at the top for what the tool in the hand needs and says.
 
 use super::crop::{self, Crop, Side};
 use super::curve::OwnPreset;
@@ -12,9 +12,9 @@ use super::presets;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
 use super::stereo::How;
 use super::turning::{Goal, Route};
-use super::ui::{Frame, Wish, fraction, memory};
+use super::ui::{Frame, Wish, fraction, heading, memory};
 use super::window::Window;
-use crate::look::{Glyph, widgets};
+use crate::look::Glyph;
 use crate::made;
 use crate::mpr::bar::{self, item, row};
 use crate::mpr::icons::Icon;
@@ -102,6 +102,39 @@ pub fn escape(ui: &Ui, id: egui::Id) -> bool {
     floating::escape::<What>(ui, id)
 }
 
+/// What belongs together, by the keys of [`entries`] and in their order.
+pub const GROUPS: floating::Groups = &[
+    ("Mouse", &["Mouse button function"]),
+    (
+        "Look",
+        &[
+            "Mode",
+            "Organ",
+            "WL/WW & CLUT",
+            "3D Presets",
+            "CLUT Editor",
+            "Shading",
+            "Appearance",
+        ],
+    ),
+    ("Crop and cut", &["Crop", "Scissor State"]),
+    ("Measure and combine", &["Measure", "ROI Volumes", "Fusion"]),
+    ("Move", &["Fly Thru", "4D Player"]),
+    (
+        "View",
+        &[
+            "Orientations",
+            "Perspective",
+            "Stereo",
+            "Annotations",
+            "Fit",
+            "Reset",
+            "Begin Afresh",
+        ],
+    ),
+    ("Save", &["DICOM File", "Movie Export", "Surface"]),
+];
+
 /// The one that is lowest goes into the menu first.
 fn entries(w: &Window) -> Vec<Entry<What>> {
     use Place::{Offered, Usual};
@@ -116,16 +149,15 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         } else {
             "WL/WW & CLUT"
         };
+        // The mouse.
+        let hand = if inside { W::Look } else { W::Tools };
+        entries.push(item(hand, "Mouse button function", Usual, 20, true));
+        // How it looks.
         if inside {
-            entries.push(item(W::Look, "Mouse button function", Usual, 20, true));
             entries.push(item(W::Organ, "Organ", Usual, 19, false));
         } else {
-            entries.push(item(W::Tools, "Mouse button function", Usual, 20, true));
             entries.push(item(W::Mode, "Mode", Usual, 19, false));
         }
-        let fly = is(Panel::Fly);
-        let rank = if inside { 17 } else { 4 };
-        entries.push(item(W::Fly, "Fly Thru", Usual, rank, fly));
         // The key stays the same, so that the settings are those of both.
         entries.push(match item(W::Levels, levels, Usual, 18, false) {
             Entry::Item(i) => Entry::Item(toolbar::Item {
@@ -135,45 +167,51 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
             space => space,
         });
         if volume {
+            if !inside {
+                let on = is(Panel::Presets);
+                entries.push(item(W::Presets, "3D Presets", Usual, 16, on));
+            }
             let on = is(Panel::Editor);
             entries.push(item(W::Editor, "CLUT Editor", Usual, 15, on));
-            if !inside {
-                entries.push(item(W::Presets, "3D Presets", Usual, 16, false));
-            }
+            entries.push(item(W::Shading, "Shading", Usual, 9, false));
         }
+        let on = is(Panel::Appearance);
+        entries.push(item(W::Appearance, "Appearance", Usual, 8, on));
+        // What is hidden.
+        entries.push(item(W::Crop, "Crop", Usual, 13, scene.crop.on));
+        if !inside {
+            entries.push(item(W::Cuts, "Scissor State", Usual, 12, false));
+        }
+        // What is measured and laid over it.
+        let measure = is(Panel::Measure);
+        entries.push(item(W::Measure, "Measure", Usual, 13, measure));
+        entries.push(item(W::Bodies, "ROI Volumes", Usual, 7, is(Panel::Bodies)));
+        entries.push(item(W::Fusion, "Fusion", Usual, 11, scene.over.is_some()));
+        // What moves.
+        let rank = if inside { 17 } else { 10 };
+        entries.push(item(W::Fly, "Fly Thru", Usual, rank, is(Panel::Fly)));
         if w.is_in_time() {
             entries.push(item(W::Phases, "4D Player", Usual, 18, is(Panel::Phases)));
         }
-        entries.push(item(W::File, "DICOM File", Usual, 9, false));
-        entries.push(item(W::Movie, "Movie Export", Usual, 5, false));
-        entries.push(item(W::Crop, "Crop", Usual, 13, scene.crop.on));
-        if volume {
-            entries.push(item(W::Shading, "Shading", Usual, 11, false));
-        }
-        if !inside {
-            entries.push(item(W::Perspective, "Perspective", Usual, 10, false));
-        }
-        let measure = is(Panel::Measure);
-        entries.push(item(W::Measure, "Measure", Usual, 13, measure));
-        entries.push(item(W::Bodies, "ROI Volumes", Usual, 9, is(Panel::Bodies)));
-        let on = is(Panel::Appearance);
-        entries.push(item(W::Appearance, "Appearance", Usual, 8, on));
-        entries.push(item(W::Fusion, "Fusion", Usual, 12, scene.over.is_some()));
-        let stereo = scene.stereo.is_on();
-        entries.push(item(W::Stereo, "Stereo", Usual, 3, stereo));
         entries.push(Entry::Space);
+        // From where it is seen.
         entries.push(item(W::Sides, "Orientations", Usual, 14, false));
-        entries.push(item(W::Reset, "Reset", Usual, 17, false));
         if !inside {
-            entries.push(item(W::Cuts, "Scissor State", Usual, 12, false));
-            let surface = is(Panel::Surface);
-            entries.push(item(W::Surface, "Surface", Usual, 8, surface));
+            entries.push(item(W::Perspective, "Perspective", Usual, 4, false));
         }
-        entries.extend([
-            item(W::Text, "Annotations", Usual, 7, false),
-            item(W::Fit, "Fit", Offered, 6, false),
-            item(W::Afresh, "Begin Afresh", Offered, 5, false),
-        ]);
+        let stereo = scene.stereo.is_on();
+        entries.push(item(W::Stereo, "Stereo", Usual, 1, stereo));
+        entries.push(item(W::Text, "Annotations", Usual, 2, false));
+        entries.push(item(W::Fit, "Fit", Offered, 6, false));
+        entries.push(item(W::Reset, "Reset", Usual, 17, false));
+        entries.push(item(W::Afresh, "Begin Afresh", Offered, 5, false));
+        // What is kept of it.
+        entries.push(item(W::File, "DICOM File", Usual, 6, false));
+        entries.push(item(W::Movie, "Movie Export", Usual, 5, false));
+        if !inside {
+            let surface = is(Panel::Surface);
+            entries.push(item(W::Surface, "Surface", Usual, 3, surface));
+        }
     }
     entries
 }
@@ -274,9 +312,9 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
                 &TOOLS
             };
             let choices = tools.iter();
-            let choices = choices.map(|&(t, hint)| (t, t, scene.tool == t, hint));
+            let choices = choices.map(|&(t, name, hint)| (t, t, scene.tool == t, hint, name));
             let group = "Mouse button function";
-            let clicked = toolbar::group(ui, group, |ui| floating::hand(ui, choices));
+            let clicked = toolbar::group(ui, group, |ui| floating::hand_with_names(ui, choices));
             if let Some(tool) = clicked {
                 scene.tool = tool;
                 let id = floating::id(NAME, tab);
@@ -304,7 +342,10 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
             let hint = "CLUT editor: opacity and colours over the values";
             panel(ui, scene, "CLUT Editor", Panel::Editor, hint);
         }
-        What::Presets => own_presets(ui, scene, f),
+        What::Presets => {
+            let hint = "3D Presets: opacity and colours for tissues, with small pictures";
+            panel(ui, scene, "3D Presets", Panel::Presets, hint);
+        }
         What::File => files(ui, scene, patient.as_deref(), f),
         What::Movie => film(ui, scene, patient.as_deref(), f),
         What::Crop => cropping(ui, scene),
@@ -315,15 +356,13 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
                 scene.curve.shading = !on;
             }
         }
-        What::Perspective if floating::is_in_dock(ui) => {
-            let side = ui.spacing().interact_size.y;
+        What::Perspective => {
             let on = scene.eye.perspective;
             let hint = "Perspective: near parts are larger";
-            if widgets::plain(ui, side, Glyph::Eye, on, hint, "").clicked() {
+            if toolbar::button(ui, "Perspective", Glyph::Eye, on, hint).clicked() {
                 scene.set_perspective(!on);
             }
         }
-        What::Perspective => perspective(ui, scene),
         What::Sides => sides(ui, scene),
         What::Reset => {
             let hint = match scene.endo {
@@ -392,36 +431,64 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
     }
 }
 
-/// In the order of Horos.
-const TOOLS: [(Tool, &str); 7] = [
-    (Tool::Window, "Window Level (W, or hold Alt)"),
-    (Tool::Pan, "Move (M, Ctrl, or the middle button)"),
+/// In the order of Horos, with the names below them.
+const TOOLS: [(Tool, &str, &str); 7] = [
+    (Tool::Window, "WL/WW", "Window Level (W, or hold Alt)"),
+    (Tool::Pan, "Move", "Move (M, Ctrl, or the middle button)"),
     (
         Tool::Zoom,
+        "Zoom",
         "Zoom (Z, Shift, the right button, or Ctrl and the wheel)",
     ),
-    (Tool::Roll, "Rotate the picture (hold Ctrl and Shift)"),
-    (Tool::Turn, "3D Rotate (T, or hold Ctrl and Alt)"),
+    (
+        Tool::Roll,
+        "Rotate",
+        "Rotate the picture (hold Ctrl and Shift)",
+    ),
+    (
+        Tool::Turn,
+        "3D Rotate",
+        "3D Rotate (T, or hold Ctrl and Alt)",
+    ),
     (
         Tool::Scissor,
+        "Scissor",
         "Scissor: draw around what is to be hidden (S)",
     ),
     (
         Tool::Connected,
+        "Bone removal",
         "Bone removal: click it to hide all that is connected (B)",
     ),
 ];
 
 /// Of the endoscope. What it holds is flown and not turned.
-const INSIDE: [(Tool, &str); 5] = [
-    (Tool::Turn, "Look round (T, or Left and Right)"),
+const INSIDE: [(Tool, &str, &str); 5] = [
+    (
+        Tool::Turn,
+        "Look round",
+        "Look round (T, or Left and Right)",
+    ),
     (
         Tool::Zoom,
+        "Fly ahead",
         "Fly ahead and back (Z, the right button, the wheel, or Up and Down)",
     ),
-    (Tool::Pan, "Move sideways (M, Ctrl, or the middle button)"),
-    (Tool::Roll, "Rotate the picture (hold Ctrl and Shift)"),
-    (Tool::Window, "Where the wall begins (W, or hold Alt)"),
+    (
+        Tool::Pan,
+        "Sideways",
+        "Move sideways (M, Ctrl, or the middle button)",
+    ),
+    (
+        Tool::Roll,
+        "Rotate",
+        "Rotate the picture (hold Ctrl and Shift)",
+    ),
+    (
+        Tool::Window,
+        "Wall",
+        "Where the wall begins (W, or hold Alt)",
+    ),
 ];
 
 /// What fills the organ decides what is wall.
@@ -729,55 +796,10 @@ fn ends(ui: &mut Ui, scene: &mut Scene, unit: &Unit) {
     }
 }
 
-/// Those of the program, those of the user, and the way to a new one.
-fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
-    let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
-    {
-        let hint = "3D presets: opacity and colours for tissues";
-        // In a small window it stands beside another menu, which it must not cover.
-        let across = if egui::containers::menu::is_in_menu(ui) {
-            3
-        } else {
-            5
-        };
-        toolbar::menu(ui, "3D Presets", Panel::Presets, hint, true, |ui| {
-            ready_presets(ui, scene, across);
-            ui.separator();
-            let mut gone = None;
-            for (i, preset) in f.own.iter().enumerate() {
-                if !preset.is_for(hounsfield) {
-                    continue;
-                }
-                ui.horizontal(|ui| {
-                    let on = scene.curve.name == preset.name;
-                    if ui.add(Button::new(&preset.name).selected(on)).clicked() {
-                        if let Some(curve) = preset.curve(images) {
-                            scene.curve = curve;
-                            scene.chosen = None;
-                        }
-                        ui.close();
-                    }
-                    let hint = format!("Remove the preset {}", preset.name);
-                    if theme::tool(ui, theme::Close, false, &hint).clicked() {
-                        gone = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = gone {
-                f.own.remove(i);
-                f.wishes.push(Wish::SaveSettings);
-            }
-            if scene.naming.is_some() {
-                name_preset(ui, scene, f);
-            } else if ui.button("Save as preset…").clicked() {
-                scene.naming = Some(String::new());
-            }
-        });
-    }
-}
-
-/// With small pictures of this volume, in the groups of Horos.
-fn ready_presets(ui: &mut Ui, scene: &mut Scene, across: usize) {
+/// Beside the picture, which shows at once what is chosen here: those of the user, and those of
+/// the program in the groups of Horos, with small pictures of this volume.
+pub fn preset_panel(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+    own_presets(ui, scene, f);
     let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
     let wake = Arc::clone(&scene.wake);
     let small = scene
@@ -787,36 +809,84 @@ fn ready_presets(ui: &mut Ui, scene: &mut Scene, across: usize) {
     let all = presets::offered(hounsfield, images);
     let now = scene.curve.name.clone();
     let mut taken = None;
-    let height = (ui.ctx().content_rect().height() * 0.6).clamp(160.0, 560.0);
-    egui::ScrollArea::vertical()
-        .max_height(height)
-        .show(ui, |ui| {
-            let mut from = 0;
-            for group in all.chunk_by(|a, b| a.group == b.group) {
-                if !group[0].group.is_empty() {
-                    ui.label(RichText::new(group[0].group).color(theme::DIM));
+    let apart = 8.0;
+    ui.spacing_mut().item_spacing = vec2(apart, 6.0);
+    let across = ((ui.available_width() + apart) / (presets::TILE + apart)).floor();
+    let across = (across as usize).max(1);
+    // The one in use is seen when the panel is opened.
+    let id = ui.scope_id().with("seen");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let before = ui.data_mut(|d| d.get_temp_mut_or(id, 0u64).to_owned());
+    let opened = before + 1 < frame;
+    ui.data_mut(|d| d.insert_temp(id, frame));
+    let mut from = 0;
+    for group in all.chunk_by(|a, b| a.group == b.group) {
+        let name = match group[0].group {
+            "" => "Usual",
+            name => name,
+        };
+        heading(ui, name);
+        for (row, line) in group.chunks(across).enumerate() {
+            ui.horizontal_top(|ui| {
+                for (i, preset) in line.iter().enumerate() {
+                    let at = from + row * across + i;
+                    let picture = small.get(at).and_then(Option::as_ref);
+                    let on = now == preset.name;
+                    let tile = presets::tile(ui, preset, picture, on);
+                    if tile.clicked() {
+                        taken = Some(at);
+                    }
+                    if on && opened {
+                        tile.scroll_to_me(Some(egui::Align::Center));
+                    }
                 }
-                for (row, line) in group.chunks(across).enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for (i, preset) in line.iter().enumerate() {
-                            let picture = small.get(from + row * across + i);
-                            let picture = picture.and_then(Option::as_ref);
-                            if presets::tile(ui, preset, picture, now == preset.name).clicked() {
-                                taken = Some(from + row * across + i);
-                            }
-                        }
-                    });
-                }
-                from += group.len();
-            }
-        });
+            });
+        }
+        from += group.len();
+    }
     if let Some(preset) = taken.and_then(|i| all.into_iter().nth(i)) {
         scene.curve = preset.curve;
         scene.chosen = None;
         scene.appearance.background = preset.background;
         scene.appearance.smooth = preset.smooth;
-        ui.close();
+    }
+}
+
+/// Those of the user, and the way to a new one.
+fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+    let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
+    if f.own.iter().any(|p| p.is_for(hounsfield)) {
+        heading(ui, "Your own");
+    }
+    let mut gone = None;
+    for (i, preset) in f.own.iter().enumerate() {
+        if !preset.is_for(hounsfield) {
+            continue;
+        }
+        ui.horizontal(|ui| {
+            let on = scene.curve.name == preset.name;
+            let room = ui.available_width() - 38.0;
+            let button = Button::new(&preset.name).selected(on).truncate();
+            if ui.add(button.min_size(vec2(room, 0.0))).clicked()
+                && let Some(curve) = preset.curve(images)
+            {
+                scene.curve = curve;
+                scene.chosen = None;
+            }
+            let hint = format!("Remove the preset {}", preset.name);
+            if theme::tool(ui, theme::Close, false, &hint).clicked() {
+                gone = Some(i);
+            }
+        });
+    }
+    if let Some(i) = gone {
+        f.own.remove(i);
+        f.wishes.push(Wish::SaveSettings);
+    }
+    if scene.naming.is_some() {
+        name_preset(ui, scene, f);
+    } else if ui.button("Save as preset…").clicked() {
+        scene.naming = Some(String::new());
     }
 }
 
@@ -857,7 +927,6 @@ fn name_preset(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
     if close {
         scene.naming = None;
-        ui.close();
     }
 }
 
@@ -997,7 +1066,7 @@ fn cropping(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Crop", |ui| {
         let hint = "Crop box: drag its handles in the picture";
         let on = scene.crop.on;
-        if toolbar::cell(ui, Panel::Crop, on, hint).clicked() {
+        if toolbar::button(ui, "Crop", Panel::Crop, on, hint).clicked() {
             scene.set_crop(!on);
         }
         if floating::is_in_dock(ui) {
@@ -1041,27 +1110,6 @@ fn crop_side(ui: &mut Ui, scene: &mut Scene, side: Side) {
     });
 }
 
-fn perspective(ui: &mut Ui, scene: &mut Scene) {
-    toolbar::group(ui, "Perspective", |ui| {
-        toolbar::rows(ui, |ui| {
-            toolbar::choices(ui);
-            for (value, text, hint) in [
-                (false, "Parallel", "Lengths are the same at every depth"),
-                (
-                    true,
-                    "Perspective",
-                    "Near parts are larger, so there is no scale",
-                ),
-            ] {
-                let on = scene.eye.perspective == value;
-                if toolbar::choice(ui, on, text).on_hover_text(hint).clicked() {
-                    scene.set_perspective(value);
-                }
-            }
-        });
-    });
-}
-
 fn sides(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Orientations", |ui| {
         toolbar::rows(ui, |ui| {
@@ -1088,21 +1136,24 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
     toolbar::group(ui, "Scissor State", |ui| {
         ui.add_enabled_ui(!scene.cuts.is_busy(), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (icon, hint, some, what) in [
+            for (name, icon, hint, some, what) in [
                 (
+                    "Undo",
                     Icon::Undo,
                     "Undo the last cut (Ctrl+Z)",
                     state.undo > 0,
                     Action::Undo,
                 ),
                 (
+                    "Redo",
                     Icon::Redo,
                     "Redo the cut (Ctrl+Y)",
                     state.redo > 0,
                     Action::Redo,
                 ),
             ] {
-                let button = ui.add_enabled_ui(some, |ui| toolbar::cell(ui, icon, false, hint));
+                let button =
+                    ui.add_enabled_ui(some, |ui| toolbar::button(ui, name, icon, false, hint));
                 if button.inner.clicked() {
                     action = Some(what);
                 }

@@ -108,8 +108,9 @@ const LOST: Duration = Duration::from_secs(1);
 const FIRST_PICTURE: Duration = Duration::from_millis(500);
 /// In one frame, at most. Each takes some time of this thread.
 const PIECES: u32 = 256;
-/// Bars of a histogram.
-pub const BARS: usize = 96;
+/// Bars of a histogram. The editor of the curve shows a part of the values only, and joins
+/// those that have no room.
+pub const BARS: usize = 1024;
 
 /// From good to bad. The last one is used even when it does not fit into a frame.
 pub(super) const DRAFTS: [Quality; 6] = [

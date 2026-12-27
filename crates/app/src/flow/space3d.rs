@@ -10,8 +10,9 @@ use crate::app::App;
 use crate::feature::{FeatureTab, Kind};
 use crate::made::To;
 use crate::mpr::measure::value;
-use crate::volume3d::{Mode, Panel, Scene, Tool};
-use eframe::egui;
+use crate::toolbar::floating;
+use crate::volume3d::{Chosen, Mode, Panel, Scene, Tool};
+use eframe::egui::{self, Event, Modifiers, PointerButton};
 use std::time::Duration;
 use viewer_library::SpaceMeasure;
 use viewer_render::ViewFrom;
@@ -196,6 +197,28 @@ pub fn appearance() -> Steps {
             s.mode = Mode::Mip;
             s.set_slab(true);
         }),
+        // The panels with the presets and the curve, and the names of the tools.
+        size(1600.0),
+        look("presets", |s| {
+            s.set_slab(false);
+            s.mode = Mode::Volume;
+            s.look_from(ViewFrom::Anterior);
+            s.panel = Some(Panel::Presets);
+        }),
+        Box::new(Tiles),
+        look("curve", |s| {
+            s.panel = Some(Panel::Editor);
+            s.chosen = Some(Chosen::Opacity(1));
+        }),
+        size(2752.0),
+        size(1000.0),
+        look("presets-narrow", |s| s.panel = Some(Panel::Presets)),
+        size(2752.0),
+        look("tools-only", |s| s.panel = None),
+        size(1600.0),
+        size(1000.0),
+        Box::new(More(0)),
+        Box::new(Close),
         look("skin-on-paper", |s| {
             s.set_slab(false);
             s.mode = Mode::Volume;
@@ -204,6 +227,116 @@ pub fn appearance() -> Steps {
         Box::new(HandOn(Kind::Volume3d, To::Paper)),
         size(1600.0),
     ]
+}
+
+/// Closes the menu of [`More`].
+struct Close;
+
+impl Step for Close {
+    fn name(&self) -> String {
+        "menu-closed".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
+        if egui::Popup::is_any_open(ctx) {
+            egui::Popup::close_all(ctx);
+            return Ok(false);
+        }
+        Ok(stage.settled(app))
+    }
+}
+
+/// The menu of the dock, opened with the mouse.
+struct More(u32);
+
+impl Step for More {
+    fn name(&self) -> String {
+        "more-tools".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
+        let id = floating::id(crate::volume3d::DOCK, TAB).with("dock");
+        let dock = ctx.memory(|m| m.area_rect(id)).ok_or("there is no dock")?;
+        let at = dock.right_center() - egui::vec2(30.0, 0.0);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let events = match self.0 {
+            0 => vec![Event::PointerMoved(at)],
+            1 => vec![button(true)],
+            2 => vec![button(false)],
+            _ => Vec::new(),
+        };
+        self.0 += 1;
+        super::send_events(ctx, events);
+        let open = egui::Popup::is_any_open(ctx);
+        if self.0 > 12 && !open {
+            return Err("the menu did not open".into());
+        }
+        Ok(self.0 > 12 && stage.settled(app))
+    }
+}
+
+/// The small pictures of the presets are there, and the volume is beside them.
+struct Tiles;
+
+impl Step for Tiles {
+    fn name(&self) -> String {
+        "presets-with-pictures".into()
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let small = &scene(app, TAB)?.small;
+        let all = !small.is_busy() && !small.shown().is_empty();
+        Ok(all && stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let s = scene(app, TAB)?;
+        let shown = s.small.shown();
+        let there = shown.iter().flatten().count();
+        stage.note = Some(format!("{there} of {} pictures", shown.len()));
+        if there < 30 || there != shown.len() {
+            return Err("pictures of presets are missing".into());
+        }
+        (s.place[0] >= 300)
+            .then_some(())
+            .ok_or("the panel lies over the volume".into())
+    }
 }
 
 /// Circles around a ball on each image that has a part of it, but for `without`.

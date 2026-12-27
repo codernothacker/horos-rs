@@ -8,7 +8,7 @@ use super::bodies;
 use super::curve::OwnPreset;
 use super::cuts::{Action, Cut};
 use super::draw;
-use super::editor::{self, editor};
+use super::editor;
 use super::eye::SIDES;
 use super::fly_ui;
 use super::gpu::Detail;
@@ -31,6 +31,11 @@ use viewer_render::RenderError;
 use viewer_surface::Format;
 
 const PANEL: f32 = 236.0;
+/// With two pictures of the presets beside each other, and the bar for scrolling.
+const PRESETS: f32 = 302.0;
+/// The CLUT editor below the picture has at least so much, and leaves so much of the height.
+const EDITOR: f32 = 165.0;
+const ABOVE_EDITOR: f32 = 330.0;
 /// Of an arrow key.
 const DEGREES: f64 = 15.0;
 
@@ -80,25 +85,54 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if let Some(scene) = w.scene_mut().filter(|_| !f.controls_hidden) {
         // There is nothing to edit in a projection.
         let panel = match scene.panel {
-            Some(Panel::Editor) if scene.mode != Mode::Volume => None,
+            Some(Panel::Editor | Panel::Presets) if scene.mode != Mode::Volume => None,
+            // The wall of an organ has its own look.
+            Some(Panel::Presets) if scene.endo.is_some() => None,
             panel => panel,
         };
+        let room = all.height() - ABOVE_EDITOR;
+        let below = panel == Some(Panel::Editor) && !f.settings.editor_at_side && room >= EDITOR;
+        if below {
+            let high = f.settings.editor_height.clamp(EDITOR, room);
+            let shown = egui::Panel::bottom(ui.scope_id().with((salt, "editor")))
+                .show_separator_line(false)
+                .frame(floating::side())
+                .default_size(high)
+                .size_range(EDITOR..=room)
+                .resizable(true)
+                .show(ui, |ui| {
+                    side_colors(ui);
+                    edit_below(ui, scene, f);
+                });
+            handle(ui, shown.response.rect);
+            let now = shown.response.rect.height();
+            let held = ui.input(|i| i.pointer.any_down());
+            if !held && (now - f.settings.editor_height).abs() > 1.0 && now < room - 1.0 {
+                f.settings.editor_height = now;
+                f.wishes.push(Wish::SaveSettings);
+            }
+        }
+        let panel = panel.filter(|_| !below);
         if let Some(panel) = panel {
             egui::Panel::left(ui.scope_id().with((salt, "side")))
                 .show_separator_line(false)
                 .frame(floating::side())
-                .exact_size(PANEL)
+                .exact_size(match panel {
+                    Panel::Presets => PRESETS,
+                    _ => PANEL,
+                })
                 .resizable(false)
                 .show(ui, |ui| {
-                    // Boxes, buttons and the rails of sliders would have the colour of the panel.
-                    let widgets = &mut ui.visuals_mut().widgets;
-                    widgets.inactive.bg_fill = theme::PRESSED;
-                    widgets.inactive.weak_bg_fill = theme::HOVER;
-                    widgets.hovered.weak_bg_fill = theme::PRESSED;
+                    side_colors(ui);
+                    if title(ui, panel.name()) {
+                        scene.panel = None;
+                    }
                     egui::ScrollArea::vertical()
+                        .id_salt(panel.name())
                         .auto_shrink([false, false])
                         .show(ui, |ui| match panel {
-                            Panel::Editor => edit_curve(ui, scene),
+                            Panel::Editor => edit_curve(ui, scene, f, room >= EDITOR),
+                            Panel::Presets => bar::preset_panel(ui, scene, f),
                             Panel::Fly => fly_ui::panel(ui, scene, f),
                             Panel::Measure => measure::panel(ui, scene, f),
                             Panel::Bodies => bodies::panel(ui, scene),
@@ -121,7 +155,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             .show(ui, |ui| planes::show(ui, scene));
     }
     egui::CentralPanel::no_frame().show(ui, |ui| {
-        let stage = floating::Stage::of(ui, id, f.controls_hidden);
+        let stage = floating::Stage::of(ui, id, f.controls_hidden).named(bar::GROUPS);
         let builder = egui::UiBuilder::new().max_rect(stage.images());
         if let Some(scene) = w.scene_mut() {
             let bare = scene.bare;
@@ -290,6 +324,34 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
 
 // Side
 
+/// Boxes, buttons and the rails of sliders would have the colour of the panel.
+fn side_colors(ui: &mut Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = theme::PRESSED;
+    widgets.inactive.weak_bg_fill = theme::HOVER;
+    widgets.hovered.weak_bg_fill = theme::PRESSED;
+}
+
+/// What a panel is, and the way to close it without its tool, which may be in the menu. Says
+/// whether it was clicked.
+fn title(ui: &mut Ui, name: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(name).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::tool(ui, theme::Close, false, "Close the panel").clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
+/// Of a panel whose upper edge can be dragged.
+fn handle(ui: &Ui, panel: Rect) {
+    let at = panel.center_top() + vec2(0.0, 10.0);
+    let bar = Rect::from_center_size(at, vec2(44.0, 4.0));
+    ui.painter().rect_filled(bar, 2.0, theme::DIM);
+}
+
 pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
@@ -297,7 +359,6 @@ pub fn heading(ui: &mut Ui, text: &str) {
 
 /// Triangles for other programs.
 fn surface(ui: &mut Ui, scene: &mut Scene) {
-    heading(ui, "Surface");
     if let Some((name, part)) = scene.surface.progress() {
         ui.label(name);
         ui.horizontal(|ui| {
@@ -392,8 +453,7 @@ pub fn small(ui: &mut Ui, text: &str) {
 }
 
 /// Opacity and colours of volume rendering, point by point.
-fn edit_curve(ui: &mut Ui, scene: &mut Scene) {
-    heading(ui, "CLUT Editor");
+fn edited(scene: &mut Scene, work: impl FnOnce(&mut editor::Edited)) {
     let unit = scene.unit();
     let sent = scene.on_gpu.as_ref().and_then(|g| g.sent());
     let values = editor::Values {
@@ -401,10 +461,41 @@ fn edit_curve(ui: &mut Ui, scene: &mut Scene) {
         range: scene.volume.range(),
         unit: &unit,
     };
-    editor(ui, &mut scene.curve, &mut scene.chosen, &values);
-    let text = "Opacity is that of one millimetre. What is seen depends on these settings and is \
-                no measurement.";
-    small(ui, text);
+    work(&mut editor::Edited {
+        curve: &mut scene.curve,
+        chosen: &mut scene.chosen,
+        values,
+    });
+}
+
+/// In the panel at the side. `room` says whether there is any below the picture.
+fn edit_curve(ui: &mut Ui, scene: &mut Scene, f: &mut Frame, room: bool) {
+    edited(scene, |e| e.narrow(ui));
+    let hint = "With all of the width, to set points close together";
+    let wide = ui.add_enabled(room, egui::Button::new("Wide, below the picture"));
+    let wide = wide.on_disabled_hover_text("The window is too low for it");
+    if wide.on_hover_text(hint).clicked() {
+        f.settings.editor_at_side = false;
+        f.wishes.push(Wish::SaveSettings);
+    }
+}
+
+/// Below the picture. Its upper edge can be dragged.
+fn edit_below(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+    let mut closes = false;
+    edited(scene, |e| {
+        e.wide(ui, |ui| {
+            closes = title(ui, Panel::Editor.name());
+            let hint = "In the panel at the side, so that the picture keeps its height";
+            if ui.button("Move to the side").on_hover_text(hint).clicked() {
+                f.settings.editor_at_side = true;
+                f.wishes.push(Wish::SaveSettings);
+            }
+        });
+    });
+    if closes {
+        scene.panel = None;
+    }
 }
 
 // The picture, or why there is none
