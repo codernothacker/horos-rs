@@ -4,6 +4,7 @@
 //! texts go out of its way, see [`settle`].
 
 use super::{Entry, Item, Look, customize, floating_info, items, open_sheet};
+use crate::guide;
 use crate::keys;
 use crate::look::{self, DIM, Glyph, SMALL, Size, WARN, Weight, text, widgets};
 use crate::overflow;
@@ -387,7 +388,7 @@ impl Stage {
                     ui.spacing_mut().interact_size.y = size.control();
                     ui.data_mut(|d| d.insert_temp(Id::unique(IN_DOCK), tools));
                     for item in shown {
-                        ui.push_id(item.what, |ui| match row(item.what) {
+                        let shown = |ui: &mut Ui| match row(item.what) {
                             Row::Opens(glyph) => {
                                 let on = open(ui.ctx(), self.id, first) == Some(item.what);
                                 let side = size.control();
@@ -396,11 +397,13 @@ impl Stage {
                                 }
                             }
                             _ => draw(ui, item.what),
-                        });
+                        };
+                        ui.push_id(item.what, |ui| guide::around(ui, name, item.key, shown));
                     }
                 });
                 let side = size.control();
                 let more = widgets::plain(ui, side, Glyph::More, false, overflow::MORE, "");
+                guide::seen(ui, name, overflow::MORE, more.rect);
                 Popup::menu(&more)
                     // Several things can be set, and a number typed.
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -411,7 +414,10 @@ impl Stage {
                             for entry in entries {
                                 match entry {
                                     Entry::Item(item) => {
-                                        ui.push_id(item.what, |ui| draw(ui, item.what));
+                                        let draw = |ui: &mut Ui| draw(ui, item.what);
+                                        ui.push_id(item.what, |ui| {
+                                            guide::around(ui, name, item.key, draw);
+                                        });
                                     }
                                     Entry::Space => {
                                         ui.separator();

@@ -19,6 +19,7 @@ use super::scene::{Mode, Panel, Scene, Tool};
 use super::stereo::How;
 use super::surface::Parts;
 use super::window::{Env, Stage, Window};
+use crate::guide;
 use crate::keys;
 use crate::theme;
 use crate::toolbar::floating;
@@ -578,6 +579,7 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
     };
     scene.place = [min.x, min.y, width, max.y - min.y].map(|n| n as u32);
     let rect = Rect::from_min_size(min / scale, vec2(width, max.y - min.y) / scale);
+    guide::seen(ui, guide::chapters::IMAGES, "volume", rect);
     let right = beside.then(|| rect.translate(vec2((max.x - min.x - width) / scale, 0.0)));
     scene.right.left = (max.x - width) as u32;
     scene.fly_on(ui.ctx());

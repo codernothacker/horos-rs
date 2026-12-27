@@ -426,6 +426,7 @@ impl Browser {
         places: &[Place],
         cx: &mut BrowserContext,
     ) -> f32 {
+        crate::guide::seen(ui, super::TOOLBAR, "rows", ui.available_rect_before_wrap());
         let height = ui.available_height();
         let row_height = self.rows.height();
         let mut area = egui::ScrollArea::both().auto_shrink([false, false]);

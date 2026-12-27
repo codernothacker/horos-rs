@@ -330,6 +330,7 @@ impl App {
             self.in_browser(|browser, cx| browser.recent_menu(ui, cx));
         });
         search::sub(ui, "Window", |ui| self.window_menu(ui, front));
+        search::sub(ui, "Help", |ui| self.help_menu(ui));
     }
 
     fn menu_keys(&mut self, ui: &Ui, front: Front) {

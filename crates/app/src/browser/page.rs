@@ -6,6 +6,7 @@ use super::patients::{facts, title};
 use super::{Browser, BrowserContext, Request, dates, split, words};
 use crate::documents;
 use crate::feature::{self, Command, Kind};
+use crate::guide;
 use crate::hero::{Hero, Seen};
 use crate::look::widgets::{self, Moment};
 use crate::look::{self, DIM, Glyph, INK, Size, WARN, Weight};
@@ -338,6 +339,7 @@ impl Browser {
                     title(earlier),
                     dates::at(&earlier.study_date, &earlier.study_time)
                 );
+                guide::seen(ui, guide::chapters::PAGE, "compare", compare.rect);
                 if compare.on_hover_text(hint).clicked() {
                     cx.requests.push(Request::Compare(row.id, earlier.id));
                 }

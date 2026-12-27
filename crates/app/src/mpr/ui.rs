@@ -8,6 +8,7 @@ use super::measure;
 use super::save;
 use super::scene::{PhaseState, Scene};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
+use crate::guide;
 use crate::keys;
 use crate::theme;
 use crate::toolbar::floating;
@@ -518,6 +519,7 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mut 
     .filter(|(_, r)| r.width() >= 8.0 && r.height() >= 8.0)
     .collect();
     let points = |r: Rect| Rect::from_min_max(r.min / scale, r.max / scale);
+    guide::seen(ui, guide::chapters::IMAGES, "mpr", ui.max_rect());
     let covered: Vec<_> = places.iter().map(|p| points(p.1)).collect();
     theme::fill_around(ui, ui.max_rect(), &covered, theme::LINE);
     scene.begin_frame(f.settings);
