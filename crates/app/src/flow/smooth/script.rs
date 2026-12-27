@@ -135,9 +135,27 @@ pub struct Drag {
     pub button: Button,
     #[serde(default)]
     pub keys: Vec<Key>,
+    /// Nothing moves for so many seconds after each of so many steps, one after the other.
+    #[serde(default)]
+    pub rests: Option<Rests>,
     /// Where it begins.
     pub from: From,
     pub along: Along,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rests {
+    pub every: usize,
+    pub seconds: Vec<f64>,
+}
+
+impl Rests {
+    /// All rests before this step, from 0.
+    pub fn before(&self, step: usize) -> f64 {
+        let rests = step / self.every.max(1);
+        self.seconds.iter().cycle().take(rests).sum()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -246,6 +264,16 @@ mod tests {
         assert!(
             script(r#"{"id": "a", "scene": {"list": {"open": true}}, "do": "dance"}"#).is_err()
         );
+    }
+
+    #[test]
+    fn a_movement_rests() {
+        let rests = Rests {
+            every: 2,
+            seconds: vec![0.3, 1.0],
+        };
+        let all: Vec<f64> = (0..7).map(|i| rests.before(i)).collect();
+        assert_eq!(all, [0.0, 0.0, 0.3, 0.3, 1.3, 1.3, 1.6]);
     }
 
     #[test]

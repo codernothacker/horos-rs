@@ -575,11 +575,15 @@ impl Work {
                 player.plan(Duration::ZERO, vec![held, Event::PointerMoved(from)], false);
                 player.plan(PRESS, vec![press(from, true)], false);
                 let mut last = from;
+                let due = |i| {
+                    let rests = drag.rests.as_ref().map_or(0.0, |r| r.before(i));
+                    each(drag.seconds, drag.steps, i) + Duration::from_secs_f64(rests)
+                };
                 for (i, at) in way(drag, from, around).into_iter().enumerate() {
-                    player.plan(each(drag.seconds, drag.steps, i), moved(at), true);
+                    player.plan(due(i), moved(at), true);
                     last = at;
                 }
-                let end = each(drag.seconds, drag.steps, drag.steps);
+                let end = due(drag.steps);
                 let free = Event::ModifiersChanged(Modifiers::NONE);
                 player.plan(end, vec![press(last, false), free], false);
             }
