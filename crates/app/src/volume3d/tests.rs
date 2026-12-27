@@ -471,6 +471,7 @@ pub const SLOW: Pace = Pace {
     work: Duration::ZERO,
     beyond: 1.0,
     draft: 1.0,
+    moving: Duration::ZERO,
     quiet: 1.0,
     in_time: Duration::ZERO,
 };
@@ -636,9 +637,22 @@ fn the_first_and_the_last_slice_are_drawn_in_their_places() {
 
 #[test]
 fn drafts_never_stay_and_letters_belong_to_the_picture() {
+    move_and_rest(SLOW);
+}
+
+/// The same with drafts that are handed out in one go, thirty in a second.
+#[test]
+fn drafts_that_are_timed_never_stay_either() {
+    move_and_rest(Pace {
+        moving: Pace::HARDWARE.moving,
+        ..SLOW
+    });
+}
+
+fn move_and_rest(pace: Pace) {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
-    let Some(_guard) = gfx(&mut p, SLOW) else {
+    let Some(_guard) = gfx(&mut p, pace) else {
         return;
     };
     let tab = open(&mut p, 4000, "Straight");
