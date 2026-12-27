@@ -1,5 +1,5 @@
-// raycast.rs adds the textures of the volume, `seen`, `interpolate`, `hidden` and `fs_main`, which
-// calls one of `project`, `render` and `pick`.
+// raycast.rs adds the textures of the volume, `seen`, `interpolate`, `slope_at`, `hidden` and
+// `fs_main`, which calls one of `project`, `render` and `pick`.
 
 struct Params {
     // Voxel coordinates of a pixel's ray at 0 mm: origin + column * origin_col + row * origin_row.
@@ -191,19 +191,15 @@ fn over(opacity: f32, gap: f32) -> f32 {
     return 1.0 - exp(gap * log(1.0 - opacity));
 }
 
+fn per_mm(slope: vec3f) -> vec3f {
+    let rows = params.inverse;
+    return slope.x * rows[0].xyz + slope.y * rows[1].xyz + slope.z * rows[2].xyz;
+}
+
 // A light at the viewer, on both sides of a surface: how much the surface faces it, and how much
 // of a surface there is.
 fn light_at(v: vec3f, direction: vec3f) -> vec2f {
-    var slope = vec3f(0.0);
-    // Differences over two voxels. One loop, because Direct3D copies the sampling of 16
-    // bricks to every place that calls it.
-    for (var i = 0; i < 6; i++) {
-        let axis = i >> 1u;
-        let side = f32(i & 1) * 2.0 - 1.0;
-        let offset = side * vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
-        let row = params.inverse[axis].xyz;
-        slope += side * sample_volume(v + offset) * row;
-    }
+    let slope = per_mm(slope_at(v));
     let size = length(slope);
     if size == 0.0 {
         return vec2f(0.0);

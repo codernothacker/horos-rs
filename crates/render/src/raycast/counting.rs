@@ -45,6 +45,7 @@ pub(super) fn counted(mut source: String) -> String {
                 "fn trilinear(t: texture_3d<f32>, a: vec3i, b: vec3i, f: vec3f) -> f32 {",
                 "8u",
             ),
+            ("fn voxel(x: i32, y: i32, z: i32) -> f32 {", "1u"),
             ("fn body_voxel(i: vec3i) -> vec4f {", "1u"),
         ],
     };

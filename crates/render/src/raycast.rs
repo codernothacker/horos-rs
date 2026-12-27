@@ -760,6 +760,24 @@ impl Kind {
 /// after them.
 fn shader(kind: Kind, bricks: u32, masked: bool) -> String {
     let mut source = String::from(include_str!("raycast.wgsl")) + &brick_source(bricks, 2);
+    source += match bricks {
+        1 => include_str!("raycast_slope.wgsl"),
+        // The voxels around a place can be in another brick. One loop, because Direct3D copies the
+        // sampling of 16 bricks to every place that calls it.
+        _ => {
+            "
+            fn slope_at(v: vec3f) -> vec3f {
+                var slope = vec3f(0.0);
+                for (var i = 0; i < 6; i++) {
+                    let axis = i >> 1u;
+                    let side = f32(i & 1) * 2.0 - 1.0;
+                    let along = vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
+                    slope += side * sample_volume(v + side * along) * along;
+                }
+                return slope;
+            }"
+        }
+    };
     source += &if masked {
         let binding = bricks + 2;
         format!(
