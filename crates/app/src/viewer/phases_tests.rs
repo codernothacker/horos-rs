@@ -3,7 +3,7 @@
 use super::{Content, StudyView, ViewId};
 use crate::testing::make_test_data::phases::{self as data, NAMED, PHASES, SLICES};
 use crate::testing::*;
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
 use std::time::Duration;
 use viewer_engine::{Command, WindowChoice, Zoom};
@@ -89,7 +89,11 @@ fn a_tile_shows_one_phase_and_keeps_the_slice() {
     // Before the first one is the last one.
     step(&mut p, false);
     assert_eq!(on_screen(&mut p, 0), [2, 11]);
+    // Above the dock. It goes away after some seconds, and comes back with the mouse.
     let label = "Phase 12 of 12: 660 ms";
+    let below = p.ctx.content_rect().center_bottom() - vec2(0.0, 60.0);
+    p.hover_at(below);
+    p.run_steps(8);
     assert!(p.query_all_by_label_contains(label).next().is_some());
     let content = view(app(&mut p)).unwrap().active().unwrap();
     assert_eq!(*content.viewport.state(), before);

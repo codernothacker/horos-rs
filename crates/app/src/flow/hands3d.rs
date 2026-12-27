@@ -429,21 +429,25 @@ pub fn steps() -> Steps {
                 Ok(())
             },
         ),
+        // A step of its own: a click while the picture changes says so and finds nothing.
         hand(
-            "click-moves-the-images",
-            |_, app, ctx| {
-                let s = scene(app, TAB)?;
-                s.curve.set_window(Levels {
+            "balls-alone",
+            |_, app, _| {
+                scene(app, TAB)?.curve.set_window(Levels {
                     center: 400.0,
                     width: 20.0,
                 });
-                let mut frames = vec![Vec::new(); 30];
-                frames.extend(click(at(s, ctx, BALL_B)?));
-                Ok(frames)
+                Ok(Vec::new())
             },
+            |_, _| Ok(()),
+        ),
+        hand(
+            "click-moves-the-images",
+            |_, app, ctx| Ok(click(at(scene(app, TAB)?, ctx, BALL_B)?)),
             |stage, app| {
                 stage.note = scene(app, TAB)?.marked_text();
-                is(stage.note.is_some(), "nothing was found")
+                let found = stage.note.as_ref().is_some_and(|n| n.contains(" HU"));
+                is(found, &format!("nothing was found: {:?}", stage.note))
             },
         ),
         Box::new(OpenStudy {
