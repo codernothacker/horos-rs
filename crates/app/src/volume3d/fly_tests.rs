@@ -500,7 +500,13 @@ fn the_picture_inside_equals_the_reference() {
 fn the_eyes_never_see_different_moments() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
-    let Some(_guard) = gfx(&mut p, super::tests::SLOW) else {
+    // The smallest draft in one frame: its size is not what this is about, and without a graphics
+    // card a larger one takes longer than ten of these steps.
+    let small = Pace {
+        draft: 0.125,
+        ..super::tests::SLOW
+    };
+    let Some(_guard) = gfx(&mut p, small) else {
         return;
     };
     let tab = open(&mut p, Command::OpenRendering);

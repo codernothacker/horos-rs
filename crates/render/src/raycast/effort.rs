@@ -50,6 +50,11 @@ impl Effort {
         most as f64 * f64::from(self.shares[band.min(bands - 1)])
     }
 
+    /// So many of them have no more than `surely`, whatever their rays meet.
+    pub(super) fn pixels(&self, most: u64, surely: u64) -> u32 {
+        (surely as f64 / (most as f64 * self.longest).max(1e-3)) as u32
+    }
+
     /// Of all rows from `from` on.
     pub(super) fn rest(&self, from: u32, [width, height]: [u32; 2], most: u64) -> f64 {
         let rows = (from..height).map(|row| self.of_row(row, height, most));
@@ -67,7 +72,7 @@ impl Effort {
         may: Most,
     ) -> ([u32; 4], u64) {
         let ([width, height], [x, y]) = (size, next);
-        let surely = (may.surely as f64 / (most as f64 * self.longest).max(1e-3)) as u32;
+        let surely = self.pixels(most, may.surely);
         let row = |y| self.of_row(y, height, most) * f64::from(width);
         let likely = may.likely as f64;
         if x == 0 && surely >= width && row(y) <= likely {

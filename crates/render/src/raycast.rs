@@ -2117,9 +2117,14 @@ impl RaycastPasses {
         (done as u64, all as u64)
     }
 
-    /// Of the row of pixels that is next.
-    pub fn next_row(&self) -> u64 {
-        (self.pixel(self.next[1]) * f64::from(self.size[0])) as u64
+    /// Of the row of pixels that is next. `None` when it needs more than one submission of `most`
+    /// samples, as in [`Self::submit_part`].
+    pub fn next_row(&self, most: u64) -> Option<u64> {
+        let [width, height] = self.size;
+        let [x, y] = self.next;
+        let pixels = self.effort.pixels(self.pixel_samples, most.min(self.part));
+        let is_whole = x == 0 && y < height && pixels >= width;
+        is_whole.then(|| (self.pixel(y) * f64::from(width)) as u64)
     }
 
     fn pixel(&self, row: u32) -> f64 {

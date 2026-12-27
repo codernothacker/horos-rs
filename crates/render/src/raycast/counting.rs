@@ -533,6 +533,31 @@ fn the_effort_known_before_is_what_is_read() {
     }
 }
 
+/// A frame that has room for less than a row waits only for one that is handed out as a whole.
+#[test]
+fn a_row_that_needs_several_submissions_is_known() {
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no adapter");
+        return;
+    };
+    let (volume, bodies) = (volume(&gpu), body(&gpu));
+    let caster = Raycaster::new(&gpu.device).unwrap();
+    let job = job(&CASES[0], &volume, &bodies);
+    let target = caster.target(&gpu.device, &job.mode, SIZE).unwrap();
+    let mut found = Vec::new();
+    for most in [1000, 1 << 12, 1 << 16, 1 << 20, 1 << 24] {
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let mut passes = caster.start(device, queue, &job, &target).unwrap();
+        // As if the adapter was fast.
+        passes.part = 1 << 24;
+        let row = passes.next_row(most);
+        passes.submit_part(device, queue, u64::MAX, most).unwrap();
+        assert_eq!(row.is_some(), passes.progress().0 >= SIZE[0] as usize);
+        found.push(row.is_some());
+    }
+    assert!(!found[0] && found[4], "{found:?}");
+}
+
 /// The limit of a submission is counted with the longest way that is possible, whatever the rays
 /// that are followed have found.
 #[test]
