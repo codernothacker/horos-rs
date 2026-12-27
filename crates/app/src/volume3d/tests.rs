@@ -640,7 +640,7 @@ fn drafts_never_stay_and_letters_belong_to_the_picture() {
     move_and_rest(SLOW);
 }
 
-/// The same with drafts that are handed out in one go, thirty in a second.
+/// The same with drafts that are handed out in one go.
 #[test]
 fn drafts_that_are_timed_never_stay_either() {
     move_and_rest(Pace {

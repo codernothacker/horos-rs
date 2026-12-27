@@ -7,7 +7,7 @@
 //! the screen is always one whole picture, never a mixture; [`Picture::shown`] says from where
 //! it was made, and everything drawn over it has to follow that.
 
-use super::moving::{self, Beat, Seen, Trial};
+use super::moving::{self, Seen, Trial};
 use crate::mpr::coarse::coarser;
 use crate::mpr::gpu::{Looks, Tables};
 use crate::mpr::look::{CLUTS, Look, Opacity};
@@ -53,8 +53,9 @@ pub struct Pace {
     pub beyond: f64,
     /// Work of a draft, compared with that of a frame of a full picture.
     pub draft: f64,
-    /// How long a whole draft may take, once it is known how long they do. Zero: they are never
-    /// timed, and get the work of a frame. See [`moving`].
+    /// How long a whole draft may take, once it is known how long they do: less than a frame of
+    /// the screen, which also has the window to draw. Zero: they are never timed, and get the work
+    /// of a frame. See [`moving`].
     pub moving: Duration,
     /// The same of a frame of a full picture when nothing has moved for a while, at most. See
     /// [`Self::filled`].
@@ -73,7 +74,7 @@ impl Pace {
         work: Duration::from_millis(12),
         beyond: 4.0,
         draft: 1.3,
-        moving: Duration::from_millis(24),
+        moving: Duration::from_millis(12),
         quiet: 1.5,
         in_time: Duration::ZERO,
     };
@@ -118,7 +119,7 @@ const PIECES: u32 = 256;
 pub const BARS: usize = 96;
 
 /// From good to bad. The last one is used even when it does not fit into a frame.
-pub(super) const DRAFTS: [Quality; 11] = [
+pub(super) const DRAFTS: [Quality; 13] = [
     Quality {
         gap: 1.0,
         pixels: 2,
@@ -148,8 +149,16 @@ pub(super) const DRAFTS: [Quality; 11] = [
         pixels: 4,
     },
     Quality {
+        gap: 1.5,
+        pixels: 5,
+    },
+    Quality {
         gap: 2.0,
         pixels: 5,
+    },
+    Quality {
+        gap: 1.5,
+        pixels: 6,
     },
     Quality {
         gap: 2.0,
@@ -1149,6 +1158,9 @@ pub struct Picture {
     ready: Option<Shown>,
     /// It is for one of two eyes.
     pub paired: bool,
+    /// Frames of a usual screen from one picture to the next: more than one while a flight is
+    /// played that has no more pictures. Then each has more time.
+    pub frames: u32,
     work: Option<Work>,
     /// Used again when they have the right size and format.
     spare: Vec<RaycastTarget>,
@@ -1156,7 +1168,6 @@ pub struct Picture {
     asked: Option<(Wanted, Instant)>,
     /// Samples that the last draft could have, while something moves.
     moving: Option<u64>,
-    beat: Beat,
     trial: Trial,
     waiting: Arc<Mutex<Waiting>>,
     watch: Watch,
@@ -1289,7 +1300,8 @@ impl Picture {
     /// where drafts are not timed.
     fn timed(&self, gfx: &Gfx, wanted: &Wanted) -> Option<u64> {
         // Both eyes together have the time of one picture.
-        let time = gfx.pace.moving / if self.paired { 2 } else { 1 };
+        let eyes = if self.paired { 2 } else { 1 };
+        let time = gfx.pace.moving * self.frames.clamp(1, 2) / eyes;
         let seen = lock(&gfx.seen)[wanted.kind()];
         (!time.is_zero()).then(|| seen.budget(time)).flatten()
     }
@@ -1312,10 +1324,6 @@ impl Picture {
             waiting.wanted = true;
             self.counts.held += 1;
             ctx.request_repaint_after_for(LOST, ViewportId::ROOT);
-            return Ok(false);
-        }
-        if let Some(left) = self.beat.wait(Instant::now()).filter(|_| !self.paired) {
-            ctx.request_repaint_after_for(left, ViewportId::ROOT);
             return Ok(false);
         }
         Ok(true)
@@ -1344,7 +1352,6 @@ impl Picture {
         self.moving = is_first.then(|| in_steps(budget, self.moving).max(1));
         if is_first && quality != FULL {
             let now = Instant::now();
-            self.beat.begin(now);
             let over = wanted.cost(quality) > budget;
             self.trial.follow(quality, before, over, now);
         }

@@ -959,6 +959,8 @@ impl Scene {
         if !self.is_ready(gfx) {
             return;
         }
+        let frames = self.fly.frames();
+        (self.picture.frames, self.right.picture.frames) = (frames, frames);
         if self.stereo.is_on() {
             self.draw_pair(gfx, ctx);
         } else if let Some(wanted) = self.wanted(gfx) {

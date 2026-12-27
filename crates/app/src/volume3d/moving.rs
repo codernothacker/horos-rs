@@ -9,17 +9,16 @@ use super::gpu::DRAFTS;
 use std::time::{Duration, Instant};
 use viewer_render::Quality;
 
-/// From one draft to the next: two pictures of a usual screen. More of them would come at uneven
-/// distances, as a draft of a useful size takes longer than one.
-pub const EVERY: Duration = Duration::from_nanos(1_000_000_000 / 30);
-/// A frame of the window never comes at the very moment.
-const EARLY: Duration = Duration::from_millis(4);
+/// Drafts after a trial until its times are known: it is there while the next one begins, and the
+/// one in the middle of three counts.
+const UNTIL: u32 = 4;
 /// The draft before may stay with so many times the budget: the size must not change again and
 /// again.
 const STAY: f64 = 1.2;
 /// The next finer one may be tried with so many times the budget. A card with time to spare
 /// lowers its clock until its work just fills that, so its speed is never seen to be higher.
-pub const TRY: f64 = 1.35;
+/// If it was that fast after all, a few pictures come some milliseconds late.
+pub const TRY: f64 = 1.6;
 
 /// What whole drafts of one kind have shown, in samples in a second.
 #[derive(Clone, Copy, Debug, Default)]
@@ -44,12 +43,14 @@ impl Seen {
     }
 }
 
-/// When a finer draft may be tried: after each one, and after each that did
-/// not stay, the pause gets longer.
+/// When a finer draft may be tried. After each one, and after each that did not stay, the pause
+/// gets longer.
 #[derive(Clone, Copy, Debug)]
 pub struct Trial {
-    /// The one that is tried, until its times are known.
-    now: Option<(Quality, Instant)>,
+    /// The one that is tried, and how many more of it until its times are known.
+    now: Option<(Quality, u32)>,
+    /// The one before it, which comes back when that does not stay.
+    from: Option<Quality>,
     again: Option<Instant>,
     pause: Duration,
 }
@@ -58,6 +59,7 @@ impl Default for Trial {
     fn default() -> Self {
         Self {
             now: None,
+            from: None,
             again: None,
             pause: Duration::from_millis(500),
         }
@@ -72,9 +74,9 @@ impl Trial {
     }
 
     /// With how many times the budget the draft before may stay.
-    fn stays(&self, now: Instant) -> f64 {
-        let is_on = self.now.is_some_and(|t| now < t.1);
-        if is_on { TRY } else { STAY }
+    fn stays(&self) -> f64 {
+        let is_open = self.now.is_some_and(|t| t.1 > 0);
+        if is_open { TRY } else { STAY }
     }
 
     /// A draft begins, after the one `before` in the same movement. `over`: it has more than the
@@ -87,10 +89,15 @@ impl Trial {
         let place = |q| DRAFTS.iter().position(|d| *d == q);
         let change = place(quality).cmp(&place(before));
         if change.is_lt() && over {
-            self.now = Some((quality, now + EVERY * 7 / 2));
-        } else if self.now.is_some_and(|t| t.0 == quality && now >= t.1) {
-            // It has stayed, so the next one may be tried.
-            (self.now, self.again) = (None, None);
+            (self.now, self.from) = (Some((quality, UNTIL)), Some(before));
+        } else if let Some((tried, left)) = self.now {
+            // An even finer one that fits by now is as good.
+            let is_there = place(quality) <= place(tried);
+            self.now = (is_there && left > 0).then(|| (tried, left - 1));
+            if is_there && left == 0 {
+                // It has stayed, so the next one may be tried.
+                (self.from, self.again) = (None, None);
+            }
         }
         if change.is_lt() && over || change.is_gt() {
             self.again = Some(now + self.pause);
@@ -109,9 +116,11 @@ pub fn choose(
 ) -> Option<Quality> {
     let within = |i: &usize, part: f64| cost(DRAFTS[*i]) as f64 <= budget as f64 * part;
     let best = DRAFTS.iter().position(|q| cost(*q) <= budget);
-    let kept = before
-        .and_then(|b| DRAFTS.iter().position(|q| *q == b))
-        .filter(|i| within(i, trial.stays(now)));
+    let kept = |q: Option<Quality>, part| {
+        let place = DRAFTS.iter().position(|d| Some(*d) == q);
+        place.filter(|i| within(i, part))
+    };
+    let kept = kept(before, trial.stays()).or_else(|| before.and(kept(trial.from, STAY)));
     let finer = || {
         kept?
             .checked_sub(1)
@@ -125,44 +134,30 @@ pub fn choose(
     found.map(|i| DRAFTS[i])
 }
 
-/// When the next draft may begin.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Beat {
-    next: Option<Instant>,
-}
-
-impl Beat {
-    /// How long to wait. Nothing when it is time.
-    pub fn wait(&self, now: Instant) -> Option<Duration> {
-        let left = self.next?.saturating_duration_since(now);
-        (left > EARLY).then_some(left)
-    }
-
-    /// One begins. The distance is kept from beat to beat, so that small delays do not add up.
-    pub fn begin(&mut self, now: Instant) {
-        let on_time = |n: &Instant| now < *n + EVERY / 4;
-        self.next = Some(self.next.filter(on_time).unwrap_or(now) + EVERY);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const TIME: Duration = Duration::from_millis(24);
+    const TIME: Duration = Duration::from_millis(12);
+    const EVERY: Duration = Duration::from_micros(16_667);
 
     fn cost(full: f64) -> impl Fn(Quality) -> u64 {
         move |q| (full * 0.5 / q.gap / f64::from(q.pixels).powi(2)) as u64
     }
 
-    /// Forty drafts, one after the other, that take the time that is said for their samples: their
+    /// Eighty drafts, one after the other, that take the time that is said for their samples: their
     /// pixels.
-    fn drafts(seen: &mut Seen, full: f64, took: impl Fn(usize, f64) -> f64) -> Vec<u32> {
+    fn drafts(
+        seen: &mut Seen,
+        full: f64,
+        time: Duration,
+        took: impl Fn(usize, f64) -> f64,
+    ) -> Vec<u32> {
         let (mut before, mut trial) = (None, Trial::default());
         let start = Instant::now();
         let one = |i| {
             let now = start + EVERY * i as u32;
-            let budget = seen.budget(TIME).unwrap_or(1);
+            let budget = seen.budget(time).unwrap_or(1);
             let quality = choose(cost(full), budget, before, (&trial, now));
             let quality = quality.unwrap_or(DRAFTS[DRAFTS.len() - 1]);
             let samples = cost(full)(quality);
@@ -171,44 +166,48 @@ mod tests {
             seen.learn(samples, Duration::from_secs_f64(took(i, samples as f64)));
             quality.pixels
         };
-        (0..40).map(one).collect()
+        (0..80).map(one).collect()
     }
 
     /// The same with samples in a second.
     fn turn(seen: &mut Seen, full: f64, speed: impl Fn(usize) -> f64) -> Vec<u32> {
-        drafts(seen, full, |i, samples| samples / speed(i))
+        drafts(seen, full, TIME, |i, samples| samples / speed(i))
     }
 
     #[test]
     fn a_draft_is_as_fine_as_the_adapter_allows() {
         // A CT of the abdomen with a small and a good graphics card.
-        let end = |speed| turn(&mut Seen::default(), 9e9, |_| speed)[39];
-        assert_eq!([1e8, 5e9, 30e9].map(end), [8, 4, 2]);
+        let end = |speed| turn(&mut Seen::default(), 9e9, |_| speed)[79];
+        assert_eq!([1e8, 5e9, 30e9].map(end), [8, 6, 3]);
         // One that becomes ten times slower gives coarser drafts after two of them.
         let mut seen = Seen::default();
         let pixels = turn(&mut seen, 9e9, |i| if i < 20 { 14e9 } else { 1.4e9 });
-        assert_eq!([pixels[19], pixels[21], pixels[22]], [3, 3, 8]);
+        assert_eq!([pixels[19], pixels[21], pixels[22]], [4, 4, 8]);
     }
 
     #[test]
     fn one_wrong_time_changes_nothing() {
+        let speed = |i, wrong| if i == 40 { wrong } else { 14e9 };
+        let pixels = |wrong| turn(&mut Seen::default(), 9e9, |i| speed(i, wrong));
         for wrong in [1e6, 1e13] {
-            let pixels = turn(&mut Seen::default(), 9e9, |i| match i {
-                20 => wrong,
-                _ => 14e9,
-            });
-            assert!(pixels[2..].iter().all(|p| *p == pixels[10]), "{pixels:?}");
+            assert_eq!(pixels(wrong), pixels(14e9));
         }
     }
 
     /// Numbers of a small card: at full clock it does 5.4 thousand million samples in a second,
-    /// but with less work it is as slow as it can be to be done in 20 ms.
+    /// but with less work it is only as fast as it has to be. With step 8 a projection took as
+    /// long as with 4.
     #[test]
     fn a_clock_that_follows_the_work_does_not_keep_drafts_coarse() {
-        let pixels = drafts(&mut Seen::default(), 8.6e9, |_, samples| {
-            (samples / 5.4e9).max(0.02)
-        });
-        assert!(pixels[30..].iter().all(|p| *p == 4), "{pixels:?}");
+        for (full, time, least, wanted) in [
+            (8.6e9, TIME, 0.013, 6),
+            (8.6e9, 2 * TIME, 0.022, 4),
+            (2.17e9, TIME, 0.013, 4),
+        ] {
+            let took = |_, samples: f64| (samples / 5.4e9).max(least);
+            let pixels = drafts(&mut Seen::default(), full, time, took);
+            assert!(pixels[60..].iter().all(|p| *p <= wanted), "{pixels:?}");
+        }
     }
 
     /// Times differ by a tenth, wherever the limit between two drafts is. Then a finer one is
@@ -222,30 +221,5 @@ mod tests {
             let changes = pixels[5..].windows(2).filter(|p| p[0] != p[1]).count();
             assert!(changes <= 4, "{pixels:?}");
         }
-    }
-
-    #[test]
-    fn drafts_keep_their_distance() {
-        let ms = |t: u64| Duration::from_micros(t * 1000);
-        let start = Instant::now();
-        let mut beat = Beat::default();
-        assert_eq!(beat.wait(start), None);
-        beat.begin(start);
-        assert!(beat.wait(start + ms(17)).is_some());
-        // Each frame is a bit late, and still there are thirty in a second.
-        let (mut now, mut begun) = (start, 1);
-        while now < start + ms(1000) {
-            now += ms(1);
-            if beat.wait(now + ms(3)).is_none() {
-                beat.begin(now);
-                begun += 1;
-            }
-        }
-        assert!((30..=31).contains(&begun), "{begun}");
-        // After a rest at once, and then again at the usual distance.
-        let later = start + ms(5000);
-        assert_eq!(beat.wait(later), None);
-        beat.begin(later);
-        assert_eq!(beat.wait(later), Some(EVERY));
     }
 }
