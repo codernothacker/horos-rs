@@ -10,12 +10,15 @@
 
 #[cfg(test)]
 mod counting;
+mod effort;
 pub(crate) mod scene;
 mod solid;
 #[cfg(test)]
 mod timing;
 mod transfer;
 
+pub use effort::Effort;
+use effort::Most;
 pub use scene::{Camera, CropBox, Projection, Ray, ViewFrom};
 pub use solid::{Bodies, Isosurface, MOST_BODIES, MOST_SURFACES, Paint, Solids};
 pub use transfer::{Preset, Shading, TransferFunction, TransferPoint, VolumeLook};
@@ -121,6 +124,8 @@ pub struct RaycastJob<'a> {
     pub gap: f64,
     /// Not every sample of what is faint gets a light of its own.
     pub draft: bool,
+    /// What [`Self::effort`] said of the same job, so that it is not asked again.
+    pub effort: Option<Effort>,
     /// For volume rendering only: two projections are two pictures, one laid over the other.
     pub top: Option<Top<'a>>,
     /// For volume rendering without another volume on top.
@@ -138,6 +143,7 @@ impl<'a> RaycastJob<'a> {
             mask: None,
             gap: quality.gap * voxel_distance(volume),
             draft: quality.gap > FULL.gap,
+            effort: None,
             top: None,
             solids: None,
         }
@@ -577,13 +583,13 @@ impl RaycastJob<'_> {
 
     /// The blocks of the volume that a picture shows something of. All in a projection, where also
     /// what is dark has a value.
-    fn seen(&self, params: &Params, table: &[[f32; 4]]) -> Vec<u32> {
+    fn seen(&self, params: &Params, table: &[[f32; 4]]) -> Arc<Vec<u32>> {
         #[cfg(test)]
         if counting::reads_all() {
-            return everything();
+            return Arc::new(everything());
         }
         match self.mode {
-            RayMode::Projection { .. } => everything(),
+            RayMode::Projection { .. } => Arc::new(everything()),
             RayMode::Volume(_) => self.volume.blocks.seen(table, params.first, params.scale),
         }
     }
@@ -1147,6 +1153,10 @@ impl Raycaster {
         let (params, table) = job.params(size, None)?;
         let kind = self.kind_of(&job.mode)?;
         let (made, group) = self.bind(device, queue, kind, job, &params, &table)?;
+        let effort = match &job.effort {
+            Some(effort) => effort.clone(),
+            None => job.effort()?,
+        };
         let limit = *lock(&made.limit);
         let pass_samples = limit.pass_samples;
         Ok(RaycastPasses {
@@ -1156,7 +1166,8 @@ impl Raycaster {
             _memory: Reservation::new("a 3D view", 4 * WORDS as u64)?,
             size,
             next: [0, 0],
-            pixel_samples: u64::from(params.max_count as u32 * job.cost()),
+            pixel_samples: job.heaviest(),
+            effort,
             now: careful(limit.speed, pass_samples),
             part: careful(limit.speed, self.part_samples),
             part_samples: self.part_samples,
@@ -2071,8 +2082,9 @@ pub struct RaycastPasses {
     _memory: Reservation,
     size: [u32; 2],
     next: [u32; 2],
-    /// At most.
+    /// Of the heaviest one.
     pixel_samples: u64,
+    effort: Effort,
     /// Samples of a pass.
     now: u64,
     /// The same for [`Self::submit_part`], and at most.
@@ -2095,6 +2107,25 @@ impl RaycastPasses {
         (y * width + x, width * height)
     }
 
+    /// How many samples were handed to the GPU, and how many there are. Unlike pixels they tell how
+    /// much work it is.
+    pub fn samples(&self) -> (u64, u64) {
+        let rest = |row| self.effort.rest(row, self.size, self.pixel_samples);
+        let [x, y] = self.next;
+        let all = rest(0);
+        let done = all - rest(y) + self.pixel(y) * f64::from(x);
+        (done as u64, all as u64)
+    }
+
+    /// Of the row of pixels that is next.
+    pub fn next_row(&self) -> u64 {
+        (self.pixel(self.next[1]) * f64::from(self.size[0])) as u64
+    }
+
+    fn pixel(&self, row: u32) -> f64 {
+        self.effort.of_row(row, self.size[1], self.pixel_samples)
+    }
+
     /// As in [`Preparation::speed`], but from the best trial until now: there can be another one
     /// during a picture.
     pub fn speed(&self) -> Option<f64> {
@@ -2115,23 +2146,25 @@ impl RaycastPasses {
         self.submit(device, queue, None)
     }
 
-    /// The same with at most `samples`, whatever [`Raycaster::with_pass_limit`] says, and at least
+    /// The same with as many samples as are `wanted`, by what is known of the picture, but never
+    /// more than `most`, whatever its rays meet. That takes the place of
+    /// [`Raycaster::with_pass_limit`]. It is less when the ones before took too long, and at least
     /// a pixel. A submission also costs time of its own, so a few large ones are faster than many.
-    /// It is less when the ones before took too long.
     pub fn submit_part(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        samples: u64,
+        wanted: u64,
+        most: u64,
     ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
-        self.submit(device, queue, Some(samples))
+        self.submit(device, queue, Some([wanted, most]))
     }
 
     fn submit(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        part: Option<u64>,
+        part: Option<[u64; 2]>,
     ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
         if self.next[1] == self.size[1] {
             return Ok(None);
@@ -2158,10 +2191,21 @@ impl RaycastPasses {
                 retrial.start(device, queue);
             }
         }
-        let most = part.map_or(self.now, |samples| samples.min(self.part));
-        let area = next_area(self.size, self.next, most / self.pixel_samples);
+        // After what the one before has taught.
+        let may = match part {
+            Some([likely, most]) => Most {
+                likely,
+                surely: most.min(self.part),
+            },
+            None => Most {
+                likely: u64::MAX,
+                surely: self.now,
+            },
+        };
+        let (area, samples) = self
+            .effort
+            .next_area(self.size, self.next, self.pixel_samples, may);
         let [x, y, width, height] = area;
-        let samples = u64::from(width) * u64::from(height) * self.pixel_samples;
         let clock = self.clock.clone();
         let started = Instant::now();
         let submitted = checked(device, "a 3D view", || {

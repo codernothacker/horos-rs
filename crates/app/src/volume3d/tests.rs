@@ -4,7 +4,7 @@
 use super::crop::{Crop, Side};
 use super::curve::Curve;
 use super::draw::spot;
-use super::gpu::{Detail, Shown, display, plain};
+use super::gpu::{DRAFTS, Detail, Shown, Wanted, display, plain};
 use super::save::{Pixels, with_extension, write_png};
 use super::scene::{Chosen, Marked};
 use super::surface::Parts;
@@ -23,7 +23,7 @@ use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use viewer_dicom_core::DicomFile;
-use viewer_render::{ViewFrom, headless, memory, wgpu};
+use viewer_render::{FULL, ViewFrom, headless, memory, wgpu};
 use viewer_surface::Format;
 use viewer_types::Vec3;
 
@@ -471,6 +471,7 @@ pub const SLOW: Pace = Pace {
     work: Duration::ZERO,
     beyond: 1.0,
     draft: 1.0,
+    quiet: 1.0,
 };
 
 /// The picture as it is drawn, red, green, blue and alpha of each pixel.
@@ -888,6 +889,38 @@ fn a_click_finds_the_point_and_moves_mpr() {
     p.run_steps(4);
     click(&mut p, "Remove the mark");
     assert_eq!(scene(&mut p, tab).marked, None);
+}
+
+/// A curve or a crop box that shows more is more work, and that is known before the first draft of
+/// it. The speed of a picture in which nearly everything was clear says nothing about it.
+#[test]
+fn a_curve_that_shows_more_is_known_to_be_more_work() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let mut cost = |center| {
+        let s = scene(&mut p, tab);
+        s.mode = Mode::Volume;
+        s.curve = Curve::of(viewer_render::Preset::ALL[0], s.look.window).unwrap();
+        let width = 20.0;
+        s.curve.set_window(viewer_types::Window { center, width });
+        until(&mut p, "the picture", settled);
+        let shown = scene(&mut p, tab).picture.shown().unwrap().wanted.clone();
+        let costs = |w: &Wanted| [FULL, DRAFTS[0], DRAFTS[DRAFTS.len() - 1]].map(|q| w.cost(q));
+        // It is the same when asked again.
+        let again = scene(&mut p, tab).wanted(&gfx).unwrap();
+        assert_eq!(costs(&shown), costs(&again));
+        costs(&shown)
+    };
+    let (clear, dense) = (cost(1e6), cost(-1e6));
+    eprintln!("samples with nothing and with all of it: {clear:?} {dense:?}");
+    for (clear, dense) in clear.iter().zip(dense) {
+        assert!(dense > 5 * clear, "{clear} {dense}");
+    }
 }
 
 /// A click moves the crosshair of MPR, so it must never be answered from another picture than

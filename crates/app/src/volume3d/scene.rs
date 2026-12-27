@@ -928,6 +928,7 @@ impl Scene {
             crop: self.crop_box(),
             mask: self.cuts.mask(on_gpu.number).ok()?,
             size: self.size(),
+            efforts: Default::default(),
         };
         // Until its shader is there, the volume alone can be turned. The picture says so.
         if !gfx.is_ready_with_top(&wanted) {

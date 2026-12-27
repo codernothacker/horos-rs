@@ -303,14 +303,14 @@ fn how_smooth_turning_is() {
         center: 40.0,
         width: 400.0,
     };
-    let small = Pace {
-        large: 8 << 20,
+    let even = Pace {
+        quiet: 1.0,
         ..Pace::HARDWARE
     };
     for (name, preset, light, pace) in [
-        ("bone, small pieces", Preset::CtBone, 0, small),
+        ("bone, as in turning", Preset::CtBone, 0, even),
         ("bone", Preset::CtBone, 0, Pace::HARDWARE),
-        ("first look, small pieces", Preset::CtMuscles, 1, small),
+        ("first look, as in turning", Preset::CtMuscles, 1, even),
         ("first look", Preset::CtMuscles, 1, Pace::HARDWARE),
     ] {
         let gfx = Gfx::new(&device, &queue, format, pace, Arc::new(|| {})).unwrap();
@@ -328,6 +328,7 @@ fn how_smooth_turning_is() {
             top: None,
             within: None,
             size: [2800, 1744],
+            efforts: Default::default(),
         };
         let mut picture = Picture::default();
         let ctx = eframe::egui::Context::default();
@@ -364,7 +365,9 @@ fn how_smooth_turning_is() {
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_millis(4));
+                // The next frame of a screen.
+                let since = begun.elapsed().as_micros() % every.as_micros();
+                std::thread::sleep(every - Duration::from_micros(since as u64));
             }
             let done = done.lock().unwrap();
             let ms = |d: Duration| d.as_secs_f64() * 1e3;

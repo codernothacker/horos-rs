@@ -5,6 +5,7 @@
 //! each block. They are in a uniform buffer, as every place for a texture can be taken.
 
 use crate::{ScalarFormat, VolumeShape};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Of the buffer, which every adapter allows.
 pub(crate) const WORDS: usize = 16384;
@@ -13,7 +14,7 @@ const MOST: u64 = 32 * WORDS as u64;
 /// Voxels of the smallest blocks per axis, as a power of two.
 const SMALLEST: u32 = 3;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Blocks {
     dims: [u32; 3],
     /// Voxels of a block per axis, as a power of two.
@@ -26,6 +27,16 @@ pub(crate) struct Blocks {
     /// blocks: the rows of one block after those of the other. Whole rows are done at once.
     low: Vec<f32>,
     high: Vec<f32>,
+    /// For the last curve, as a volume is mostly turned with the same one.
+    last: Mutex<Option<(Curve, Arc<Vec<u32>>)>>,
+}
+
+/// All of a table that decides about the bits: what of it is clear, and where it is.
+#[derive(Debug, PartialEq)]
+struct Curve {
+    before: Vec<u32>,
+    first: f32,
+    scale: f32,
 }
 
 const NOTHING: [f32; 2] = [f32::INFINITY, f32::NEG_INFINITY];
@@ -47,6 +58,7 @@ impl Blocks {
             ranges: vec![NOTHING; count(shift) as usize],
             low: Vec::new(),
             high: Vec::new(),
+            last: Mutex::default(),
         }
     }
 
@@ -129,18 +141,38 @@ impl Blocks {
     /// One bit for each block, which is 0 where the table is clear for all values that a sample
     /// in it can have. The table is that of the shader, with its first value and its entries per
     /// value.
-    pub(crate) fn seen(&self, table: &[[f32; 4]], first: f32, scale: f32) -> Vec<u32> {
+    pub(crate) fn seen(&self, table: &[[f32; 4]], first: f32, scale: f32) -> Arc<Vec<u32>> {
         // How many entries before each one are not clear.
         let mut before = vec![0u32; table.len() + 1];
         for (i, entry) in table.iter().enumerate() {
             before[i + 1] = before[i] + u32::from(entry[3] > 0.0);
         }
-        let last = table.len() - 1;
+        let curve = Curve {
+            before,
+            first,
+            scale,
+        };
+        let mut kept = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, bits)) = kept.as_ref().filter(|(c, _)| *c == curve) {
+            return Arc::clone(bits);
+        }
+        let bits = Arc::new(self.bits(&curve));
+        *kept = Some((curve, Arc::clone(&bits)));
+        bits
+    }
+
+    fn bits(&self, curve: &Curve) -> Vec<u32> {
+        let Curve {
+            before,
+            first,
+            scale,
+        } = curve;
+        let last = before.len() - 2;
         let mut bits = everything();
         for (i, [low, high]) in self.ranges.iter().enumerate() {
             // Whatever is rounded, in a value mixed from eight, and then in its place.
             let error = low.abs().max(high.abs()) * 2e-6;
-            let at = |v: f32| (v - first) * scale;
+            let at = |v: f32| (v - *first) * *scale;
             let (from, to) = (at(low - error) - 0.01, at(high + error) + 0.01);
             // A sample is mixed from two entries, or is the first or the last one.
             let from = (from.max(0.0) as usize).min(last);
@@ -164,6 +196,11 @@ fn sharing(at: usize, side: usize) -> std::ops::RangeInclusive<usize> {
     let block = at / side;
     let before = block - usize::from(block > 0 && at.is_multiple_of(side));
     before..=block
+}
+
+/// Whether a block shows something.
+pub(crate) fn is_set(bits: &[u32], block: usize) -> bool {
+    bits[block / 32] >> (block % 32) & 1 == 1
 }
 
 /// For a picture that leaves out nothing.
@@ -277,6 +314,15 @@ mod tests {
             assert_eq!(bits[0] & 2, 0, "the other one is clear");
             bits[0] & 1 == 1
         };
+        // The bits are kept for the last curve, and for no other one.
+        let blocks = Blocks::new(&shape([8; 3]));
+        let blocks = Blocks {
+            ranges: vec![[0.0, 600.0]],
+            ..blocks
+        };
+        let bit = |first, scale| blocks.seen(&table, first, scale)[0] & 1;
+        assert_eq!([bit(0.0, 1.0), bit(0.0, 1.0), bit(200.0, 1.0)], [1, 1, 0]);
+        assert_eq!([bit(0.0, 0.5), bit(0.0, 1.0)], [0, 1]);
         assert!(!seen(-1000.0, 510.9));
         assert!(!seen(-1000.0, -5.0));
         assert!(seen(-1000.0, 510.995));

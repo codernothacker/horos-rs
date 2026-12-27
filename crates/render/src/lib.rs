@@ -47,10 +47,10 @@ pub use display::{
 };
 pub use error::RenderError;
 pub use raycast::{
-    Bodies, Camera, CropBox, DRAFT, FULL, Isosurface, MAX_RAY_SAMPLES, MOST_BODIES, MOST_SURFACES,
-    Paint, Pick, Preparation, Preset, Projection, Quality, Ray, RayMode, RaycastJob, RaycastPasses,
-    RaycastTarget, Raycaster, Shading, Solids, Top, TransferFunction, TransferPoint, Tried,
-    VISIBLE_OPACITY, ViewFrom, VolumeLook, VolumeMask,
+    Bodies, Camera, CropBox, DRAFT, Effort, FULL, Isosurface, MAX_RAY_SAMPLES, MOST_BODIES,
+    MOST_SURFACES, Paint, Pick, Preparation, Preset, Projection, Quality, Ray, RayMode, RaycastJob,
+    RaycastPasses, RaycastTarget, Raycaster, Shading, Solids, Top, TransferFunction, TransferPoint,
+    Tried, VISIBLE_OPACITY, ViewFrom, VolumeLook, VolumeMask,
 };
 pub use reslice::{
     HALF_TOLERANCE, MAX_SLAB_SAMPLES, PASS_SAMPLES, ResliceJob, ReslicePlane, ResliceTarget,

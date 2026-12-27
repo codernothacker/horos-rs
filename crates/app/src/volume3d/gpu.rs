@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use viewer_mpr::SeriesVolume;
 use viewer_render::wgpu;
 use viewer_render::{
-    Affine2, Camera, CropBox, DisplayParams, FULL, Glass, GpuClut, GpuImage, GpuVolume,
+    Affine2, Camera, CropBox, DisplayParams, Effort, FULL, Glass, GpuClut, GpuImage, GpuVolume,
     Interpolation, Isosurface, Layer, MOST_BODIES, MOST_SURFACES, Overlay, Pick, Preparation,
     Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, RenderError, Renderer,
     ScalarFormat, Shading, Solids, Top, TransferFunction, ViewSlot, ViewTransform, VolumeMask,
@@ -52,6 +52,9 @@ pub struct Pace {
     pub beyond: f64,
     /// Work of a draft, compared with that of a frame of a full picture.
     pub draft: f64,
+    /// The same of a frame of a full picture when nothing has moved for a while, at most. See
+    /// [`Self::filled`].
+    pub quiet: f64,
 }
 
 impl Pace {
@@ -63,6 +66,7 @@ impl Pace {
         work: Duration::from_millis(12),
         beyond: 4.0,
         draft: 1.3,
+        quiet: 4.0,
     };
     /// About 26 million samples in a second on a computer of GitHub, where the rest of a frame
     /// takes 90 ms.
@@ -74,6 +78,8 @@ impl Pace {
         work: Duration::from_millis(120),
         beyond: 2.0,
         draft: 1.5,
+        // Its frames wait for the work, whatever they last.
+        quiet: 1.0,
     };
 }
 
@@ -240,6 +246,24 @@ impl Speed {
     fn measured(&mut self, samples: f64, pace: &Pace) {
         self.tried(samples, pace);
         self.now = self.now.max(self.trial);
+    }
+}
+
+impl Pace {
+    /// How much of the usual work the next frame of a full picture gets when nobody waits for
+    /// another one. The rest of a frame is time in which the adapter has nothing to do. Then it
+    /// also lowers its clock, seems to be slower, and would get less and less.
+    /// `idle` when it had done everything before this frame, which `took` so long.
+    fn filled(&self, now: f64, idle: bool, took: Duration) -> f64 {
+        let part = took.as_secs_f64() / self.work.as_secs_f64().max(1e-6);
+        let next = if part > 2.0 {
+            now / 1.25
+        } else if idle && part < 1.5 {
+            now * 1.25
+        } else {
+            now
+        };
+        next.clamp(1.0, self.quiet.max(1.0))
     }
 }
 
@@ -725,6 +749,7 @@ pub struct Wanted {
     /// ROIs as bodies, and surfaces. Never beside a series on top.
     pub within: Option<Within>,
     pub size: [u32; 2],
+    pub efforts: Efforts,
 }
 
 /// The series on top, at its own place in the patient.
@@ -875,36 +900,33 @@ impl Wanted {
         })
     }
 
+    /// With how much work each part of them is. That is the same for every quality.
     fn jobs(&self, quality: Quality) -> impl Iterator<Item = RaycastJob<'_>> {
-        std::iter::once(self.job(quality)).chain(self.job_on_top(quality))
+        let of = |quality| [Some(self.job(quality)), self.job_on_top(quality)];
+        let known = self.efforts.0.get_or_init(|| {
+            // An error also comes to the picture, which reports it.
+            of(FULL).map(|job| job.and_then(|j| j.effort().ok()))
+        });
+        let jobs = of(quality).into_iter().zip(known.clone());
+        jobs.filter_map(|(job, effort)| Some(RaycastJob { effort, ..job? }))
     }
 
-    /// Samples for the whole picture, at most, as `viewer-render` counts them.
-    fn cost(&self, quality: Quality) -> u64 {
-        self.jobs(quality).map(|j| self.cost_of(&j, quality)).sum()
-    }
-
-    fn cost_of(&self, job: &RaycastJob, quality: Quality) -> u64 {
-        let each = match &job.mode {
-            RayMode::Projection { .. } => 1,
-            RayMode::Volume(look) if look.shading.is_some() => 8,
-            RayMode::Volume(_) => 2,
-        } + if job.top.is_some() || job.solids.is_some() {
-            2
-        } else {
-            0
-        };
-        let [w, h] = quality.size(self.size).map(u64::from);
-        w * h * each * ((job.longest() / job.gap).ceil() as u64 + 1)
+    /// Samples for the whole picture, as `viewer-render` counts them.
+    pub(super) fn cost(&self, quality: Quality) -> u64 {
+        let size = quality.size(self.size);
+        let of = |j: RaycastJob| j.effort.as_ref().map_or(1, |e| j.samples(size, e));
+        self.jobs(quality).map(of).sum()
     }
 }
+
+/// See [`Wanted::jobs`]. Worked out when it is first needed; [`Picture::update`] forgets it.
+#[derive(Clone, Default)]
+pub struct Efforts(Arc<OnceLock<[Option<Effort>; 2]>>);
 
 /// One of the pictures that make the one on the screen.
 struct Part {
     target: RaycastTarget,
     passes: RaycastPasses,
-    /// Samples of all of it.
-    cost: u64,
 }
 
 /// Whether a frame has all that it may have. A rest that is less than a row of pixels does not
@@ -914,15 +936,9 @@ fn is_enough(handed: u64, row: u64, budget: u64) -> bool {
 }
 
 impl Part {
-    /// Samples of a row of pixels.
-    fn row(&self) -> u64 {
-        self.cost / u64::from(self.target.image().size()[1]).max(1)
-    }
-
     /// Samples that were handed out.
     fn done(&self) -> u64 {
-        let (done, all) = self.passes.progress();
-        (self.cost as f64 * done as f64 / all.max(1) as f64) as u64
+        self.passes.samples().0
     }
 }
 
@@ -935,12 +951,14 @@ struct Work {
     /// Made because nothing moved, so it is of no use when something does.
     finer: bool,
     began: Instant,
+    /// Of [`Pace::filled`].
+    filled: f64,
 }
 
 impl Work {
     /// 0 to 1.
     fn progress(&self) -> f64 {
-        let all: u64 = self.parts.iter().map(|p| p.cost).sum();
+        let all: u64 = self.parts.iter().map(|p| p.passes.samples().1).sum();
         self.parts.iter().map(Part::done).sum::<u64>() as f64 / all.max(1) as f64
     }
 
@@ -1091,7 +1109,10 @@ impl Picture {
     /// Brings the picture closer to what is wanted now. Never waits.
     pub fn update(&mut self, gfx: &Arc<Gfx>, wanted: Wanted, ctx: &egui::Context) {
         if self.asked.as_ref().is_none_or(|a| a.0 != wanted) {
-            self.asked = Some((wanted.clone(), Instant::now()));
+            // It may be a changed copy of another one.
+            let efforts = Efforts::default();
+            let wanted = Wanted { efforts, ..wanted };
+            self.asked = Some((wanted, Instant::now()));
             self.counts.asked += 1;
             self.steps.clear();
             self.error = None;
@@ -1099,6 +1120,10 @@ impl Picture {
         if self.error.is_some() {
             return;
         }
+        // The first one that was the same: it knows how much work it is.
+        let Some((wanted, _)) = self.asked.clone() else {
+            return;
+        };
         let result = timing::timed("3d picture", || self.follow(gfx, &wanted, ctx));
         if let Err(e) = result {
             // The picture before would be taken for this one.
@@ -1190,7 +1215,6 @@ impl Picture {
             };
             parts.push(Part {
                 passes: gfx.caster.start(&gfx.device, &gfx.queue, &job, &target)?,
-                cost: wanted.cost_of(&job, quality),
                 target,
             });
         }
@@ -1206,6 +1230,7 @@ impl Picture {
             quality,
             parts,
             began: Instant::now(),
+            filled: 1.0,
         });
         Ok(())
     }
@@ -1222,6 +1247,7 @@ impl Picture {
         if catch_unwind(AssertUnwindSafe(poll)).is_err() {
             return Err(RenderError::DeviceLost);
         }
+        let idle;
         {
             let mut waiting = lock(&self.waiting);
             if let Some(done) = waiting.done.take() {
@@ -1229,6 +1255,7 @@ impl Picture {
                 speeds[done.kind].learn(done.samples, done.took, done.whole, &gfx.pace);
                 self.counts.took = done.took;
             }
+            idle = waiting.frames == 0;
             waiting.wanted = waiting.frames >= WAITING;
             if waiting.wanted {
                 self.counts.held += 1;
@@ -1241,7 +1268,16 @@ impl Picture {
             lock(&gfx.speeds)[kind].tried(speed, &gfx.pace);
             lock(&gfx.trials)[kind] = Some(speed);
         }
-        let budget = gfx.budget(&work.wanted, work.quality != FULL);
+        let is_draft = work.quality != FULL;
+        let is_quiet = self
+            .asked
+            .as_ref()
+            .is_some_and(|a| a.1.elapsed() >= QUIET && a.0 == work.wanted);
+        let mut budget = gfx.budget(&work.wanted, is_draft);
+        if is_quiet && !is_draft {
+            work.filled = gfx.pace.filled(work.filled, idle, self.counts.took);
+            budget = (budget as f64 * work.filled) as u64;
+        }
         let piece = lock(&gfx.speeds)[kind].piece(&gfx.pace);
         let waiting = Arc::clone(&self.waiting);
         gfx.queue.on_submitted_work_done(move || {
@@ -1263,16 +1299,16 @@ impl Picture {
                 break;
             };
             // As much at once as is left, because every submission costs time of its own.
-            let left = budget.saturating_sub(handed).clamp(1, piece);
+            let left = budget.saturating_sub(handed).max(1);
             if part
                 .passes
-                .submit_part(&gfx.device, &gfx.queue, left)?
+                .submit_part(&gfx.device, &gfx.queue, left, piece)?
                 .is_none()
             {
                 break;
             }
             self.counts.pieces += 1;
-            let row = part.row();
+            let row = part.passes.next_row();
             handed = samples(&work.parts) - before;
             whole = is_enough(handed, row, budget);
             if whole {
@@ -1701,6 +1737,36 @@ mod tests {
             let took = one(&speed, 1.0) as f64 / slow;
             assert!(took < 1.3, "after empty rows: {trial}: {took}");
         }
+    }
+
+    /// It does so many times the usual work in 12 ms as its clock lets it, and the clock follows
+    /// how busy it was: with nothing more than the usual work it would stay slow.
+    #[test]
+    fn an_adapter_that_waits_gets_more_until_it_is_busy() {
+        let pace = Pace::HARDWARE;
+        let ms = |t: f64| Duration::from_secs_f64(t / 1e3);
+        let frame = 1000.0 / 60.0;
+        let (mut clock, mut filled, mut took) = (0.4, 1.0, 12.0);
+        let mut speed = Speed::START;
+        let mut samples = 0.0;
+        for i in 0..200 {
+            filled = pace.filled(filled, took < frame, ms(took));
+            let work = pace.frame as f64 * speed.now * filled;
+            took = work / pace.frame as f64 / clock * 12.0;
+            speed.learn(work as u64, ms(took), true, &pace);
+            let busy = (took / frame).min(1.0);
+            clock += 0.1 * ((0.2 + 0.8 * busy).powi(2) - clock);
+            // Never so much that a hand which comes back would wait for it.
+            assert!(took < 36.0, "{took}");
+            if i >= 150 {
+                samples += busy / 50.0;
+            }
+        }
+        assert!(samples > 0.95, "busy for {samples} of the time");
+        // Without it, and what is slow for another reason.
+        assert_eq!(pace.filled(1.0, false, ms(12.0)), 1.0);
+        assert_eq!(pace.filled(2.0, true, ms(30.0)), 1.6);
+        assert_eq!(Pace::SOFTWARE.filled(1.0, true, ms(12.0)), 1.0);
     }
 
     #[test]

@@ -489,3 +489,78 @@ fn what_bodies_cost() {
         eprintln!("{}: {:.1} ms, at best {:.1}", case.name, times[4], times[0]);
     }
 }
+
+/// What is counted before a picture is what the shader then reads, also after another curve or
+/// crop box. If not, the speed that one picture teaches is wrong for the next one.
+#[test]
+fn the_effort_known_before_is_what_is_read() {
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no adapter");
+        return;
+    };
+    let volume = volume(&gpu);
+    let camera = Camera::fit(
+        volume.shape(),
+        ViewFrom::Anterior,
+        Projection::Orthographic,
+        SIZE,
+    );
+    let camera = camera.orbited(0.5, 0.3).unwrap();
+    // A veil, so that no ray ends early.
+    let of = |from, part: f64| {
+        let mut job = RaycastJob::new(&volume, camera, look(from, 0.004), FULL);
+        if part < 1.0 {
+            let mut cut = CropBox::whole(volume.shape());
+            cut.half_axes = cut.half_axes.map(|a| a.map(|v| v * part));
+            job.crop = Some(cut);
+        }
+        let effort = job.effort().unwrap();
+        let known = job.samples(SIZE, &effort) as f64 / f64::from(SIZE[0] * SIZE[1]);
+        let read = count(&gpu, &job, Count::Texels);
+        (known, read)
+    };
+    let (known, read) = of(-1.0, 1.0);
+    for (from, part) in [(500.0, 1.0), (-1.0, 0.6), (500.0, 0.6), (-1.0, 0.3)] {
+        let now = of(from, part);
+        let [by, really] = [now.0 / known, now.1 / read];
+        eprintln!("from {from}, {part} of it: {by:.3} of the first is known, {really:.3} read");
+        assert!(really < 0.7, "it is another picture: {really}");
+        // Never far too little, which would make a draft too large.
+        assert!(
+            by > really / 1.5 && by < really * 3.0 + 0.1,
+            "{by} {really}"
+        );
+    }
+}
+
+/// The limit of a submission is counted with the longest way that is possible, whatever the rays
+/// that are followed have found.
+#[test]
+fn no_ray_is_longer_than_the_longest() {
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no adapter");
+        return;
+    };
+    let volume = volume(&gpu);
+    let size = [240, 200];
+    for distance in [None, Some(60.0), Some(200.0)] {
+        for turn in [0.0, 0.4, 0.8, 1.3] {
+            for flat in [1.0, 0.1] {
+                let projection = match distance {
+                    Some(distance) => Projection::Perspective { distance },
+                    None => Projection::Orthographic,
+                };
+                let camera = Camera::fit(volume.shape(), ViewFrom::Left, projection, size);
+                let camera = camera.orbited(turn, turn / 2.0).unwrap();
+                let mut job = RaycastJob::new(&volume, camera, look(-1.0, 0.004), FULL);
+                let mut cut = CropBox::whole(volume.shape());
+                cut.half_axes[0] = cut.half_axes[0].map(|v| v * flat);
+                job.crop = Some(cut);
+                let most = job.effort().unwrap().longest_way() * job.longest();
+                let longest = effort::longest_of(&job, size);
+                let what = format!("{distance:?}, turned {turn}, {flat}");
+                assert!(longest > 0.0 && longest <= most, "{what}: {longest} {most}");
+            }
+        }
+    }
+}
