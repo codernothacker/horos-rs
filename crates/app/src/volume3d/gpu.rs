@@ -1119,6 +1119,8 @@ pub struct Picture {
     spare: Vec<RaycastTarget>,
     /// What was wanted last, and since when.
     asked: Option<(Wanted, Instant)>,
+    /// The mouse was let go since then, or nothing was there before: nobody waits for more to come.
+    let_go: bool,
     /// Samples that the last draft could have, while something moves.
     moving: Option<u64>,
     waiting: Arc<Mutex<Waiting>>,
@@ -1139,11 +1141,13 @@ impl Picture {
             // It may be a changed copy of another one.
             let efforts = Efforts::default();
             let wanted = Wanted { efforts, ..wanted };
+            self.let_go = self.latest().is_none();
             self.asked = Some((wanted, Instant::now()));
             self.counts.asked += 1;
             self.steps.clear();
             self.error = None;
         }
+        self.let_go |= ctx.input(|i| i.pointer.any_released());
         if self.error.is_some() {
             return;
         }
@@ -1194,6 +1198,14 @@ impl Picture {
         Ok(())
     }
 
+    /// For how long nothing has moved.
+    fn quiet(&self) -> Duration {
+        match &self.asked {
+            Some((_, since)) if !self.let_go => since.elapsed(),
+            _ => QUIET,
+        }
+    }
+
     /// Which picture is due, if any.
     fn next(&self, gfx: &Gfx, wanted: &Wanted, ctx: &egui::Context) -> Option<Quality> {
         let shown = self.latest().filter(|s| s.wanted == *wanted);
@@ -1214,7 +1226,7 @@ impl Picture {
         if shown.is_full() {
             return None;
         }
-        let quiet = self.asked.as_ref().map_or(QUIET, |a| a.1.elapsed());
+        let quiet = self.quiet();
         if quiet < QUIET {
             ctx.request_repaint_after_for(QUIET - quiet, ViewportId::ROOT);
             return None;
@@ -1270,6 +1282,7 @@ impl Picture {
     /// False when the adapter has enough to do. Then no frame is needed before it has done
     /// some of that: each would only make its queue longer.
     fn advance(&mut self, gfx: &Gfx) -> Result<bool, RenderError> {
+        let quiet = self.quiet();
         let Some(work) = &mut self.work else {
             return Ok(true);
         };
@@ -1300,10 +1313,7 @@ impl Picture {
             lock(&gfx.trials)[kind] = Some(speed);
         }
         let is_draft = work.quality != FULL;
-        let is_quiet = self
-            .asked
-            .as_ref()
-            .is_some_and(|a| a.1.elapsed() >= QUIET && a.0 == work.wanted);
+        let is_quiet = quiet >= QUIET && self.asked.as_ref().is_some_and(|a| a.0 == work.wanted);
         let mut budget = gfx.budget(&work.wanted, is_draft);
         if is_quiet && !is_draft {
             work.filled = gfx.pace.filled(work.filled, idle, self.counts.took);
