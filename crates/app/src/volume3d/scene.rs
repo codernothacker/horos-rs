@@ -1295,6 +1295,16 @@ impl Scene {
         }
     }
 
+    /// Without a graphics card the usual look of CT takes some ten times as long as bone: nearly
+    /// all samples have something, and each of them its light.
+    pub fn begin_cheaply(&mut self) {
+        if *self.volume.unit() == PixelUnit::Hounsfield
+            && let Ok(bone) = Curve::of(viewer_render::Preset::CtBone, self.look.window)
+        {
+            self.curve = bone;
+        }
+    }
+
     /// Now it is as a new window begins.
     pub fn is_fresh(&mut self) {
         self.fresh = Some(Box::new(self.save_kept()));

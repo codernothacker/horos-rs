@@ -1272,6 +1272,26 @@ fn a_rendering_of_ct_takes_no_window_of_soft_tissues() {
     assert_eq!(scene(&mut p, tab).curve.name, first.name);
 }
 
+/// The usual one lights nearly every sample.
+#[test]
+fn without_a_graphics_card_a_ct_begins_with_bone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let usual = open(&mut p, 4000, "Straight");
+    assert_eq!(scene(&mut p, usual).curve.name, "Muscles, vessels, bone");
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    crate::look::set_software(&p.ctx, true);
+    let tab = open(&mut p, 4000, "Straight");
+    let s = scene(&mut p, tab);
+    assert_eq!(s.curve.name, "Bone");
+    // Another one can be chosen, and the beginning is bone again.
+    s.look_at(viewer_render::Preset::CtMuscles).unwrap();
+    assert_eq!(s.curve.name, "Muscles, vessels, bone");
+    s.begin_afresh();
+    assert_eq!(s.curve.name, "Bone");
+}
+
 /// The name of the preset is known until its form changes.
 #[test]
 fn the_preset_in_use_is_marked() {

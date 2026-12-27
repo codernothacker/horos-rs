@@ -129,6 +129,8 @@ pub struct Window {
     /// The folder of the library.
     library: PathBuf,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// There is no graphics card.
+    on_processor: bool,
     pub drawn: bool,
     /// In the frame before.
     pub was_drawn: bool,
@@ -221,6 +223,7 @@ impl Window {
             cuts_file: cuts_file(env.services.library.root(), tab),
             library: env.services.library.root().to_path_buf(),
             wake: Arc::new(env.wake()),
+            on_processor: crate::look::is_software(env.services.tasks.bus.ctx()),
             drawn: false,
             was_drawn: false,
         };
@@ -489,6 +492,9 @@ impl Window {
             Ok(scene) => scene,
             Err(e) => return Stage::Failed(e.to_string(), false),
         };
+        if self.on_processor {
+            scene.begin_cheaply();
+        }
         scene.short = row.map(short_name).unwrap_or_else(|| "Series".into());
         scene.note = self.note.clone();
         scene.ids = self.study.as_ref().map(|s| (s.row.id, self.series));

@@ -141,7 +141,8 @@ windows.
 ## Known limits
 
 - Text written from right to left is not shaped.
-- Without a graphics card 3D works, but full pictures take many seconds.
+- Without a graphics card 3D works, but full pictures take many seconds. A CT begins with the look "Bone" there, because
+  "Muscles, vessels, bone" takes much longer.
 - Finishing a report needs LibreOffice, or a PDF made with another word processor.
 - Not tested: paper from a real printer, a real DICOM printer, several monitors with different scaling, films of real
   devices in MPEG-2 and HEVC.
