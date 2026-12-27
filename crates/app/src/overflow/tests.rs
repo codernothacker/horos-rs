@@ -130,7 +130,7 @@ const VOLUME: Bar = Bar {
         "Add to the study",
         "Movie Export",
         "Crop box: drag its handles in the picture",
-        "Perspective",
+        "Perspective: near parts are larger",
         "Front",
         "View as at the start (R)",
         "Show everything",

@@ -340,7 +340,7 @@ pub fn steps() -> Steps {
             "presets-with-pictures",
             |_, _, ctx| {
                 // The button is to the left of the middle of the dock.
-                let mut frames = click(ctx.content_rect().center_bottom() + vec2(-300.0, -52.0));
+                let mut frames = click(ctx.content_rect().center_bottom() + vec2(-216.0, -52.0));
                 frames.extend(vec![Vec::new(); 6]);
                 Ok(frames)
             },

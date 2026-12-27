@@ -2739,10 +2739,10 @@ fn the_curve_has_the_width_of_the_window() {
         height(&mut p),
         crate::mpr::Settings::default().editor_height
     );
-    // Its upper edge can be dragged.
+    // It has a handle, which can be dragged.
     let before = p.get_by_label("Opacity curve").rect();
     let (picture, _) = picture_and_dock(&mut p, tab);
-    let edge = pos2(picture.center().x, picture.bottom() + 10.0);
+    let edge = pos2(picture.center().x, picture.bottom() + 8.0);
     drag(&mut p, PointerButton::Primary, edge, vec2(0.0, -120.0));
     p.run_steps(6);
     let field = p.get_by_label("Opacity curve").rect();

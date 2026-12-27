@@ -94,9 +94,14 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         let below = panel == Some(Panel::Editor) && !f.settings.editor_at_side && room >= EDITOR;
         if below {
             let high = f.settings.editor_height.clamp(EDITOR, room);
+            // The whole handle takes hold, not only the edge above it.
+            let usual = ui.style().interaction.resize_grab_radius_side;
+            ui.style_mut().interaction.resize_grab_radius_side = HANDLE + 3.0;
+            let mut frame = floating::side();
+            frame.outer_margin.top = 4;
             let shown = egui::Panel::bottom(ui.scope_id().with((salt, "editor")))
                 .show_separator_line(false)
-                .frame(floating::side())
+                .frame(frame)
                 .default_size(high)
                 .size_range(EDITOR..=room)
                 .resizable(true)
@@ -104,6 +109,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                     side_colors(ui);
                     edit_below(ui, scene, f);
                 });
+            ui.style_mut().interaction.resize_grab_radius_side = usual;
             handle(ui, shown.response.rect);
             let now = shown.response.rect.height();
             let held = ui.input(|i| i.pointer.any_down());
@@ -345,9 +351,12 @@ fn title(ui: &mut Ui, name: &str) -> bool {
     .inner
 }
 
+/// The middle of the handle, below the edge of its panel.
+const HANDLE: f32 = 8.0;
+
 /// Of a panel whose upper edge can be dragged.
 fn handle(ui: &Ui, panel: Rect) {
-    let at = panel.center_top() + vec2(0.0, 10.0);
+    let at = panel.center_top() + vec2(0.0, HANDLE);
     let bar = Rect::from_center_size(at, vec2(44.0, 4.0));
     ui.painter().rect_filled(bar, 2.0, theme::DIM);
 }
