@@ -1128,9 +1128,9 @@ fn a_window_that_changes_keeps_its_picture() {
     let mut p = program(folder.path());
     // Not even a draft fits into a frame.
     let slower = Pace {
-        piece: 1 << 19,
-        large: 1 << 19,
-        frame: 1 << 18,
+        piece: 1 << 17,
+        large: 1 << 17,
+        frame: 1 << 16,
         ..SLOW
     };
     let Some(_guard) = gfx(&mut p, slower) else {
