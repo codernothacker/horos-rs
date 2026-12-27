@@ -3,7 +3,7 @@
 //! only when it is asked for, what can be set. The images fill the window below it, and their
 //! texts go out of its way, see [`settle`].
 
-use super::{Entry, Item, Look, customize, floating_info, items, open_sheet};
+use super::{Entry, Item, Look, chosen, customize, floating_info, open_sheet};
 use crate::keys;
 use crate::look::{self, DIM, Glyph, SMALL, Size, WARN, Weight, text, widgets};
 use crate::overflow;
@@ -18,6 +18,16 @@ use std::sync::Arc;
 
 /// Controls with this tag stand in the dock, where there is room for icons only.
 const IN_DOCK: &str = "in the dock";
+/// The same in a dock with the names below the icons.
+const NAMED: &str = "with names";
+/// Of these names.
+const LETTERS: f32 = 11.0;
+/// Between a name and the edge of its button.
+const BESIDE_NAME: f32 = 6.0;
+/// Of the line between two groups, with what is around it.
+const LINE: f32 = 9.0;
+/// What the names of the mouse tools need beyond the width of their buttons.
+const LONGER: f32 = 64.0;
 /// The least width for the notes beside a dock.
 const BESIDE: f32 = 100.0;
 /// Below the images while the controls are hidden, for what always has to be there.
@@ -34,6 +44,19 @@ const OPENED: f32 = 62.0;
 pub fn is_in_dock(ui: &Ui) -> bool {
     use egui::containers::menu::is_in_menu;
     !is_in_menu(ui) && ui.stack().iter().any(|s| s.info.tags.contains(IN_DOCK))
+}
+
+/// In a dock with the names below the icons.
+pub(super) fn is_named(ui: &Ui) -> bool {
+    is_in_dock(ui) && ui.stack().iter().any(|s| s.info.tags.contains(NAMED))
+}
+
+/// What belongs together: the name of the group, and the keys of its items. There is a line
+/// between the groups in the dock, and their names are in the menu.
+pub type Groups = &'static [(&'static str, &'static [&'static str])];
+
+fn group_of(groups: Groups, key: &str) -> Option<usize> {
+    groups.iter().position(|g| g.1.contains(&key))
 }
 
 pub(super) fn dock_info() -> egui::UiStackInfo {
@@ -61,6 +84,8 @@ pub struct Stage {
     pub hidden: bool,
     /// Nothing lies over the images. With what they leave free above the dock.
     apart: Option<f32>,
+    /// The names are below the icons of the dock.
+    named: Option<Groups>,
     id: Id,
 }
 
@@ -94,8 +119,15 @@ impl Stage {
             size: Size::of(all.size()),
             hidden,
             apart: None,
+            named: None,
             id,
         }
+    }
+
+    /// The dock has names below its icons, and is as high as without them.
+    pub fn named(mut self, groups: Groups) -> Self {
+        self.named = Some(groups);
+        self
     }
 
     /// The images lie between a row above and the dock, and not below them. `opened` when
@@ -376,31 +408,66 @@ impl Stage {
         (row, first): (impl Fn(T) -> Row, Option<T>),
         mut draw: impl FnMut(&mut Ui, T),
     ) -> bool {
-        let (shown, changed) = items(ui.ctx(), name, look, entries);
+        let before = look.clone();
+        let named = self.named.filter(|_| !before.icons_only);
+        let shown = chosen(look, entries).0.into_iter().copied().collect();
+        customize::sheet(ui.ctx(), name, look, entries, self.named.is_some());
+        let changed = *look != before;
         let size = self.size;
-        let (shown, tools) = self.fitting(shown, &row);
+        let (shown, tools) = match named {
+            Some(groups) => self.fitting_names(ui, shown, &row, groups),
+            None => self.fitting(shown, &row),
+        };
+        let kept: Vec<T> = shown.iter().map(|i| i.what).collect();
         let at = self.all.center_bottom() - vec2(0.0, self.edge());
         self.float(ui, "dock", at, Align2::CENTER_BOTTOM, |ui| {
             widgets::dock(ui, size, |ui| {
-                let builder = egui::UiBuilder::new().ui_stack_info(dock_info());
-                ui.scope_builder(builder, |ui| {
+                let info = match named {
+                    Some(_) => dock_info().with_tag(NAMED),
+                    None => dock_info(),
+                };
+                let more = |ui: &mut Ui| {
+                    let side = size.control();
+                    widgets::plain(ui, side, Glyph::More, false, overflow::MORE, "")
+                };
+                let builder = egui::UiBuilder::new().ui_stack_info(info);
+                let inner = ui.scope_builder(builder, |ui| {
+                    let mut last = None;
                     ui.spacing_mut().interact_size.y = size.control();
+                    if named.is_some() {
+                        ui.spacing_mut().item_spacing.x = NAMED_GAP;
+                    }
                     ui.data_mut(|d| d.insert_temp(Id::unique(IN_DOCK), tools));
                     for item in shown {
+                        if let Some(groups) = named {
+                            let group = group_of(groups, item.key);
+                            if last.replace(group).is_some_and(|l| l != group) {
+                                between(ui);
+                            }
+                        }
                         ui.push_id(item.what, |ui| match row(item.what) {
                             Row::Opens(glyph) => {
                                 let on = open(ui.ctx(), self.id, first) == Some(item.what);
-                                let side = size.control();
-                                if widgets::plain(ui, side, glyph, on, item.name, "").clicked() {
+                                let button = match named {
+                                    Some(_) => named_button(ui, glyph, item.name, on, item.name),
+                                    None => {
+                                        let side = size.control();
+                                        widgets::plain(ui, side, glyph, on, item.name, "")
+                                    }
+                                };
+                                if button.clicked() {
                                     toggle(ui.ctx(), self.id, item.what, first);
                                 }
                             }
                             _ => draw(ui, item.what),
                         });
                     }
+                    named.map(|_| {
+                        between(ui);
+                        named_button(ui, Glyph::More, "More", false, overflow::MORE)
+                    })
                 });
-                let side = size.control();
-                let more = widgets::plain(ui, side, Glyph::More, false, overflow::MORE, "");
+                let more = inner.inner.unwrap_or_else(|| more(ui));
                 Popup::menu(&more)
                     // Several things can be set, and a number typed.
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -408,7 +475,10 @@ impl Stage {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.set_max_height((self.all.height() - 140.0).max(160.0));
                         ScrollArea::vertical().show(ui, |ui| {
-                            for entry in entries {
+                            if let Some(groups) = named {
+                                in_groups(ui, entries, groups, &kept, &mut draw);
+                            }
+                            for entry in entries.iter().filter(|_| named.is_none()) {
                                 match entry {
                                     Entry::Item(item) => {
                                         ui.push_id(item.what, |ui| draw(ui, item.what));
@@ -498,6 +568,160 @@ impl Stage {
         }
         (items, tools)
     }
+
+    /// As [`Self::fitting`], when each has its name below it. All tools of the mouse stay as
+    /// long as there is anything else to take away.
+    fn fitting_names<T: Copy>(
+        &self,
+        ui: &Ui,
+        mut items: Vec<Item<T>>,
+        row: &impl Fn(T) -> Row,
+        groups: Groups,
+    ) -> (Vec<Item<T>>, usize) {
+        items.retain(|i| !matches!(row(i.what), Row::Menu));
+        let least = self.size.control();
+        let gap = NAMED_GAP;
+        let wide = |name: &str| (name_line(ui, name).size().x + BESIDE_NAME).max(least) + gap;
+        let hand = |i: &Item<T>| match row(i.what) {
+            Row::Hand(n) => usize::from(n),
+            _ => 0,
+        };
+        let room = self.all.width() - 2.0 * self.edge() - 20.0 - LINE - wide("More");
+        let mut tools = items.iter().map(hand).max().unwrap_or(0);
+        loop {
+            let width = |i: &Item<T>| match row(i.what) {
+                Row::Hand(_) => tools as f32 * (least + gap) + LONGER,
+                Row::Tools(n) if n > 1 => f32::from(n) * (least + gap),
+                _ => wide(i.name),
+            };
+            let of = items.iter().map(|i| group_of(groups, i.key));
+            let lines = of.clone().zip(of.skip(1)).filter(|(a, b)| a != b).count();
+            let whole = items.iter().map(width).sum::<f32>() + lines as f32 * (LINE + gap);
+            if whole <= room {
+                break;
+            }
+            let others = (0..items.len()).filter(|i| hand(&items[*i]) == 0);
+            match others.min_by_key(|i| (items[*i].active, items[*i].rank)) {
+                Some(least) if !items[least].active || tools <= 1 => {
+                    items.remove(least);
+                }
+                _ if tools > 1 => tools -= 1,
+                _ => break,
+            }
+        }
+        (items, tools)
+    }
+}
+
+/// Between two buttons with names.
+const NAMED_GAP: f32 = 2.0;
+
+/// The menu of a dock with names: first what is not in the dock, and then everything else, both
+/// with the names of the groups.
+fn in_groups<T: Copy + PartialEq + Hash + Debug>(
+    ui: &mut Ui,
+    entries: &[Entry<T>],
+    groups: Groups,
+    kept: &[T],
+    draw: &mut impl FnMut(&mut Ui, T),
+) {
+    let mut any = false;
+    for in_dock in [false, true] {
+        for at in (0..groups.len()).map(Some).chain([None]) {
+            let of_group = entries.iter().filter_map(|e| match e {
+                Entry::Item(i) if group_of(groups, i.key) == at => Some(i.what),
+                _ => None,
+            });
+            let some: Vec<T> = of_group.filter(|w| kept.contains(w) == in_dock).collect();
+            if some.is_empty() {
+                continue;
+            }
+            if std::mem::replace(&mut any, true) {
+                ui.separator();
+            }
+            if let Some(at) = at {
+                let name = egui::RichText::new(groups[at].0).font(text(SMALL, Weight::Semi));
+                ui.label(name.color(look::INK));
+            }
+            for what in some {
+                ui.push_id(what, |ui| draw(ui, what));
+            }
+        }
+    }
+}
+
+fn name_line(ui: &Ui, name: &str) -> Arc<Galley> {
+    widgets::line(ui, name, LETTERS, Weight::Medium, look::INK, 110.0)
+}
+
+/// The line between two groups.
+fn between(ui: &mut Ui) {
+    let size = vec2(LINE, ui.spacing().interact_size.y);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let line = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(0x2c));
+    let y = rect.shrink2(vec2(0.0, size.y * 0.16)).y_range();
+    ui.painter().vline(rect.center().x, y, line);
+}
+
+/// A button of a dock with names. `spoken` is what it says to screen readers, and its tip.
+pub(super) fn named_button(
+    ui: &mut Ui,
+    icon: impl crate::theme::Symbol,
+    name: &str,
+    on: bool,
+    spoken: &str,
+) -> egui::Response {
+    super::told(with_name(ui, icon, name, (on, false), spoken), spoken)
+}
+
+/// The icon with its name below. What is `in_hand` is white.
+fn with_name(
+    ui: &mut Ui,
+    icon: impl crate::theme::Symbol,
+    name: &str,
+    (on, in_hand): (bool, bool),
+    spoken: &str,
+) -> egui::Response {
+    let high = ui.spacing().interact_size.y;
+    let words = name_line(ui, name);
+    let size = vec2((words.size().x + BESIDE_NAME).max(high), high);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, spoken));
+    let fill = match () {
+        _ if in_hand && enabled => egui::Color32::WHITE,
+        _ if on || response.is_pointer_button_down_on() => look::chosen(),
+        _ if response.hovered() => look::hovered(),
+        _ => egui::Color32::TRANSPARENT,
+    };
+    let round = look::radius(12.0);
+    ui.painter().rect_filled(rect, round, fill);
+    let color = match () {
+        _ if !enabled => DIM.gamma_multiply(0.45),
+        _ if in_hand => look::ON_LIGHT,
+        _ => look::INK,
+    };
+    // Together in the middle of the height.
+    let side = high * 0.4;
+    let above = (high - side - words.size().y - 3.0) / 2.0;
+    let center = pos2(rect.center().x, rect.top() + above + side / 2.0);
+    let share = if icon.extent() > 20.0 { 1.3 } else { 1.0 };
+    let place = Rect::from_center_size(center, vec2(side, side) * share);
+    super::draw_icon(ui, &icon, place, color);
+    let at = pos2(
+        rect.center().x - words.size().x / 2.0,
+        rect.top() + above + side + 3.0,
+    );
+    ui.painter()
+        .galley_with_override_text_color(at, words, color);
+    if response.has_focus() {
+        let color = if in_hand { look::ON_LIGHT } else { look::INK };
+        let line = egui::Stroke::new(2.0, color);
+        let inside = rect.shrink(if in_hand { 2.0 } else { 0.0 });
+        ui.painter()
+            .rect_stroke(inside, round, line, egui::StrokeKind::Inside);
+    }
+    response
 }
 
 /// What has to be visible in every window, from `at` upwards, the first one lowest. No line is
@@ -658,7 +882,23 @@ pub fn hand<T: Copy, I: crate::theme::Symbol>(
     ui: &mut Ui,
     choices: impl IntoIterator<Item = (T, I, bool, &'static str)>,
 ) -> Option<T> {
+    // The hint begins with the name.
+    let named = choices.into_iter().map(|(what, icon, on, hint)| {
+        let name = hint.split([':', '(']).next().unwrap_or(hint).trim();
+        (what, icon, on, hint, name)
+    });
+    hand_with_names(ui, named)
+}
+
+/// The same with a name for each, which is below it in a dock with names.
+pub fn hand_with_names<T: Copy, I: crate::theme::Symbol>(
+    ui: &mut Ui,
+    choices: impl IntoIterator<Item = (T, I, bool, &'static str, &'static str)>,
+) -> Option<T> {
     if !is_in_dock(ui) {
+        let choices = choices
+            .into_iter()
+            .map(|(t, i, on, hint, _)| (t, i, on, hint));
         return super::segments(ui, choices);
     }
     let room = ui.data(|d| d.get_temp(Id::unique(IN_DOCK)));
@@ -667,28 +907,36 @@ pub fn hand<T: Copy, I: crate::theme::Symbol>(
     // The one in the hand is always there.
     others -= usize::from(choices.iter().any(|c| c.2)).min(others);
     let mut clicked = None;
-    ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-    for (what, icon, on, hint) in choices {
+    let gap = if is_named(ui) { NAMED_GAP } else { 4.0 };
+    ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+    for (what, icon, on, hint, name) in choices {
         if !on {
             if others == 0 {
                 continue;
             }
             others -= 1;
         }
-        if in_hand(ui, icon, on, hint).clicked() {
+        if in_hand(ui, icon, on, hint, name).clicked() {
             clicked = Some(what);
         }
     }
     clicked
 }
 
-fn in_hand(ui: &mut Ui, icon: impl crate::theme::Symbol, on: bool, hint: &str) -> egui::Response {
+fn in_hand(
+    ui: &mut Ui,
+    icon: impl crate::theme::Symbol,
+    on: bool,
+    hint: &str,
+    name: &str,
+) -> egui::Response {
     let hint = &*keys::told(hint);
+    if is_named(ui) {
+        return super::told(with_name(ui, icon, name, (on, on), hint), hint);
+    }
     if !on {
         return super::told(super::round(ui, icon, false, hint), hint);
     }
-    // The hint begins with the name.
-    let name = hint.split([':', '(']).next().unwrap_or(hint).trim();
     let height = ui.spacing().interact_size.y;
     let words = widgets::line(ui, name, look::BODY, Weight::Semi, look::ON_LIGHT, 200.0);
     let wide = vec2(words.size().x + 30.0 + height * 0.8, height);
@@ -729,6 +977,7 @@ mod tests {
                     size: Size::of(all.size()),
                     hidden: false,
                     apart: None,
+                    named: None,
                     id: Id::unique("test"),
                 };
                 assert_eq!(stage.images(), all);

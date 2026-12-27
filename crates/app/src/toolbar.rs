@@ -314,6 +314,9 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
         return theme::tool(ui, icon, on, hint);
     }
     let hint = &*keys::told(hint);
+    if floating::is_named(ui) {
+        return floating::named_button(ui, icon, name, on, hint);
+    }
     if floats(ui) {
         let named = floating::is_in_dock(ui) && ui.data(|d| d.get_temp(names_id())) == Some(true);
         let words = if named { name } else { "" };
@@ -418,7 +421,11 @@ pub fn menu(
         return button.ui(ui, content).1.is_some();
     }
     if floats(ui) {
-        let response = round(ui, icon, false, name);
+        let response = if floating::is_named(ui) {
+            floating::named_button(ui, icon, name, false, name)
+        } else {
+            round(ui, icon, false, name)
+        };
         let popup = egui::Popup::menu(&response).close_behavior(config.close_behavior);
         let open = popup.show(content).is_some();
         response.on_hover_text(hint);
