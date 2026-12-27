@@ -213,8 +213,11 @@ fn others_write_meanwhile() {
 pub struct Full;
 
 impl FileSystem for Full {
-    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<(u64, Vec<u8>)> {
-        RealFs.copy(from, to)
+    fn begin_copy(&self, from: &Path, to: &Path) -> std::io::Result<(u64, Vec<u8>)> {
+        RealFs.begin_copy(from, to)
+    }
+    fn settle(&self, files: &[PathBuf]) -> std::io::Result<()> {
+        RealFs.settle(files)
     }
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         RealFs.rename(from, to)

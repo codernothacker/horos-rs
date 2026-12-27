@@ -23,7 +23,7 @@ impl<F: Fn(u32) + Send + Sync> Steps<F> {
 }
 
 impl<F: Fn(u32) + Send + Sync> FileSystem for Steps<F> {
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+    fn begin_copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
         self.step(|| {
             // Half a file, as a kill in the middle would leave.
             let bytes = std::fs::read(from)?;
@@ -32,8 +32,11 @@ impl<F: Fn(u32) + Send + Sync> FileSystem for Steps<F> {
         })?;
         self.step(|| {
             std::fs::remove_file(to)?;
-            RealFs.copy(from, to)
+            RealFs.begin_copy(from, to)
         })
+    }
+    fn settle(&self, files: &[PathBuf]) -> io::Result<()> {
+        self.step(|| RealFs.settle(files))
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.step(|| RealFs.rename(from, to))
@@ -169,7 +172,7 @@ struct SmallDisk {
 }
 
 impl FileSystem for Arc<SmallDisk> {
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+    fn begin_copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
         let size = from.metadata()?.len();
         let take = |left: u64| left.checked_sub(size);
         if self
@@ -180,7 +183,10 @@ impl FileSystem for Arc<SmallDisk> {
             std::fs::write(to, "part")?;
             return Err(io::ErrorKind::StorageFull.into());
         }
-        RealFs.copy(from, to)
+        RealFs.begin_copy(from, to)
+    }
+    fn settle(&self, files: &[PathBuf]) -> io::Result<()> {
+        RealFs.settle(files)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         RealFs.rename(from, to)
@@ -284,13 +290,16 @@ fn a_file_that_the_watch_removes_meanwhile_is_taken() {
         before: bool,
     }
     impl FileSystem for Race {
-        fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+        fn begin_copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
             if self.before {
                 std::fs::remove_file(from)?;
             }
-            let done = RealFs.copy(from, to)?;
+            let done = RealFs.begin_copy(from, to)?;
             std::fs::remove_file(from)?;
             Ok(done)
+        }
+        fn settle(&self, files: &[PathBuf]) -> io::Result<()> {
+            RealFs.settle(files)
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
             RealFs.rename(from, to)
@@ -343,8 +352,11 @@ fn a_full_database_stops_the_import() {
 fn files_open_elsewhere_are_removed_later() {
     struct Busy(Arc<AtomicU32>);
     impl FileSystem for Busy {
-        fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
-            RealFs.copy(from, to)
+        fn begin_copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+            RealFs.begin_copy(from, to)
+        }
+        fn settle(&self, files: &[PathBuf]) -> io::Result<()> {
+            RealFs.settle(files)
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
             RealFs.rename(from, to)
