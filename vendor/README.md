@@ -35,9 +35,21 @@ Changed:
 - `src/winit.rs`, `configure_surface`: when a window gets another size, wgpu waits until the
   graphics card has nothing to do. When another thread submits work in that moment, wgpu gives
   an error, and the original ends the program. This one tries again (`src/patient.rs`, new).
-- `src/lib.rs`: has that module.
+- `src/winit.rs`, `paint_and_update_textures`: a frame in which nothing is new is not drawn and
+  not given to the system (`src/unchanged.rs`, new). egui asks for three frames after each movement
+  of the mouse and about seven after each step of the wheel, and the graphics card was still busy
+  with the old picture when the next one came. `CallbackTrait::picture` in `src/renderer.rs` says
+  which picture a callback draws; without that, every frame is drawn as before.
+- `src/renderer.rs`, `update_buffers`: has two halves, so that a frame that is not drawn gives
+  nothing to the graphics card. With DX12 in software, some 150 frames for which only the buffers
+  were written, and nothing was drawn, held up the next window for eight seconds.
+- `src/winit.rs` and `src/under_way.rs` (new): the graphics card never has more than two frames of
+  a window at once.
+- `src/counts.rs` (new): how many frames were drawn and not drawn, why, and how many the graphics
+  card had at once. The flow has limits for them.
+- `src/lib.rs`: has these modules.
 
-To take a new version of egui: look whether `configure_surface` in its `src/winit.rs` still calls
+To take a new version of egui: look first whether it still draws every frame. Then look whether `configure_surface` in its `src/winit.rs` still calls
 `configure` of the surface alone, and whether `configure_surface` of the new wgpu-core still
 returns `GpuWaitTimeout` after `WaitSucceeded`. If both, copy the new egui-wgpu here and make the
 same changes. If not, remove the folder and its line in `[patch.crates-io]`.
@@ -48,16 +60,23 @@ From crates.io, by Emil Ernerfeldt and the egui developers, under MIT or Apache-
 (`LICENSE.MIT`, `LICENSE.APACHE`). `[patch.crates-io]` in `Cargo.toml` puts it in the place of
 the original.
 
-Changed:
+Changed, mostly because of the frames that the changed egui-wgpu does not draw:
 
+- `src/native/run.rs`, `src/native/winit_integration.rs`, `src/native/wgpu_integration.rs`: when
+  the system asks for a redraw, or after a window was moved, covered, focused or changed in size,
+  the next frame is drawn even if nothing in it is new. The system may have lost the last one.
+- `src/native/run.rs`: frames that the program asks for by itself begin at least 4 ms after each
+  other (`src/pace.rs`, new). A frame that is not drawn waits for nothing, and a program that asks
+  again and again would keep the processor busy. Frames for the mouse and the keyboard never wait.
 - `src/native/wgpu_integration.rs`: a window is no longer drawn as while its edge is moved, a
   quarter of a second after it got its size. The original waits for another event, and none
   comes when the program itself has changed the size.
+- `src/lib.rs`: has that module.
 
-To take a new version of egui: look whether `on_window_event` in its
-`src/native/wgpu_integration.rs` still ends `resized_viewport` only with another event. If it
-does, copy the new eframe here and make the same change. If not, remove the folder and its line in
-`[patch.crates-io]`.
+To take a new version of egui: look whether egui-wgpu still needs its change, and whether
+`on_window_event` in the new `src/native/wgpu_integration.rs` still ends `resized_viewport` only
+with another event. If neither, remove this folder and its line in `[patch.crates-io]`. If not,
+copy the new eframe here and make the changes that are still needed.
 
 ## Known defects
 

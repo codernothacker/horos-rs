@@ -325,21 +325,27 @@ impl State {
     }
 
     /// Divides the memory: visible frames first, the rest in equal parts among the series
-    /// that are on screen.
+    /// that are on screen. What a small series does not need goes to the larger ones.
     fn plan(&mut self) {
         let visible: usize = self
             .series
             .values()
             .map(|s| s.visible.saturating_mul(s.estimate()))
             .fold(0, usize::saturating_add);
-        let active = self.series.values().filter(|s| s.visible > 0).count();
-        let share = self.limit.saturating_sub(visible) / active.max(1);
-        for s in self.series.values_mut() {
-            s.window = if s.visible > 0 {
-                (s.visible + share / s.estimate()).min(s.order.len())
-            } else {
-                0
-            };
+        let mut room = self.limit.saturating_sub(visible);
+        let (mut shown, hidden): (Vec<_>, Vec<_>) =
+            self.series.values_mut().partition(|s| s.visible > 0);
+        for s in hidden {
+            s.window = 0;
+        }
+        let rest = |s: &SeriesState| s.order.len().saturating_sub(s.visible);
+        shown.sort_by_key(|s| rest(s).saturating_mul(s.estimate()));
+        let mut others = shown.len();
+        for s in shown {
+            let more = rest(s).min(room / others / s.estimate());
+            s.window = (s.visible + more).min(s.order.len());
+            room -= more * s.estimate();
+            others -= 1;
         }
     }
 
@@ -1059,6 +1065,20 @@ impl Series {
                 .is_some_and(|s| matches!(s.pixels, PixelState::Ready { .. }))
         };
         series.slots.iter().filter(ready).count()
+    }
+
+    /// Frames that are still to be loaded, as far as the memory for them allows. None of a
+    /// series that is not on screen.
+    pub fn frames_wait(&self) -> usize {
+        let state = self.shared.lock();
+        let Some(series) = state.series.get(&self.id) else {
+            return 0;
+        };
+        let missing = |index: &&usize| {
+            let slot = state.slot(series.slots[**index]);
+            slot.is_some_and(|s| matches!(s.pixels, PixelState::Missing))
+        };
+        series.order[..series.window].iter().filter(missing).count()
     }
 
     /// Tries a failed frame again.

@@ -1545,7 +1545,16 @@ struct ViewGpu {
     prepared: Option<(u64, Looks, [i32; 4])>,
     /// The slot is for this one.
     glass: Option<Glass>,
+    /// Of what is prepared: no other picture has it.
+    number: u64,
     error: Option<RenderError>,
+}
+
+impl ViewGpu {
+    /// While it can be drawn.
+    fn picture(&self) -> Option<u64> {
+        (self.prepared.is_some() && self.error.is_none()).then_some(self.number)
+    }
 }
 
 pub struct Paint {
@@ -1627,6 +1636,7 @@ impl Paint {
             return Ok(());
         }
         gpu.prepared = None;
+        gpu.number = timing::note_new_picture();
         let gfx = &self.gfx;
         let Some(renderer) = self.renderer() else {
             return Ok(());
@@ -1662,6 +1672,10 @@ impl egui_wgpu::CallbackTrait for Paint {
         let mut gpu = lock(&self.gpu);
         gpu.error = self.encode(&mut gpu, screen).err();
         Vec::new()
+    }
+
+    fn picture(&self) -> Option<u64> {
+        lock(&self.gpu).picture()
     }
 
     fn paint(

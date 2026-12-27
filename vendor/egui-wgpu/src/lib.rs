@@ -20,8 +20,13 @@ pub use wgpu;
 
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 // Added for the viewer, see `vendor/README.md`.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod counts;
 pub mod patient;
 mod renderer;
+pub mod unchanged;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod under_way;
 
 mod setup;
 

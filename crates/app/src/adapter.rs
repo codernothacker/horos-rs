@@ -48,9 +48,27 @@ pub fn wgpu_options(backends: Backends, software_only: bool, vsync: bool) -> Wgp
     if !vsync {
         // All windows are drawn one after the other, and waiting for the display in each of
         // them would add up.
-        options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+        options.surface.present_mode = present_mode();
     }
     options
+}
+
+/// The environment variable `VIEWER_PRESENT_MODE` changes it for a test.
+fn present_mode() -> wgpu::PresentMode {
+    present_mode_of(std::env::var("VIEWER_PRESENT_MODE").ok().as_deref())
+}
+
+pub fn present_mode_name() -> String {
+    format!("{:?}", present_mode())
+}
+
+fn present_mode_of(name: Option<&str>) -> wgpu::PresentMode {
+    match name {
+        Some("wait") => wgpu::PresentMode::AutoVsync,
+        Some("fifo") => wgpu::PresentMode::Fifo,
+        Some("mailbox") => wgpu::PresentMode::Mailbox,
+        _ => wgpu::PresentMode::AutoNoVsync,
+    }
 }
 
 /// What the choice depends on.

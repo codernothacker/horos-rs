@@ -49,6 +49,7 @@ mod serve;
 mod settings;
 mod share;
 mod shutter;
+mod smooth;
 mod space3d;
 mod tools;
 mod video;
@@ -63,6 +64,7 @@ use crate::tasks::lock;
 use crate::timing::{self, Action, Limits, Summary};
 use crate::viewer::{StudyView, TileRecord, ViewId};
 use eframe::egui::{self, ColorImage, ViewportCommand, ViewportId};
+use eframe::egui_wgpu::counts::Counts;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -100,6 +102,7 @@ fn send_events(ctx: &egui::Context, events: Vec<egui::Event>) {
 pub fn add_events(ctx: &egui::Context, input: &mut egui::RawInput) {
     let events = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(events_id()));
     input.events.extend(events.unwrap_or_default());
+    smooth::add_events(ctx, input);
 }
 
 /// One thing that the flow does. The first four functions are called in this order.
@@ -119,6 +122,9 @@ pub trait Step {
         app: &mut App,
         ctx: &egui::Context,
     ) -> Result<bool, String>;
+
+    /// All widgets of a frame are done, and nothing is sent to the adapter yet.
+    fn drawn(&mut self, _: &mut Stage, _: &App, _: &egui::Context) {}
 
     /// Looks at the result and its pictures.
     fn check(&mut self, _: &mut Stage, _: &mut App, _: &[Picture]) -> Result<(), String> {
@@ -174,6 +180,10 @@ pub struct Stage {
     pub imported: Option<[u64; 3]>,
     /// Steps to add at the end.
     pub more: Vec<Box<dyn Step>>,
+    /// Frames are only drawn when the program wants them, as without the flow.
+    pub measuring: bool,
+    /// For the steps in `smooth`: what was put back as it was, and for which time.
+    pub reset_for: Option<(String, usize)>,
     began: Instant,
     /// Passes of the own windows when the step began.
     window_passes: u64,
@@ -191,6 +201,8 @@ impl Stage {
             pixels: Vec::new(),
             imported: None,
             more: Vec::new(),
+            measuring: false,
+            reset_for: None,
             began: Instant::now(),
             window_passes: 0,
             inputs: Inputs::default(),
@@ -425,6 +437,20 @@ pub struct Flow {
     failed: Option<(String, Instant)>,
     said_state: Duration,
     finished: bool,
+    /// What became of the frames of this step.
+    counts: Counts,
+    /// Since when nothing changes, and how many frames of the step were drawn before.
+    still: Option<(Instant, u32)>,
+    /// Frames that were drawn in that time, and its seconds.
+    quiet: Option<(u32, f64)>,
+    /// Nothing moves by itself in this part.
+    is_still: bool,
+}
+
+/// Adds what happened since the last call. Gives the frames drawn in all.
+fn take_counts(counts: &mut Counts) -> u32 {
+    counts.add(eframe::egui_wgpu::counts::take());
+    counts.drawn
 }
 
 /// Follows inputs to their pictures.
@@ -553,6 +579,7 @@ impl Flow {
             FlowPart::Pet => pet::steps(),
             FlowPart::Documents => documents::steps(),
             FlowPart::Grow => grow::steps(),
+            FlowPart::Smooth => smooth::steps(args.flow_script.as_deref())?,
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),
@@ -594,6 +621,10 @@ impl Flow {
             failed: None,
             said_state: Duration::ZERO,
             finished: false,
+            counts: Counts::default(),
+            still: None,
+            quiet: None,
+            is_still: args.flow_part == FlowPart::Base,
         })
     }
 
@@ -623,9 +654,12 @@ impl Flow {
     }
 
     /// All windows were drawn, but not sent to the adapter yet.
-    pub fn drawn(&mut self, app: &App) {
+    pub fn drawn(&mut self, app: &App, ctx: &egui::Context) {
         self.passes += 1;
         self.drawn = true;
+        if let Some(step) = self.steps.front_mut() {
+            step.drawn(&mut self.stage, app, ctx);
+        }
         let shown = self.stage.answered(app) && app.browser.settled();
         self.stage.inputs.drawn(shown);
         if self.stage.lose_while_drawing
@@ -642,7 +676,9 @@ impl Flow {
             return;
         }
         self.shared.live();
-        ctx.request_repaint_of(ViewportId::ROOT);
+        if !self.stage.measuring {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
         if let Some(last) = self.last_tick.take() {
             self.gap += last.elapsed().as_secs_f64() * 1e3;
         }
@@ -760,7 +796,8 @@ impl Flow {
         app: &mut App,
         ctx: &egui::Context,
     ) -> Result<bool, String> {
-        if !step.hidden() {
+        // It asks for another frame as well.
+        if !step.hidden() && !self.stage.measuring {
             // Another window may cover this one, and pictures are wanted all the same.
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
@@ -832,7 +869,16 @@ impl Flow {
                 }
             }
             Phase::Screen(since) => {
+                // The frames of the pictures are over then.
+                if self.still.is_none() && since.elapsed() > SCREEN_DELAY / 3 {
+                    self.still = Some((Instant::now(), take_counts(&mut self.counts)));
+                }
                 if since.elapsed() > SCREEN_DELAY {
+                    let still = self.still.take();
+                    self.quiet = still.map(|(since, drawn)| {
+                        let now = take_counts(&mut self.counts);
+                        (now - drawn, since.elapsed().as_secs_f64())
+                    });
                     self.save_screen()?;
                     self.next(step)?;
                     return Ok(true);
@@ -942,6 +988,8 @@ impl Flow {
 
     fn next(&mut self, step: &dyn Step) -> Result<(), String> {
         let mut record = std::mem::take(&mut self.record);
+        // Its check may have said something as well.
+        record.note = record.note.or(self.stage.note.take());
         // Those of the pictures as well.
         for (what, ms) in timing::take_longest() {
             let longest = record.longest_ms.entry(what).or_default();
@@ -982,6 +1030,24 @@ impl Flow {
         }
         if let Some(note) = &record.note {
             say(format!("   {note}"));
+        }
+        take_counts(&mut self.counts);
+        let counts = std::mem::take(&mut self.counts);
+        say(format!(
+            "   {} frames drawn {:?}, {} not drawn, {} without a place, forgotten {:?}, most \
+             under way {}, done after {:.0} ms at most, waited for {:.0} ms",
+            counts.drawn,
+            counts.because,
+            counts.skipped,
+            counts.without_place,
+            counts.forgotten,
+            counts.most_under_way,
+            counts.drawn_ms,
+            counts.waited_ms
+        ));
+        let quiet = self.quiet.take();
+        if let Some((drawn, seconds)) = quiet {
+            say(format!("   {drawn} drawn in the last {seconds:.2} s"));
         }
         for ms in &record.windows_made_ms {
             say(format!("   native window made in {ms:.0} ms"));
@@ -1026,9 +1092,19 @@ impl Flow {
         };
         report.image_input_to_picture = of(Action::Image);
         report.open_input_to_picture = of(Action::Open);
-        let limits = Limits::of(report.software, report.plain_area_ms);
+        let mut limits = Limits::of(report.software, report.plain_area_ms);
+        // Other parts have views that need far more than this.
+        if self.is_still && report.software {
+            limits = limits.at_speed(report.plain_area_ms);
+        }
+        report.limits = Some(limits);
         drop(report);
         limits.check(&self.times, &self.gaps)?;
+        timing::check_under_way(counts.most_under_way, counts.windows)?;
+        // In other parts something may move all the time.
+        if let Some((drawn, seconds)) = quiet.filter(|_| self.is_still) {
+            timing::check_still(drawn, seconds, counts.windows)?;
+        }
         self.phase = Phase::Begin;
         Ok(())
     }

@@ -39,6 +39,10 @@ struct SurfaceState {
 
     needs_reconfigure: bool,
     needs_recreate: bool,
+
+    /// Added for the viewer.
+    shown: crate::unchanged::Shown,
+    under_way: crate::under_way::UnderWay<wgpu::SubmissionIndex>,
 }
 
 impl SurfaceState {
@@ -325,11 +329,14 @@ impl Painter {
     }
 
     fn configure_surface(
-        surface_state: &SurfaceState,
+        surface_state: &mut SurfaceState,
         render_state: &RenderState,
         config: &SurfaceConfig,
     ) {
         profiling::function_scope!();
+
+        surface_state.shown.forget();
+        crate::counts::count(|c| *c.forgotten.entry("set up").or_default() += 1);
 
         let SurfaceConfig {
             present_mode,
@@ -634,6 +641,8 @@ impl Painter {
                 present_with_transaction: false,
                 needs_reconfigure: false,
                 needs_recreate: false,
+                shown: Default::default(),
+                under_way: Default::default(),
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -783,6 +792,14 @@ impl Painter {
         }
     }
 
+    /// Added for the viewer: the next frame of the window is drawn, even if nothing in it is new.
+    pub fn forget_shown(&mut self, viewport_id: ViewportId, why: &'static str) {
+        if let Some(surface) = self.surfaces.get_mut(&viewport_id) {
+            surface.shown.forget();
+            crate::counts::count(|c| *c.forgotten.entry(why).or_default() += 1);
+        }
+    }
+
     /// Returns two things:
     ///
     /// The approximate number of seconds spent on vsync-waiting (if any),
@@ -841,6 +858,15 @@ impl Painter {
             return vsync_sec;
         }
 
+        // Changed for the viewer: all windows can show the same textures.
+        if !textures_delta.set.is_empty() {
+            #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
+            for surface in self.surfaces.values_mut() {
+                surface.shown.forget();
+            }
+            crate::counts::count(|c| *c.forgotten.entry("texture").or_default() += 1);
+        }
+
         let Some(render_state) = self.render_state.as_mut() else {
             return vsync_sec;
         };
@@ -850,6 +876,7 @@ impl Painter {
             commands_submitted: false,
         };
 
+        let windows = self.surfaces.len();
         let Some(surface_state) = self.surfaces.get_mut(&viewport_id) else {
             return vsync_sec;
         };
@@ -881,7 +908,8 @@ impl Painter {
                 }
             }
 
-            renderer.update_buffers(
+            // Changed for the viewer: the buffers are written when the frame is drawn.
+            renderer.prepare(
                 &render_state.device,
                 &render_state.queue,
                 &mut encoder,
@@ -894,6 +922,66 @@ impl Painter {
             Self::configure_surface(surface_state, render_state, &self.config.surface);
             surface_state.needs_reconfigure = false;
         }
+
+        // Changed for the viewer: a frame that shows nothing new is not drawn. The graphics
+        // card would only be busy when the next one comes. A capture is always drawn.
+        let new_window = crate::unchanged::Window {
+            size: screen_descriptor.size_in_pixels,
+            pixels_per_point,
+            clear_color,
+        };
+        // Only there, frames are shown together with other changes of the window.
+        let in_step = cfg!(target_os = "macos")
+            && (surface_state.resizing || surface_state.present_with_transaction);
+        let now = std::time::Instant::now();
+        let because = if capture {
+            Some("capture")
+        } else if in_step {
+            Some("in step")
+        } else if !user_cmd_bufs.is_empty() {
+            Some("work")
+        } else if surface_state.shown.is(&new_window, clipped_primitives, now) {
+            None
+        } else if surface_state.shown.is_known(now) {
+            Some("new")
+        } else {
+            Some("not known")
+        };
+        if let Some(because) = because {
+            crate::counts::count(|c| *c.because.entry(because).or_default() += 1);
+        } else {
+            let mut renderer = render_state.renderer.write();
+            #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
+            for id in textures_delta.free.drain() {
+                renderer.free_texture(&id);
+            }
+            drop(renderer);
+            // One more that is drawn, should the system have lost this one without a word.
+            self.context
+                .request_repaint_after_for(crate::unchanged::AGAIN, viewport_id);
+            // Not even an empty submission. Whoever waits for earlier work still has to hear of it.
+            render_queue_guard.commands_submitted = true;
+            crate::under_way::look(&render_state.device);
+            crate::counts::count(|c| c.skipped += 1);
+            return vsync_sec;
+        }
+        surface_state.shown.forget();
+
+        // Changed for the viewer: not on every system the next step waits for the frames before.
+        let before = web_time::Instant::now();
+        surface_state
+            .under_way
+            .make_room(|frame| crate::under_way::finish(&render_state.device, &frame));
+        let waited = before.elapsed();
+        vsync_sec += waited.as_secs_f32();
+        crate::counts::count(|c| c.waited_ms += waited.as_secs_f64() * 1e3);
+
+        render_state.renderer.write().write_buffers(
+            &render_state.device,
+            &render_state.queue,
+            clipped_primitives,
+            &screen_descriptor,
+        );
 
         let output_frame = {
             profiling::scope!("get_current_texture");
@@ -914,6 +1002,7 @@ impl Painter {
                 Some(frame)
             }
             other => {
+                crate::counts::count(|c| c.without_place += 1);
                 match (*self.config.on_surface_status)(&other) {
                     SurfaceErrorAction::Reconfigure => {
                         Self::configure_surface(surface_state, render_state, &self.config.surface);
@@ -1068,6 +1157,9 @@ impl Painter {
             submission
         };
 
+        surface_state.under_way.add(submission.clone());
+        crate::counts::follow(&render_state.queue, windows);
+
         // Ensure that the queue guard does not do unnecessary work when dropped
         render_queue_guard.commands_submitted = true;
 
@@ -1099,6 +1191,9 @@ impl Painter {
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
             vsync_sec += start.elapsed().as_secs_f32();
+            surface_state
+                .shown
+                .set(new_window, clipped_primitives, now);
         }
 
         cfg_select! {
