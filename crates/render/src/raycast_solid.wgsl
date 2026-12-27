@@ -143,17 +143,24 @@ fn walk(p: vec2f, seek: bool) -> Walk {
     // Its surfaces are also where it is clear, and what is looked for has a value there.
     let only_seen = !any(surface_seen) && !seek;
     var met = array<f32, 6>();
+    // As in `render`: whether the block is clear in which the samples before this one are.
+    var known = 0;
+    var clear_block = false;
     for (var j = ends.x; j < ends.y; j++) {
         let t = distance_of(ray, j);
         let v = ray.start + t * ray.move_by;
         let is_among = j >= among.x && j < among.y;
         var clear_here = false;
         if reads && only_seen {
-            let next = next_seen(ray, j, v);
-            clear_here = next > j;
+            if j >= known {
+                let block = block_of(v);
+                known = after_block(ray, j, block);
+                clear_block = !is_seen(block);
+            }
+            clear_here = clear_block;
             if clear_here && !is_among {
                 // No body was left here: they end before what is among them does.
-                j = select(next, min(next, among.x), j < among.x) - 1;
+                j = select(known, min(known, among.x), j < among.x) - 1;
                 continue;
             }
         }

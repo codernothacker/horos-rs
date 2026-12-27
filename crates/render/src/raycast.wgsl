@@ -159,12 +159,8 @@ fn is_seen(block: vec3i) -> bool {
     return ((seen[n >> 7u][(n >> 5u) & 3u] >> (n & 31u)) & 1u) == 1u;
 }
 
-// The next sample that can show something: `j`, or a later one when all of its block is clear.
-fn next_seen(ray: Ray, j: i32, v: vec3f) -> i32 {
-    let block = block_of(v);
-    if is_seen(block) {
-        return j;
-    }
+// The first sample after `j` that can be in another block.
+fn after_block(ray: Ray, j: i32, block: vec3i) -> i32 {
     // To where the ray leaves the block, less a hundredth of a voxel, whatever is rounded. A
     // block at the end of the volume has no wall there.
     let side = f32(1u << params.block_shift);
@@ -263,12 +259,18 @@ fn render(p: vec2f) -> vec4f {
     var clear = 1.0;
     var light = vec2f(0.0);
     var part = -1;
+    // Samples before this one are in a block that is known to have something. To ask for each of
+    // them takes long without a graphics card.
+    var known = 0;
     for (var j = 0; j < ray.count; j++) {
         let v = ray.start + distance_of(ray, j) * ray.move_by;
-        let next = next_seen(ray, j, v);
-        if next > j {
-            j = next - 1;
-            continue;
+        if j >= known {
+            let block = block_of(v);
+            known = after_block(ray, j, block);
+            if !is_seen(block) {
+                j = known - 1;
+                continue;
+            }
         }
         if hidden(v) {
             continue;
@@ -307,14 +309,18 @@ fn pick(pixel: i32) -> vec4f {
     var place = 0.0;
     var value = 0.0;
     var clear = 1.0;
+    var known = 0;
     for (var j = 0; j < ray.count; j++) {
         let t = distance_of(ray, j);
         let v = ray.start + t * ray.move_by;
         // Every block is seen in a projection.
-        let next = next_seen(ray, j, v);
-        if next > j {
-            j = next - 1;
-            continue;
+        if j >= known {
+            let block = block_of(v);
+            known = after_block(ray, j, block);
+            if !is_seen(block) {
+                j = known - 1;
+                continue;
+            }
         }
         if hidden(v) {
             continue;
