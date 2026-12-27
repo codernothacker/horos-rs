@@ -324,7 +324,10 @@ impl Scene {
             }
         };
         self.go_to_frame(next);
-        self.fly.playing = Some(Instant::now());
+        // A frame of the window is always a bit late. That must not add up.
+        let due = since + gap;
+        let is_late = due.elapsed() > gap / 2;
+        self.fly.playing = Some(if is_late { Instant::now() } else { due });
         ctx.request_repaint_after_for(gap, ViewportId::ROOT);
     }
 

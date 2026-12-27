@@ -348,6 +348,8 @@ fn key_positions_bring_back_exactly_what_was_seen() {
 fn a_flight_is_played_to_its_end() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
+    // Drafts, and full pictures in many pieces.
+    let gpu = gfx(&mut p, super::tests::SLOW);
     let tab = open(&mut p, Command::OpenRendering);
     let s = scene(&mut p, tab);
     s.add_key();
@@ -363,6 +365,15 @@ fn a_flight_is_played_to_its_end() {
     until(&mut p, "the end", |a| !playing(a));
     let s = scene(&mut p, tab);
     assert_eq!((s.fly.frame, s.fly.chosen), (5, Some(1)));
+    // Nobody has to touch it for the full picture.
+    let full = |p: &mut Program| {
+        until(p, "the full picture", settled);
+        let s = scene(p, tab);
+        assert_eq!(s.seen(), s.camera());
+        gpu.is_some() && s.picture.shown().is_some_and(|s| s.is_full())
+    };
+    assert_eq!(full(&mut p), gpu.is_some());
+    let s = scene(&mut p, tab);
     // Around and around, until somebody touches the picture.
     s.fly.flight.closed = true;
     s.play();
@@ -370,6 +381,13 @@ fn a_flight_is_played_to_its_end() {
     while began.elapsed().as_millis() < 400 {
         p.step();
     }
+    assert!(playing(app(&mut p)));
+    // The same when it is halted.
+    scene(&mut p, tab).fly.stop();
+    p.step();
+    assert_eq!(full(&mut p), gpu.is_some());
+    scene(&mut p, tab).play();
+    p.step();
     assert!(playing(app(&mut p)));
     scene(&mut p, tab).turn([10.0, 0.0]);
     p.step();
