@@ -304,8 +304,8 @@ mod tests {
                 0.0,
             ];
             params.ray[2] = [0.0, -1.0, 0.0, 0.0];
-            for i in 0..3 {
-                params.inverse[i][i] = 1.0;
+            for (i, row) in params.inverse.iter_mut().enumerate() {
+                row[i] = 1.0;
             }
             params.near = 0.0;
             let seen = crate::blocks::everything();
