@@ -283,7 +283,8 @@ fn one(ui: &mut Ui, scene: &mut Scene, i: usize, rect: Rect, (text, moves): (boo
     scale_bar_at(&painter, place.mm(), place.rect.width(), rect, &mut taken);
     let size = text_size(rect);
     let mut lines = vec![(side.name().to_owned(), theme::ANNOTATION)];
-    if text {
+    // All have the same window. In the small ones beside a large one it would cover too much.
+    if text && scene.planes.large.is_none_or(|large| large == i) {
         let window = scene.unit().window(scene.look.window);
         lines.push((window, theme::ANNOTATION));
     }

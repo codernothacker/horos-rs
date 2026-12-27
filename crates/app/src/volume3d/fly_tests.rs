@@ -520,6 +520,8 @@ fn the_planes_say_what_is_seen_and_can_be_enlarged() {
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         assert!(!large[a].intersects(large[b]), "{large:?}");
     }
+    let now = window(&mut p);
+    assert_eq!(has(&p, &now), 1, "only in the large one");
     let picture = scene(&mut p, tab).place;
     assert!(picture[2] >= 330, "{picture:?}");
     let there = large[1].center();
