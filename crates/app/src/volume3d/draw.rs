@@ -620,7 +620,7 @@ fn letters(painter: &Painter, scene: &Scene, rect: Rect, taken: &mut Vec<Rect>) 
     }
 }
 
-fn text_size(rect: Rect) -> f32 {
+pub(super) fn text_size(rect: Rect) -> f32 {
     let small = rect.width() < 340.0 || rect.height() < 240.0;
     if small { 10.5 } else { 12.0 }
 }
@@ -667,7 +667,6 @@ fn corners(
 
 /// The bar is there only when a length is the same everywhere in the picture.
 fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect, taken: &mut Vec<Rect>) {
-    let inner = rect.shrink(6.0);
     let size = text_size(rect);
     let align = Align2::RIGHT_BOTTOM;
     let Some(mm) = scene.pixel_mm() else {
@@ -675,6 +674,21 @@ fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect, taken: &mut
         crate::mpr::draw::write(painter, rect, &[line], align, size, taken);
         return;
     };
+    let wide = scene.seen_size()[0] as f32 / place.scale;
+    scale_bar_at(painter, mm * f64::from(place.scale), wide, rect, taken);
+}
+
+/// A line of a round length with its name, in the corner at the lower right. A quarter of
+/// `wide` at most, where `mm` are those of a point of the window.
+pub(super) fn scale_bar_at(
+    painter: &Painter,
+    mm: f64,
+    wide: f32,
+    rect: Rect,
+    taken: &mut Vec<Rect>,
+) {
+    let (inner, size) = (rect.shrink(6.0), text_size(rect));
+    let align = Align2::RIGHT_BOTTOM;
     let view = ViewTransform {
         center: [0.0; 2],
         zoom: 1.0,
@@ -683,10 +697,10 @@ fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect, taken: &mut
         flip_v: false,
         pixel_aspect: 1.0,
     };
-    let Some(bar) = scale_bar([mm, mm], &view, f64::from(scene.seen_size()[0]) / 4.0) else {
+    let Some(bar) = scale_bar([mm, mm], &view, f64::from(wide) / 4.0) else {
         return;
     };
-    let length = bar.pixels as f32 / place.scale;
+    let length = bar.pixels as f32;
     let end = pos2(inner.right(), inner.bottom() - 2.0);
     let whole = Rect::from_min_max(end - vec2(length, size + 12.0), end);
     let there = settle(whole, rect, true, taken);

@@ -53,6 +53,8 @@ pub struct Frame<'a> {
     /// Presets of the user.
     pub own: &'a mut Vec<OwnPreset>,
     pub wheel: &'a mut Wheel,
+    /// Widths of the planes beside the endoscope.
+    pub planes: &'a mut planes::Shares,
     /// Text on images and memory for volumes are the same for all windows with volumes.
     pub settings: &'a mut crate::mpr::Settings,
     pub hide_identity: bool,
@@ -109,16 +111,17 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                 });
         }
     }
+    let mut border = None;
     if let Some(scene) = w.scene_mut().filter(|s| s.endo.is_some()) {
-        let wide = (all.width() * 0.24)
-            .clamp(150.0, 420.0)
-            .min(all.width() * 0.4);
+        let room = ui.available_rect_before_wrap();
+        let wide = scene.planes.width(f.planes, all.width(), room.width());
+        border = Some(room.with_min_x(room.right() - wide));
         egui::Panel::right(ui.scope_id().with((salt, "planes")))
             .show_separator_line(false)
             .frame(egui::Frame::new())
             .exact_size(wide)
             .resizable(false)
-            .show(ui, |ui| planes::show(ui, scene));
+            .show(ui, |ui| planes::show(ui, scene, f.settings.text));
     }
     egui::CentralPanel::no_frame().show(ui, |ui| {
         let stage = floating::Stage::of(ui, id, f.controls_hidden);
@@ -141,6 +144,11 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             bar::controls(ui, w, f, &stage);
         }
     });
+    if let Some((scene, planes)) = w.scene_mut().zip(border)
+        && planes::border(ui, scene, planes, all.width(), f.planes)
+    {
+        f.wishes.push(Wish::SaveSettings);
+    }
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {

@@ -104,6 +104,8 @@ pub struct Settings {
     /// Of the user, for volume rendering.
     pub presets: Vec<OwnPreset>,
     pub wheel: Wheel,
+    /// Beside the endoscope.
+    pub planes: planes::Shares,
 }
 
 /// What the wheel does with a volume that is seen from outside. With Ctrl it always zooms.
@@ -453,6 +455,7 @@ impl Feature for Volume3d {
             hide_identity: cx.settings.viewer.hide_identity,
             own: &mut cx.settings.volume3d.presets,
             wheel: &mut cx.settings.volume3d.wheel,
+            planes: &mut cx.settings.volume3d.planes,
             settings: &mut cx.settings.mpr,
             own_window: cx.own_window,
             full_screen: cx.full_screen,
