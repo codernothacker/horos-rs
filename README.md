@@ -84,6 +84,19 @@ Arm64 are attached to the runs of `installer.yml`.
 Alt shows the menus, and Ctrl K searches them. What belongs to MPR and 3D is in the bars of these
 windows.
 
+### Interactive tour
+
+Menu "Help", or Ctrl K and the word "tour". Eight chapters of 2 to 4 minutes: study list and import,
+looking at images, measuring, MPR, 3D and MIP, comparing two studies, key images and export, and one
+for people from Horos. Each step names one thing to do in the real windows, with a ring around the
+control, and is done when you have done it. Steps can be skipped, "Back" and "Stop" are always there,
+and the tour goes on where you stopped. The program offers it once, when it starts for the first time.
+
+The tour is a window of its own, a second start of the program with a library of its own. It holds two
+made-up CT studies that are made on your computer when it starts and deleted when it ends. It takes
+your keys, your mouse buttons and the look, and changes none of them. It opens no other files and
+reaches no nodes, no web server and no e-mail. Your own library is only read, once, for the settings.
+
 ## Different from Horos
 
 - The plug-ins of Horos and OsiriX do not run: they are programs for macOS. The program brings no
