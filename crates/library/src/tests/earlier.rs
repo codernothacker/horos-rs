@@ -60,6 +60,23 @@ fn earlier_studies_of_the_same_id_and_kind() {
     for none in ["1.2", "1.5", "1.6", "1.7", "1.11"] {
         assert!(found(none, 10).is_empty(), "{none}");
     }
+    // Of any date and kind, but of nobody else: the rule for the patient is the same.
+    let others = |uid: &str, limit| -> Vec<String> {
+        let rows = t.library.other_studies(row(&t, uid).id, limit).unwrap();
+        let uids = rows.into_iter().map(|s| s.study_instance_uid.unwrap());
+        uids.collect()
+    };
+    let all = [
+        "1.4", "1.10", "1.1", "1.9", "1.5", "1.3", "1.8", "1.2", "1.7",
+    ];
+    for this in all {
+        let rest: Vec<_> = all.iter().filter(|u| **u != this).copied().collect();
+        assert_eq!(others(this, 20), rest, "{this}");
+    }
+    assert_eq!(others("1.2", 3), ["1.4", "1.10", "1.1"]);
+    for none in ["1.6", "1.11", "1.12"] {
+        assert!(others(none, 20).is_empty(), "{none}");
+    }
 }
 
 #[test]

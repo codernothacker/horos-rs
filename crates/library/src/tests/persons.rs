@@ -110,6 +110,7 @@ fn joined_patients_are_one_and_keep_their_own_names() {
     // Earlier ones, although Meyer has another ID.
     let earlier = l.earlier_studies(id(l, 3), 5).unwrap();
     assert_eq!(uids(&earlier), ["1.2", "1.1"]);
+    assert_eq!(uids(&l.other_studies(id(l, 1), 5).unwrap()), ["1.3", "1.2"]);
     // The files are found by what they say, each for itself.
     let id_filter = StudyFilter {
         patient_id: "OLD-7".into(),

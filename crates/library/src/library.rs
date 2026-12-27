@@ -376,6 +376,12 @@ impl Library {
         earlier::earlier(&self.inner.read(), study, limit)
     }
 
+    /// All other studies of the patient, of any kind and date, the newest first and those
+    /// without a date last. The patient is the same by the rule of [`Self::earlier_studies`].
+    pub fn other_studies(&self, study: StudyId, limit: usize) -> Result<Vec<StudyRow>> {
+        earlier::others(&self.inner.read(), study, limit)
+    }
+
     /// Modalities in the library, sorted, for a filter menu.
     pub fn modalities(&self) -> Result<Vec<String>> {
         let db = self.inner.read();
