@@ -2,11 +2,14 @@
 //! `examples/make_test_data/compare.rs`.
 
 use super::base::{Dock, OpenStudy, Pixels, TearOff};
+use super::tools::Width;
 use super::viewer::{Act, expect};
 use super::{Stage, Step};
 use crate::app::App;
-use crate::viewer::{Content, StudyView, ViewId};
+use crate::viewer::{Content, StudyView, ViewId, ViewRequest};
+use eframe::egui::Context;
 use viewer_engine::{Command, Zoom};
+use viewer_library::{SeriesId, StudyId};
 
 /// Position of a place in the study with other coordinates minus that in the first one, in mm.
 const OFFSET: f64 = -690.0;
@@ -17,6 +20,42 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             place: 0,
             layout: Some((1, 1)),
             name: "now".into(),
+        }),
+        Box::new(Others("other-studies-in-the-list", |_, _| Ok(()), None)),
+        width(1000.0),
+        width(2752.0),
+        width(1600.0),
+        Box::new(Others("other-study-unfolded", unfold, Some(2))),
+        width(1000.0),
+        width(2752.0),
+        width(1600.0),
+        Box::new(Act {
+            name: "series-of-it-beside",
+            begin: |stage, app, _| {
+                let view = stage.view.ok_or("no open study")?;
+                let (study, series) = sagittal(app)?;
+                app.view_request(view, ViewRequest::SeriesBeside(study, series));
+                Ok(())
+            },
+            check: |stage, app| {
+                let (study, series) = sagittal(app)?;
+                let [now, before] = both(stage, app)?;
+                let other = before.active().map(|c| (before.study, c.row.id));
+                expect("in its own view", &[other], &[Some((study, series))])?;
+                let mixed = now.tiles().iter().any(|t| t.series() == Some(series));
+                expect("among the others", &[mixed], &[false])
+            },
+        }),
+        width(1000.0),
+        Box::new(Width(None, false, 0)),
+        Box::new(Act {
+            name: "alone-again",
+            begin: |stage, app, _| {
+                let earlier = other(stage, app)?;
+                app.close_view(earlier);
+                Ok(())
+            },
+            check: |_, _| Ok(()),
         }),
         Box::new(Act {
             name: "earlier-study-beside",
@@ -192,6 +231,58 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     ]
 }
 
+fn width(points: f32) -> Box<dyn Step> {
+    Box::new(Width(Some(points), false, 0))
+}
+
+/// Waits for the list of the other studies, and for the series of one of them.
+struct Others(
+    &'static str,
+    fn(&Stage, &mut App) -> Result<(), String>,
+    Option<usize>,
+);
+
+impl Step for Others {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &Context) -> Result<(), String> {
+        (self.1)(stage, app)
+    }
+
+    fn done(&mut self, stage: &mut Stage, app: &mut App, _: &Context) -> Result<bool, String> {
+        let others = stage.view(app).and_then(StudyView::others_shown);
+        let Some(others) = others.filter(|_| stage.settled(app)) else {
+            return Ok(false);
+        };
+        expect("other studies", &[others.len()], &[5])?;
+        Ok(self.2.is_none() || others.iter().any(|o| o.1 == self.2))
+    }
+}
+
+fn study_called(app: &App, name: &str) -> Result<StudyId, String> {
+    let mut rows = (0..app.browser.total().unwrap_or(0)).filter_map(|i| app.browser.row(i));
+    let row = rows.find(|r| r.description == name);
+    row.map(|r| r.id).ok_or_else(|| "no such study".into())
+}
+
+fn unfold(stage: &Stage, app: &mut App) -> Result<(), String> {
+    let view = stage.view.ok_or("no open study")?;
+    let study = study_called(app, "Same coordinates")?;
+    app.with_view(view, |v, services| v.unfold_other(study, services));
+    Ok(())
+}
+
+/// The study with the same coordinates, and its second series.
+fn sagittal(app: &App) -> Result<(StudyId, SeriesId), String> {
+    let study = study_called(app, "Same coordinates")?;
+    let library = app.library().ok_or("no library")?;
+    let series = library.series(study).map_err(|e| e.to_string())?;
+    let series = series.get(1).ok_or("no second series")?;
+    Ok((study, series.id))
+}
+
 const MATCHED: [&str; 2] = [
     "Matched by hand, offset +690.0 mm",
     "Matched by hand, offset -690.0 mm",
@@ -200,11 +291,7 @@ const MATCHED: [&str; 2] = [
 /// Opens a study of the list beside the one of the steps.
 fn beside(stage: &Stage, app: &mut App, name: &str) -> Result<(), String> {
     let view = stage.view.ok_or("no open study")?;
-    let mut rows = (0..app.browser.total().unwrap_or(0)).filter_map(|i| app.browser.row(i));
-    let study = rows
-        .find(|r| r.description == name)
-        .ok_or("no such study")?;
-    let study = study.id;
+    let study = study_called(app, name)?;
     let earlier = app.open_beside(view, study).ok_or("it did not open")?;
     app.set_layout(earlier, 1, 1);
     Ok(())

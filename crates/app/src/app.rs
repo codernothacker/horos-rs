@@ -1452,7 +1452,37 @@ impl App {
 
     /// Opens a study to be compared with one that is open.
     pub fn open_beside(&mut self, view: ViewId, study: StudyId) -> Option<ViewId> {
-        let new = self.open(study, None)?;
+        self.open_series_beside(view, study, None)
+    }
+
+    /// The same for a click on another study in the list of the series. A comparison with this
+    /// very study goes on, with all that was matched in it.
+    fn compare(&mut self, view: ViewId, study: StudyId, series: Option<SeriesId>) {
+        let study = match &self.shelf {
+            Shelf::Open(library) => library.shown_in(study),
+            _ => return,
+        };
+        let other = self.pair_of(view).map(|p| p.other(view));
+        let is_it = |id: &ViewId| self.views.get(&id.0).is_some_and(|v| v.study == study);
+        let Some(other) = other.filter(is_it) else {
+            self.open_series_beside(view, study, series);
+            return;
+        };
+        if !self.is_in_front(other) {
+            self.pair_beside(view);
+        }
+        if let Some(series) = series {
+            self.with_view(other, |v, services| v.show_in_active(series, services));
+        }
+    }
+
+    fn open_series_beside(
+        &mut self,
+        view: ViewId,
+        study: StudyId,
+        series: Option<SeriesId>,
+    ) -> Option<ViewId> {
+        let new = self.open(study, series)?;
         for id in [view, new] {
             if let Some(view) = self.views.get_mut(&id.0) {
                 view.without_previous();
@@ -2419,7 +2449,15 @@ impl App {
         });
         let is_with = |v: &&StudyView| Some(v.id.0) == other || v.is_same_patient(&view);
         let newer = |v: &&StudyView| v.is_newer_than(&view);
-        let place = self.views.values().filter(is_with).filter(newer).count();
+        let place = self.views.values().filter(&is_with).filter(newer).count();
+        // The colours that the other ones have on their images.
+        let open = self.views.values().filter(is_with).map(|v| {
+            let with = |o: &&StudyView| o.id != v.id && o.is_same_patient(v);
+            let newer = |o: &&StudyView| o.is_newer_than(v);
+            let others = self.views.values().filter(with).filter(newer).count();
+            (v.study, others + usize::from(view.is_newer_than(v)))
+        });
+        let open = open.collect();
         let stage = self
             .stage
             .filter(|_| partner.is_some() && !own_window && !full_screen);
@@ -2435,6 +2473,8 @@ impl App {
             stage: stage.map(|s| s.0),
             leads: stage.is_none_or(|s| s.1 == id),
             place,
+            open,
+            library_changes: self.browser.library_changes(),
             notes,
             gfx: self.gfx.as_ref(),
             services: Services {
@@ -2498,9 +2538,8 @@ impl App {
                     });
                 }
             }
-            ViewRequest::OpenBeside(study) => {
-                self.open_beside(id, study);
-            }
+            ViewRequest::OpenBeside(study) => self.compare(id, study, None),
+            ViewRequest::SeriesBeside(study, series) => self.compare(id, study, Some(series)),
             ViewRequest::Link(other) => self.link(id, other),
             ViewRequest::Beside => self.pair_beside(id),
             ViewRequest::EndLink => self.end_link(id),

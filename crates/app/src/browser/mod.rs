@@ -50,7 +50,7 @@ mod url;
 pub mod words;
 mod work;
 
-pub use card::series_thumbnail;
+pub use card::{Card, series_thumbnail};
 #[cfg(test)]
 pub use dates::WRITTEN;
 // The words of Windows are only read there.
@@ -231,6 +231,8 @@ pub struct Browser {
     show_filters: bool,
     focus_search: bool,
     /// Counts changes of the query, so that late answers to old ones are recognised.
+    /// How often the library was said to have changed.
+    library_changes: u64,
     generation: u64,
     latest: Arc<AtomicU64>,
     /// Which query the pages answer. They stay visible until the first new one arrives.
@@ -340,6 +342,7 @@ impl Browser {
             show_filters: false,
             focus_search: false,
             generation: 1,
+            library_changes: 0,
             latest: Arc::new(AtomicU64::new(1)),
             shown: 0,
             again: Again::Data,
@@ -552,8 +555,14 @@ impl Browser {
         self.query.sort == by
     }
 
+    /// Another number after every change of the library, for others that show its studies.
+    pub fn library_changes(&self) -> u64 {
+        self.library_changes
+    }
+
     /// Reads the list again after a change of the library.
     pub fn refresh(&mut self) {
+        self.library_changes += 1;
         // A change of the filter that is not answered yet stays the stronger reason.
         let pending = self.shown != self.generation && self.shown != 0;
         self.read_again(if pending { self.again } else { Again::Data });

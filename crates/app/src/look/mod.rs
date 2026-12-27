@@ -10,7 +10,7 @@ pub mod search;
 mod tests;
 pub mod widgets;
 
-pub use day::{day, day_title};
+pub use day::{apart, day, day_title};
 pub use font::{Weight, fonts, more_letters, text};
 pub use glyph::Glyph;
 
@@ -116,6 +116,14 @@ impl Size {
         match self {
             Self::Usual => 84.0,
             Self::Small => 60.0,
+        }
+    }
+
+    /// How wide the list of the series is, with the words below the thumbnails.
+    pub fn series(self) -> f32 {
+        match self {
+            Self::Usual => 116.0,
+            Self::Small => 92.0,
         }
     }
 
