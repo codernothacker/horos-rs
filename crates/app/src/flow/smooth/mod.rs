@@ -1131,6 +1131,7 @@ mod tests {
             seconds: 1.0,
             button: Button::Left,
             keys: vec![script::Key::Alt, script::Key::Shift],
+            rests: None,
             from: From::Part([0.5, 0.5]),
             along,
         }

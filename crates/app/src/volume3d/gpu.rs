@@ -1230,7 +1230,8 @@ impl Picture {
             quality,
             parts,
             began: Instant::now(),
-            filled: 1.0,
+            // Little is lost if it is too much, and a slow beginning is seen.
+            filled: gfx.pace.quiet.min(1.5),
         });
         Ok(())
     }
