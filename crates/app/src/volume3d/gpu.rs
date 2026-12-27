@@ -1763,6 +1763,8 @@ mod tests {
         let frame = 1000.0 / 60.0;
         let (mut clock, mut filled, mut took) = (0.4, 1.0, 12.0);
         let mut speed = Speed::START;
+        // The drafts before it.
+        speed.learn(pace.frame, ms(took / clock), true, &pace);
         let mut samples = 0.0;
         for i in 0..200 {
             filled = pace.filled(filled, took < frame, ms(took));
