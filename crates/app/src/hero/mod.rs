@@ -459,7 +459,7 @@ fn sides(frame: &FrameEntry) -> EdgeLabels {
 
 /// Everything else goes first. Not the lowest one: it holds locks of the library now and then,
 /// for which others would wait.
-fn lower_priority() {
+pub fn lower_priority() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{

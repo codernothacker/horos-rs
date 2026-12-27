@@ -5,6 +5,7 @@
 //! - `window.rs`: from the library to a volume, with all refusals,
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
 //! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
+//! - `key_pictures.rs`: small pictures of the key positions of a flight,
 //! - `fusion.rs`: another series on top,
 //! - `bodies.rs`: ROIs over several images, with their volumes,
 //! - `appearance.rs`: the light, the background, a slab and surfaces,
@@ -45,6 +46,7 @@ mod fusion_tests;
 mod gpu;
 mod icons;
 mod kept;
+mod key_pictures;
 mod measure;
 #[cfg(test)]
 mod measure_tests;

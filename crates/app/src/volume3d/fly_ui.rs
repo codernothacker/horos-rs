@@ -8,10 +8,18 @@ use super::ui::Frame;
 use crate::look::{Glyph, widgets};
 use crate::theme;
 use crate::toolbar;
-use eframe::egui::{self, Button, Checkbox, DragValue, RichText, ScrollArea, Slider, Ui, vec2};
+use eframe::egui::{
+    self, Button, Checkbox, Color32, DragValue, FontId, Pos2, Rect, RichText, Role, ScrollArea,
+    Sense, Slider, Stroke, StrokeKind, TextureId, Ui, Vec2, WidgetInfo, pos2, vec2,
+};
 
 /// Of a small button with a picture.
 const SIDE: f32 = 26.0;
+/// Of the picture of a key position, and what is between two of them.
+const TILE: f32 = 64.0;
+const BETWEEN: f32 = 5.0;
+/// Of pictures that are seen without scrolling.
+const ROWS: f32 = 3.0;
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(10.0);
@@ -30,7 +38,7 @@ pub fn panel(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
         ui.add_enabled_ui(!busy, |ui| assistant(ui, scene));
     }
     ui.add_enabled_ui(!busy, |ui| {
-        keys(ui, scene);
+        keys(ui, scene, f.env.needs_gpu);
         flight(ui, scene);
     });
     results(ui, scene, f);
@@ -109,7 +117,7 @@ fn assistant(ui: &mut Ui, scene: &mut Scene) {
     }
 }
 
-fn keys(ui: &mut Ui, scene: &mut Scene) {
+fn keys(ui: &mut Ui, scene: &mut Scene, needs_gpu: bool) {
     heading(ui, "Fly Thru: key positions");
     let count = scene.fly.flight.keys.len();
     if count == 0 {
@@ -118,32 +126,7 @@ fn keys(ui: &mut Ui, scene: &mut Scene) {
             "Set the view as it shall be, and add it. A flight needs two of them or more.",
         );
     } else {
-        let mut go = None;
-        ScrollArea::vertical()
-            .id_salt("keys")
-            .max_height(132.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-                    for i in 0..count {
-                        let on = scene.fly.chosen == Some(i);
-                        let words = format!("{}", i + 1);
-                        let button = Button::new(words).selected(on).min_size(vec2(28.0, 22.0));
-                        let button = ui.add(button);
-                        let hint = format!("Go to key position {}", i + 1);
-                        button.widget_info(|| {
-                            egui::WidgetInfo::selected(egui::Role::Button, true, on, &hint)
-                        });
-                        if button.on_hover_text(&hint).clicked() {
-                            go = Some(i);
-                        }
-                    }
-                });
-            });
-        if let Some(i) = go {
-            scene.go_to_key(i);
-        }
+        tiles(ui, scene, count, needs_gpu);
     }
     let tool = |ui: &mut Ui, text: &str, hint: &str, enabled| {
         let button = ui.add_enabled(enabled, Button::new(text));
@@ -177,6 +160,84 @@ fn keys(ui: &mut Ui, scene: &mut Scene) {
             scene.fly.reset();
         }
     });
+}
+
+/// A small picture of each position with its number. Of a long path only a part is seen.
+fn tiles(ui: &mut Ui, scene: &mut Scene, count: usize, needs_gpu: bool) {
+    let across = ((ui.available_width() + BETWEEN) / (TILE + BETWEEN)).floor();
+    let across = (across as usize).max(1);
+    let (mut go, mut seen) = (None, Vec::new());
+    let chosen = scene.fly.chosen;
+    let follow = ui.scope_id().with("chosen key");
+    // The list follows a flight.
+    let moved = ui.data_mut(|d| {
+        let before = d.get_temp::<Option<usize>>(follow).flatten();
+        d.insert_temp(follow, chosen);
+        before != chosen
+    });
+    ScrollArea::vertical()
+        .id_salt("keys")
+        .max_height(ROWS * (TILE + BETWEEN) + 4.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let rows = count.div_ceil(across) as f32;
+            let size = vec2(ui.available_width(), rows * (TILE + BETWEEN) + 2.0);
+            let (all, _) = ui.allocate_exact_size(size, Sense::hover());
+            for i in 0..count {
+                let [column, row] = [i % across, i / across].map(|n| n as f32 * (TILE + BETWEEN));
+                let corner = all.min + vec2(column, row) + Vec2::splat(2.0);
+                let place = Rect::from_min_size(corner, Vec2::splat(TILE));
+                let on = chosen == Some(i);
+                let id = ui.scope_id().with(("key", i));
+                let button = ui.interact(place, id, Sense::click());
+                let hint = format!("Go to key position {}", i + 1);
+                let enabled = ui.is_enabled();
+                button.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &hint));
+                if on && moved || button.gained_focus() {
+                    ui.scroll_to_rect(place.expand(2.0), None);
+                }
+                if ui.is_rect_visible(place) {
+                    seen.push((i, place, button.hovered() || button.has_focus()));
+                }
+                if button.on_hover_text(&hint).clicked() {
+                    go = Some(i);
+                }
+            }
+            let which: Vec<usize> = seen.iter().map(|s| s.0).collect();
+            let pictures = scene.key_pictures(ui.ctx(), &which, needs_gpu);
+            for ((i, place, near), picture) in seen.into_iter().zip(pictures) {
+                tile(ui, i, place, picture, chosen == Some(i), near);
+            }
+        });
+    if let Some(i) = go {
+        scene.go_to_key(i);
+    }
+}
+
+fn tile(ui: &Ui, i: usize, place: Rect, picture: Option<TextureId>, on: bool, near: bool) {
+    let painter = ui.painter();
+    painter.rect_filled(place, 0.0, theme::IMAGE);
+    if let Some(picture) = picture {
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        painter.image(picture, place, whole, Color32::WHITE);
+    }
+    let number = (i + 1).to_string();
+    let font = FontId::proportional(theme::SMALL);
+    let galley = painter.layout_no_wrap(number, font, theme::TEXT);
+    let size = galley.size() + vec2(6.0, 1.0);
+    let plate = Rect::from_min_size(place.left_bottom() - vec2(0.0, size.y), size);
+    let (ground, ink) = match on {
+        true => (theme::ACCENT, theme::IMAGE),
+        false => (Color32::from_black_alpha(190), theme::TEXT),
+    };
+    painter.rect_filled(plate, 0.0, ground);
+    let at = plate.min + vec2(3.0, 0.5);
+    painter.galley_with_override_text_color(at, galley, ink);
+    if on || near {
+        let color = if on { theme::ACCENT } else { theme::DIM };
+        let line = Stroke::new(if on { 2.0 } else { 1.0 }, color);
+        painter.rect_stroke(place, 0.0, line, StrokeKind::Outside);
+    }
 }
 
 fn flight(ui: &mut Ui, scene: &mut Scene) {

@@ -196,6 +196,11 @@ impl Cuts {
         self.state.voxels > 0
     }
 
+    /// Another one for each state of what is hidden.
+    pub fn revision(&self) -> u64 {
+        self.state.revision
+    }
+
     pub fn is_busy(&self) -> bool {
         self.job.is_some()
     }
