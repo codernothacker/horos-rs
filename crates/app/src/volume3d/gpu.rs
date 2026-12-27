@@ -66,7 +66,7 @@ impl Pace {
         work: Duration::from_millis(12),
         beyond: 4.0,
         draft: 1.3,
-        quiet: 2.0,
+        quiet: 1.5,
     };
     /// About 26 million samples in a second on a computer of GitHub, where the rest of a frame
     /// takes 90 ms.
@@ -1801,7 +1801,7 @@ mod tests {
         assert!(samples > 0.95, "busy for {samples} of the time");
         // Without it, and what is slow for another reason.
         assert_eq!(pace.filled(1.0, false, ms(12.0)), 1.0);
-        assert_eq!(pace.filled(2.0, true, ms(30.0)), 1.6);
+        assert_eq!(pace.filled(1.25, true, ms(30.0)), 1.0);
         assert_eq!(Pace::SOFTWARE.filled(1.0, true, ms(12.0)), 1.0);
     }
 
