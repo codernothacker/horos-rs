@@ -497,6 +497,14 @@ impl Scene {
         self.eye.perspective = self.stereo.is_on();
     }
 
+    /// With the values that the images are shown with.
+    pub fn look_at(&mut self, preset: viewer_render::Preset) -> Result<(), String> {
+        let window = Look::of(&self.volume).window;
+        self.curve = Curve::of(preset, window).map_err(|e| e.to_string())?;
+        self.chosen = None;
+        Ok(())
+    }
+
     pub fn set_perspective(&mut self, on: bool) {
         if !on {
             self.set_stereo(StereoHow::Off);

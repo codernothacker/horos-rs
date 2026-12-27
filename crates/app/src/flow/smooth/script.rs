@@ -70,6 +70,9 @@ pub enum Scene {
         study: String,
         series: String,
         rendering: bool,
+        /// Only bone, whatever the first look is.
+        #[serde(default)]
+        bone: bool,
     },
     /// Curved reformation along a path through these points of the patient, in mm.
     Curved {

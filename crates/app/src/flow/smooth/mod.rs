@@ -1066,7 +1066,14 @@ fn prepare(stage: &mut Stage, app: &mut App, scene: &Scene) -> Result<bool, Stri
             }
             Ok(app.browser.settled())
         }
-        Scene::Planes { .. } | Scene::Volume { .. } => Ok(true),
+        Scene::Volume { bone, .. } => {
+            let scene = volume_mut(stage, app)?;
+            if *bone {
+                scene.look_at(viewer_render::Preset::CtBone)?;
+            }
+            Ok(true)
+        }
+        Scene::Planes { .. } => Ok(true),
     }
 }
 
