@@ -2086,8 +2086,9 @@ fn best_speed<E>(
             break;
         }
         // Should that clock say much too little, the time of all of it still tells before a
-        // submission takes the two seconds that Windows allows.
-        let factor = if took.whole < Duration::from_millis(400) {
+        // submission takes the two seconds that Windows allows. By that clock a portion that was
+        // long enough says as much as a longer one, and somebody waits for the first picture.
+        let factor = if took.whole < Duration::from_millis(400) && !enough {
             4
         } else {
             1
