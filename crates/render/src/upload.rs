@@ -317,19 +317,33 @@ pub(crate) fn write(
     z: u32,
     bytes: &[u8],
     layout: wgpu::TexelCopyBufferLayout,
-    size: [u32; 3],
+    [width, height, depth]: [u32; 3],
 ) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d { x: 0, y: 0, z },
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytes,
-        layout,
-        extent(size),
-    );
+    let one = |z, layout, depth| {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            layout,
+            extent([width, height, depth]),
+        );
+    };
+    // With Direct3D 12, wgpu 30 takes the slices of a 3D texture as if nothing were between them,
+    // whatever `rows_per_image` says: `to_subresource_footprint` in wgpu-hal. So the slices of a
+    // part of a volume are written one by one.
+    match (layout.bytes_per_row, layout.rows_per_image) {
+        (Some(row), Some(rows)) if depth > 1 && rows != height => {
+            for i in 0..depth {
+                let offset = layout.offset + u64::from(i) * u64::from(row) * u64::from(rows);
+                one(z + i, wgpu::TexelCopyBufferLayout { offset, ..layout }, 1);
+            }
+        }
+        _ => one(z, layout, depth),
+    }
 }
 
 pub(crate) fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {

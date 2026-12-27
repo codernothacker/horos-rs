@@ -962,7 +962,8 @@ fn in_bricks(data: &Volume, options: VolumeOptions) -> GpuVolume {
         queue,
         &data.into(),
         options,
-        data.voxels.chunks(slice),
+        // Several at once, as in the viewer: the parts of a slice are not beside each other then.
+        data.voxels.chunks(slice * 7),
         |_| ControlFlow::Continue(()),
     )
     .unwrap()
