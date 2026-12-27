@@ -97,6 +97,12 @@ fn it_is_offered_once() {
     let mut second = start();
     second.offer(true);
     assert_eq!(second.stage, Stage::Hidden);
+    // Nor after the tour was found in the menu, while the program was still busy.
+    assert!(
+        Guide::for_practice("studies".into(), "all", true)
+            .progress
+            .offered
+    );
     // Without a file, as in a script, it would come each time.
     let mut script = Guide::for_user(true);
     script.offer(true);
@@ -171,15 +177,15 @@ fn keys_and_buttons_are_those_of_the_user() {
         assert!(!words::fill(step.text, usual).contains(['{', '}']));
     }
 
-    let length = &CHAPTERS[2].steps[0].hints[0];
+    let reset = &CHAPTERS[1].steps[5].hints[0];
     keys::use_settings(&keys::Settings::default());
-    assert_eq!(length.told().as_deref(), Some("Or press L."));
+    assert_eq!(reset.told().as_deref(), Some("Faster: press R."));
     let mut horos = keys::Settings::default();
     horos.as_in_horos();
     keys::use_settings(&horos);
-    let now = keys::of("roi.length");
-    assert_eq!(length.told(), Some(format!("Or press {now}.")));
-    assert_ne!(now, "L");
+    let now = keys::of("reset");
+    assert_eq!(reset.told(), Some(format!("Faster: press {now}.")));
+    assert_ne!(now, "R");
     keys::use_settings(&keys::Settings::default());
     // Two tiles have no key at first, so nothing is said about one.
     let none = words::Hint {
@@ -198,13 +204,15 @@ fn a_control_is_marked_by_its_name() {
     };
     let run = |target, scroll: f32| {
         marks::begin(target);
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             ui.set_clip_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0)));
             let at = |x: f32| Rect::from_min_size(pos2(x, scroll), vec2(20.0, 20.0));
             seen(ui, "bar", "one", at(10.0));
             seen(ui, "bar", "two", at(40.0));
             seen(ui, "other", "one", at(70.0));
         });
+        // Nobody draws it.
+        output.textures_delta.clear();
         marks::now()
     };
     let found = run(Some(target), 0.0).best().unwrap();

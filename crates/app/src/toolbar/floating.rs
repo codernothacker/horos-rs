@@ -4,7 +4,6 @@
 //! texts go out of its way, see [`settle`].
 
 use super::{Entry, Item, Look, customize, floating_info, items, open_sheet};
-use crate::guide;
 use crate::keys;
 use crate::look::{self, DIM, Glyph, SMALL, Size, WARN, Weight, text, widgets};
 use crate::overflow;
@@ -398,12 +397,13 @@ impl Stage {
                             }
                             _ => draw(ui, item.what),
                         };
-                        ui.push_id(item.what, |ui| guide::around(ui, name, item.key, shown));
+                        ui.push_id(item.what, |ui| {
+                            crate::guide::around(ui, name, item.key, shown)
+                        });
                     }
                 });
                 let side = size.control();
                 let more = widgets::plain(ui, side, Glyph::More, false, overflow::MORE, "");
-                guide::seen(ui, name, overflow::MORE, more.rect);
                 Popup::menu(&more)
                     // Several things can be set, and a number typed.
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -416,7 +416,7 @@ impl Stage {
                                     Entry::Item(item) => {
                                         let draw = |ui: &mut Ui| draw(ui, item.what);
                                         ui.push_id(item.what, |ui| {
-                                            guide::around(ui, name, item.key, draw);
+                                            crate::guide::around(ui, name, item.key, draw);
                                         });
                                     }
                                     Entry::Space => {
@@ -431,6 +431,7 @@ impl Stage {
                             }
                         });
                     });
+                crate::guide::seen(ui, name, overflow::MORE, more.rect);
             });
         });
         let gap = if self.apart.is_some() { APART } else { 10.0 };

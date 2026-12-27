@@ -2,8 +2,9 @@
 //! lies over an image, a text on it, or the control that it is about.
 
 use super::chapters::Step;
+use super::marks::Marks;
 use super::words::{self, Buttons};
-use super::{CHAPTERS, Guide, Stage, Wish, marks};
+use super::{CHAPTERS, Guide, Stage, Wish};
 use crate::keys;
 use crate::look::{self, DIM, Glyph, INK, Size, WARN, Weight, widgets};
 use crate::overflow::MORE;
@@ -18,7 +19,7 @@ use std::cell::Cell;
 const WIDEST: f32 = 1060.0;
 /// Below this the buttons are under the text.
 const BESIDE: f32 = 760.0;
-const BUTTONS: f32 = 300.0;
+const BUTTONS: f32 = 340.0;
 const PRACTICE: &str = "Practice window, made-up images";
 
 fn bold(size: f32) -> FontId {
@@ -80,8 +81,7 @@ fn lines_of(step: &Step, buttons: Buttons) -> Vec<Line> {
 }
 
 /// Where the control is when the ring cannot be around it.
-fn detour(step: &Step) -> Option<String> {
-    let found = marks::now();
+fn detour(step: &Step, found: &Marks) -> Option<String> {
     if found.is_in_menu() {
         return Some(format!(
             "In this small window it is in \"{MORE}\", at the ring."
@@ -114,6 +114,7 @@ impl Guide {
     /// images do not change their size at each step.
     pub fn card(&mut self, ui: &mut Ui, buttons: Buttons) -> Option<Wish> {
         if self.stage == Stage::Hidden {
+            PLACE.set(None);
             return None;
         }
         let whole = ui.available_width();
@@ -136,7 +137,7 @@ impl Guide {
             Stage::Chapters => self.chapters_height(width),
             _ => 66.0,
         };
-        let head = 20.0 + SPACE;
+        let head = 20.0 + SPACE + 2.0 * ui.spacing().item_spacing.y;
         let under = if beside { 0.0 } else { size.control() + 10.0 };
         let most = ui.available_height() * 0.45;
         let height = (head + high + under).max(size.control() + head).min(most);
@@ -189,8 +190,7 @@ impl Guide {
                 .auto_shrink(false)
                 .show(ui, |ui| self.words(ui, buttons));
         });
-        let side = if beside { Align::Max } else { Align::Min };
-        let row = row.layout(Layout::top_down(side));
+        let row = row.layout(Layout::top_down(Align::Min));
         ui.scope_builder(row, |ui| self.buttons(ui)).inner
     }
 
@@ -247,7 +247,8 @@ impl Guide {
                     DIM,
                 ))
             } else {
-                let text = detour(&CHAPTERS[chapter].steps[step]);
+                let found = self.found.as_ref();
+                let text = found.and_then(|f| detour(&CHAPTERS[chapter].steps[step], f));
                 text.map(|text| Line::note(text, WARN))
             };
             lines.extend(more);

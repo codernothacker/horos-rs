@@ -177,7 +177,7 @@ pub const CHAPTERS: &[Chapter] = &[
             Step {
                 title: "Choose a ready window",
                 text: "Click \"Contrast\" at the bottom. Above it are ready windows by name. Choose \
-                       one of them, for example the one for the lungs.",
+                       one of them, for example the one for bone. \"WL/WW\" beside them has more.",
                 hints: &[hint(
                     "The first ones have keys: {}.",
                     &["window.1", "window.2", "window.3"],
@@ -472,7 +472,7 @@ pub const CHAPTERS: &[Chapter] = &[
             Step {
                 title: "Open both studies",
                 text: "The page of a patient who was here before has the button \"Compare with\" \
-                       and a date. Click it.",
+                       and a date, beside \"Open\" of the newest study. Click it.",
                 hints: &[],
                 find: None,
                 target: Some(on(PAGE, "compare")),

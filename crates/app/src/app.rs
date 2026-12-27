@@ -7,6 +7,8 @@ mod menu;
 mod menu_tests;
 mod tabs;
 mod tour;
+#[cfg(test)]
+mod tour_tests;
 
 use crate::adapter;
 use crate::args::Args;
@@ -2071,7 +2073,9 @@ impl App {
                 .show_separator_line(true)
                 .show(ui, |ui| self.copy_notice_ui(ui));
         }
+        let above = ui.available_height();
         self.guide_card(ui, ViewportId::ROOT);
+        let card = above - ui.available_height();
         let show_report = self.report.is_some() && (self.show_report || !self.shows_images());
         if show_report && self.shows_images() {
             // The window with the report lies here, and not over an image.
@@ -2090,7 +2094,7 @@ impl App {
         }
         if show_report
             && let Some(report) = &mut self.report
-            && let Some(wish) = report.ui(ui.ctx())
+            && let Some(wish) = report.ui(ui.ctx(), card)
         {
             self.close_report();
             if let browser::Wish::Form(paths) = wish {

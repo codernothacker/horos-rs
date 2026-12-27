@@ -239,6 +239,8 @@ impl App {
         match wish {
             Wish::Begin(chapter) => self.begin_tour(chapter),
             Wish::Go(at) => self.guide_goes = Some(at),
+            // The card has this button in the window of the tour only.
+            Wish::Close if !self.guide.is_practice() => {}
             Wish::Close => {
                 let ctx = self.tasks.bus.ctx();
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
@@ -249,12 +251,16 @@ impl App {
 
     /// Shows what a step is about. Says whether that is done, or has to wait for an import.
     fn bring(&mut self, at: At) -> bool {
-        if !self.guide.is_practice() || self.facts().is_at(at) {
+        // The page may show the older study, which has nothing to be compared with.
+        let is_there = at != At::Patients && self.facts().is_at(at);
+        if !self.guide.is_practice() || is_there {
             return true;
         }
         if self.full_screen.is_some() {
             self.set_full_screen(None);
         }
+        // It would lie over what comes.
+        self.search = None;
         let Some(study) = self.practice_study(guide::Study::Now) else {
             return false;
         };
@@ -271,8 +277,9 @@ impl App {
                 let patients = crate::browser::View::Patients;
                 self.settings.browser.view = patients;
                 self.browser.show_view(patients);
-                self.browser.show_only(vec![study]);
-                self.browser.search("");
+                self.browser.clear_filters();
+                // The list has one patient, with the newest study.
+                self.browser.select(0, study);
                 self.list_in_front();
             }
             At::Viewer => {

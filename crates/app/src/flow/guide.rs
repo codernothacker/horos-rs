@@ -3,12 +3,11 @@
 //! tour, with the studies that it makes. Data: some files that it must refuse to open.
 
 use super::hand::{Moment, Way};
-use super::measure::widths;
 use super::{Stage, Step};
 use crate::app::App;
 use crate::feature::Kind;
-use crate::guide::{self, CHAPTERS};
-use crate::viewer::Tile;
+use crate::guide::{self, At, CHAPTERS};
+use crate::viewer::{StudyView, Tile};
 use eframe::egui::{
     self, Event, FullOutput, Key, Modifiers, PointerButton as Button, Pos2, Rect, ViewportCommand,
     ViewportId, accesskit, vec2,
@@ -28,6 +27,8 @@ enum Act {
     /// The button or entry with this name, or with one that begins like that.
     Click(&'static str),
     Double(&'static str),
+    /// Waits until it is there.
+    See(&'static str),
     /// The same, on the ring.
     Ring,
     Type(&'static str),
@@ -37,7 +38,7 @@ enum Act {
     /// Something on an image. It gets pixels in a point.
     On(Place),
 }
-use Act::{Alt, Click, Double, On, Ring, Type};
+use Act::{Alt, Click, Double, On, Ring, See, Type};
 
 const NONE: Modifiers = Modifiers::NONE;
 
@@ -48,6 +49,11 @@ struct Names(Vec<(String, Rect, bool)>);
 impl egui::Plugin for Names {
     fn debug_name(&self) -> &'static str {
         "names for the flow"
+    }
+
+    /// Alt alone counts only in a window that has the focus, which another program may have.
+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        input.focused = true;
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut FullOutput) {
@@ -102,24 +108,25 @@ fn drag(from: Pos2, to: Pos2, button: Button, keys: Modifiers) -> Way {
     way
 }
 
-/// The middle of the images that the step is about.
-fn middle() -> Option<Pos2> {
-    guide::ring_place().map(|r| r.center())
+/// The first image of the study in front, of the one with a tool if there are two, or else what
+/// has the ring.
+fn middle(app: &App) -> Option<Pos2> {
+    let views = app.open_views().into_iter().filter(|v| app.is_in_front(*v));
+    let mut views: Vec<_> = views.filter_map(|v| app.view(v)).collect();
+    views.sort_by_key(|v| v.rois().tool().is_none());
+    let image = views.iter().find_map(|v| v.rois().image_rect(0));
+    Some(image.or_else(guide::ring_place)?.center())
 }
 
-fn on_image(from: [f32; 2], to: [f32; 2], button: Button, keys: Modifiers) -> Option<Way> {
-    let at = middle()?;
-    Some(drag(
-        at + vec2(from[0], from[1]),
-        at + vec2(to[0], to[1]),
-        button,
-        keys,
-    ))
+fn on_image(app: &App, by: [f32; 4], button: Button, keys: Modifiers) -> Option<Way> {
+    let at = middle(app)?;
+    let (from, to) = (vec2(by[0], by[1]), vec2(by[2], by[3]));
+    Some(drag(at + from, at + to, button, keys))
 }
 
-fn scroll(notches: i32) -> Option<Way> {
+fn scroll(app: &App, notches: i32) -> Option<Way> {
     let mut way = Way::default();
-    way.wheel(middle()? - vec2(60.0, 0.0), notches, NONE);
+    way.wheel(middle(app)? - vec2(60.0, 0.0), notches, NONE);
     Some(way)
 }
 
@@ -148,34 +155,36 @@ fn script(chapter: &str) -> Vec<Vec<Act>> {
     const LEFT: Button = Button::Primary;
     match chapter {
         "list" => vec![
-            vec![Click("Import"), Click("Import Folder")],
+            vec![Ring, Click("Import Folder")],
             vec![Click("Close")],
             vec![Ring, Type("prac")],
             vec![Click("Table")],
             vec![Double("Practice")],
         ],
         "view" => vec![
-            vec![On(|_, _| scroll(-6))],
-            vec![On(|_, _| on_image([0.0, 0.0], [80.0, 40.0], LEFT, NONE))],
-            vec![Click("Contrast"), Click("Lung")],
-            vec![On(|_, _| {
-                on_image([0.0, 0.0], [0.0, -60.0], Button::Secondary, NONE)
+            vec![On(|app, _| scroll(app, -6))],
+            vec![On(|app, _| {
+                on_image(app, [0.0, 0.0, 80.0, 40.0], LEFT, NONE)
             })],
-            vec![On(|_, _| {
-                on_image([0.0, 0.0], [50.0, 30.0], LEFT, Modifiers::CTRL)
+            vec![Ring, Click("Bone")],
+            vec![On(|app, _| {
+                on_image(app, [0.0, 0.0, 0.0, -60.0], Button::Secondary, NONE)
             })],
-            vec![Click("Zoom"), Click("Reset")],
-            vec![Click("Windows"), Click("Layout 1 x 2")],
-            vec![On(|_, _| {
+            vec![On(|app, _| {
+                on_image(app, [0.0, 0.0, 50.0, 30.0], LEFT, Modifiers::CTRL)
+            })],
+            vec![Ring, Click("Reset")],
+            vec![Ring, Click("Layout 1 x 2")],
+            vec![On(|app, _| {
                 let mut way = Way::default();
-                way.double_click(middle()? - vec2(200.0, 40.0));
+                way.double_click(middle(app)? - vec2(100.0, 40.0));
                 Some(way)
             })],
         ],
         "measure" => vec![
-            vec![Click("Length")],
-            vec![On(|_, _| {
-                on_image([-50.0, -20.0], [30.0, 20.0], LEFT, NONE)
+            vec![Ring],
+            vec![On(|app, _| {
+                on_image(app, [-50.0, -20.0, 30.0, 20.0], LEFT, NONE)
             })],
             vec![On(|app, _| {
                 let end = shape_on_screen(app, |s| match s {
@@ -185,8 +194,8 @@ fn script(chapter: &str) -> Vec<Vec<Act>> {
                 Some(drag(end, end + vec2(40.0, 30.0), LEFT, NONE))
             })],
             vec![
-                Click("Oval"),
-                On(|_, _| on_image([-10.0, 60.0], [50.0, 100.0], LEFT, NONE)),
+                Ring,
+                On(|app, _| on_image(app, [20.0, -70.0, 70.0, -30.0], LEFT, NONE)),
             ],
             vec![
                 On(|app, _| {
@@ -200,10 +209,10 @@ fn script(chapter: &str) -> Vec<Vec<Act>> {
                 }),
                 Act::Key(Key::Delete, NONE),
             ],
-            vec![Click("Oval")],
+            vec![Ring],
         ],
         "mpr" => vec![
-            vec![Click("2D/3D"), Click("3D MPR")],
+            vec![Ring, Click("3D MPR")],
             vec![On(|app, scale| {
                 let mut way = Way::default();
                 way.wheel(cross(app, scale)?.0 + vec2(30.0, 30.0), -10, NONE);
@@ -219,34 +228,28 @@ fn script(chapter: &str) -> Vec<Vec<Act>> {
                 Some(drag(from, from + vec2(0.0, 40.0), LEFT, NONE))
             })],
             vec![
-                Click("Thick Slab"),
-                Act::Click("Thickness"),
+                Ring,
+                Click("Thickness in mm"),
                 Type("12"),
                 Act::Key(Key::Enter, NONE),
             ],
-            vec![Click("Reset")],
+            vec![Ring],
         ],
         "volume" => vec![
-            vec![Click("2D/3D"), Click("3D Volume Rendering")],
-            vec![On(|_, _| on_image([0.0, 0.0], [90.0, 20.0], LEFT, NONE))],
-            vec![Click("Orientations"), Click("Left")],
-            vec![Click("3D Presets"), Click("Red on White")],
-            vec![Click("Mode"), Click("MIP")],
+            vec![Ring, Click("3D Volume Rendering")],
+            vec![On(|app, _| {
+                on_image(app, [0.0, 0.0, 90.0, 20.0], LEFT, NONE)
+            })],
+            vec![Ring, Click("Left")],
+            vec![Ring, Click("High Contrast")],
+            vec![Ring, Click("MIP")],
         ],
         "compare" => vec![
-            vec![Click("Compare with")],
-            vec![On(|_, _| {
-                let mut way = Way::default();
-                way.wheel(middle()? - vec2(160.0, 0.0), -8, NONE);
-                Some(way)
-            })],
+            vec![Ring],
+            vec![On(|app, _| scroll(app, -8))],
             vec![
-                Click("Length"),
-                On(|app, _| {
-                    let view = app.view(*app.open_views().first()?)?;
-                    let at = view.rois().image_rect(0)?.center();
-                    Some(drag(at, at + vec2(40.0, 20.0), LEFT, NONE))
-                }),
+                Ring,
+                On(|app, _| on_image(app, [0.0, 0.0, 40.0, 20.0], LEFT, NONE)),
             ],
         ],
         "keep" => {
@@ -257,7 +260,7 @@ fn script(chapter: &str) -> Vec<Vec<Act>> {
                     Act::Key(Key::Enter, NONE),
                 ]
             };
-            vec![vec![Click("Key Image")], search("jpeg"), search("print")]
+            vec![vec![Ring], search("jpeg"), search("print")]
         }
         "horos" => vec![
             vec![Alt],
@@ -271,19 +274,20 @@ fn script(chapter: &str) -> Vec<Vec<Act>> {
 pub fn steps() -> Vec<Box<dyn Step>> {
     let mut steps: Vec<Box<dyn Step>> = vec![
         Box::new(Begin),
-        press("offer", |app| app.guide.offer_now(), &["Not now"]),
-        press("menu-help", |_| {}, &[]),
+        press("offer", |app| app.guide.offer_now(), &["?Take the tour"]),
+        press("not-now", |_| {}, &["Not now"]),
+        press("menu-help", |_| {}, &["Alt", "Help", "?Tour: MPR"]),
+        press("menu-closed", |_| {}, &["Esc", "Alt"]),
     ];
     for (c, chapter) in CHAPTERS.iter().enumerate() {
         let script = script(chapter.id);
         assert_eq!(script.len(), chapter.steps.len(), "{}", chapter.id);
         if c == 0 {
-            steps.push(press(
-                "chapters",
-                |app| app.guide.show(None),
-                &[chapter.name],
-            ));
+            let all = |app: &mut App| app.guide.show(None);
+            steps.push(press("chapters", all, &["?Study list"]));
+            steps.push(press("chapter-chosen", |_| {}, &["Study list"]));
         } else {
+            steps.push(press("chapter-ended", |_| {}, &["?Next chapter"]));
             steps.push(press("next-chapter", |_| {}, &["Next chapter"]));
         }
         for (s, acts) in script.into_iter().enumerate() {
@@ -298,14 +302,82 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 (chapter.id, s),
                 ("list", 0) | ("view", 2) | ("mpr", 4) | ("volume", 3) | ("compare", 1)
             ) {
-                widths(&mut steps);
-                steps.push(Box::new(Look(c, s)));
+                for sized in SIZES {
+                    steps.push(Box::new(sized));
+                    steps.push(Box::new(Look(c, s)));
+                }
             }
             steps.push(Box::new(Do::new(c, s, acts)));
         }
     }
     steps.push(Box::new(Kept));
     steps
+}
+
+/// The window at three widths, and at 200 %, where a screen has room for few points.
+#[derive(Clone, Copy)]
+struct Sized {
+    points: [f32; 2],
+    zoom: f32,
+    asked: bool,
+}
+
+const fn sized(points: [f32; 2], zoom: f32) -> Sized {
+    Sized {
+        points,
+        zoom,
+        asked: false,
+    }
+}
+
+const SIZES: [Sized; 4] = [
+    // Smaller than life, so that a usual screen has room.
+    sized([1600.0, 940.0], 1.0),
+    sized([2752.0, 1390.0], 0.67),
+    sized([800.0, 450.0], 2.0),
+    sized([1000.0, 640.0], 1.0),
+];
+
+impl Step for Sized {
+    fn resizes(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> String {
+        match self.zoom {
+            2.0 => "scale-200".into(),
+            _ => format!("width-{:.0}", self.points[0]),
+        }
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
+        ctx.set_zoom_factor(self.zoom);
+        ctx.request_repaint();
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
+        if (ctx.zoom_factor() - self.zoom).abs() > 1e-3 {
+            return Ok(false);
+        }
+        // The size counts in points of the scale that is already in use, so it comes after that.
+        if !std::mem::replace(&mut self.asked, true) {
+            let size = ViewportCommand::InnerSize(self.points.into());
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
+        }
+        let width = app.width_in_points();
+        stage.note = Some(format!("{width:.0} points wide"));
+        Ok((width - self.points[0]).abs() < 60.0 && stage.settled(app))
+    }
 }
 
 /// The program has started with the list of the chapters, and has made its study.
@@ -402,11 +474,13 @@ impl Step for Press {
         };
         let act = match name {
             "Esc" => Act::Key(Key::Escape, NONE),
+            "Alt" => Alt,
+            see if see.starts_with('?') => See(&see[1..]),
             name => Click(name),
         };
         if self.hand.does(act, app, ctx) {
             self.left.pop_front();
-            if name == "Esc" && !app.guide.is_paused() {
+            if self.name == "escape" && name == "Esc" && !app.guide.is_paused() {
                 return Err("Esc has not stopped the tour".into());
             }
         }
@@ -426,8 +500,10 @@ struct Hand {
 
 impl Hand {
     fn rests(&mut self, ctx: &egui::Context) -> bool {
-        ctx.request_repaint();
         self.rest += 1;
+        // While it waits for a control, it leaves the computer to others.
+        let pause = if self.rest > 30 { 30 } else { 0 };
+        ctx.request_repaint_after(Duration::from_millis(pause));
         self.rest > 8
     }
 
@@ -453,12 +529,13 @@ impl Hand {
         };
         let way = match act {
             Click(name) => find(ctx, name).map(click),
+            See(name) => find(ctx, name).map(|_| Way::default()),
             Double(name) => find(ctx, name).map(|at| {
                 let mut way = Way::default();
                 way.double_click(at);
                 way
             }),
-            Ring => middle().map(click),
+            Ring => guide::ring_place().map(|r| click(r.center())),
             Act::Key(k, keys) => Some(key(k, keys)),
             On(place) => place(app, ctx.pixels_per_point()),
             Type(text) => {
@@ -466,10 +543,9 @@ impl Hand {
                 Some(Way::default())
             }
             Alt => {
-                for held in [Modifiers::ALT, NONE] {
-                    super::send_events(ctx, vec![Event::ModifiersChanged(held)]);
-                }
-                Some(Way::default())
+                let mut way = Way::default();
+                way.move_to(Pos2::ZERO, Modifiers::ALT);
+                Some(way)
             }
         };
         if let Some(way) = way {
@@ -506,7 +582,13 @@ impl Step for Look {
     ) -> Result<bool, String> {
         names(ctx);
         let there = app.guide.place() == Some((CHAPTERS[self.0].id, self.1, false));
-        let settled = app.views_settled() && app.browser.settled() && stage.settled(app);
+        let mut views = app.open_views().into_iter();
+        let mut settled = app.browser.settled()
+            && views.all(|v| !app.is_in_front(v) || app.view(v).is_none_or(StudyView::settled));
+        let at = CHAPTERS[self.0].steps[self.1].at;
+        for (needs, kind) in [(At::Mpr, Kind::Mpr), (At::Volume, Kind::Volume3d)] {
+            settled &= at != needs || app.features.get(kind).settled();
+        }
         Ok(there && app.guide.is_waiting() && settled && stage.elapsed().as_secs_f64() > 0.6)
     }
 

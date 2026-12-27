@@ -23,7 +23,12 @@ impl Hint {
     pub fn told(&self) -> Option<String> {
         let named = self.keys.iter().map(|id| keys::of(id));
         let named: Vec<String> = named.filter(|k| !k.is_empty()).collect();
-        (!named.is_empty()).then(|| self.text.replace("{}", &named.join(" or ")))
+        let (last, others) = named.split_last()?;
+        let keys = match others {
+            [] => last.clone(),
+            _ => format!("{} or {last}", others.join(", ")),
+        };
+        Some(self.text.replace("{}", &keys))
     }
 }
 

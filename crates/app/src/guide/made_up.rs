@@ -68,6 +68,8 @@ pub fn make(study: Study, below: &Path) -> std::io::Result<()> {
                 [SPACING, SPACING],
                 step,
             )
+            // Both lie at the same place, so that they are gone through together.
+            .set(0x0020, 0x0052, "UI", &format!("{}.1", Study::Now.uid()))
             .set(0x0028, 0x1050, "DS", "45")
             .set(0x0028, 0x1051, "DS", "420")
             .signed(&body.slice(part), -1024.0, 1.0);

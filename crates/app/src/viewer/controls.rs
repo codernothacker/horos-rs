@@ -8,7 +8,6 @@ use super::toolbar::{DOCK, InDock};
 use super::true_size::PIXEL_BY_PIXEL;
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
 use crate::browser::series_thumbnail;
-use crate::guide;
 use crate::keys;
 use crate::look::widgets::{self, plain, round, segment};
 use crate::look::{self, DIM, Glyph, INK, SMALL, Size, Weight, text};
@@ -595,7 +594,7 @@ impl StudyView {
             let float = self.float("search", at, Align2::CENTER_TOP);
             let pill = |ui: &mut Ui| {
                 let pill = widgets::search_pill(ui, size, search, words);
-                guide::seen(ui, DOCK, "search", pill.rect);
+                crate::guide::seen(ui, DOCK, "search", pill.rect);
                 pill.clicked()
             };
             wanted = float.show(ui, pill);
@@ -607,11 +606,11 @@ impl StudyView {
                 ui.spacing_mut().interact_size.y = size.control();
                 if search <= 0.0 {
                     let find = round(ui, size, Glyph::Find, false, words, &keys::for_search());
-                    guide::seen(ui, DOCK, "search", find.rect);
+                    crate::guide::seen(ui, DOCK, "search", find.rect);
                     wanted = find.clicked();
                 }
                 self.link_menu(ui, cx);
-                guide::around(ui, DOCK, "windows", |ui| self.layout_menu(ui, cx));
+                crate::guide::around(ui, DOCK, "windows", |ui| self.layout_menu(ui, cx));
                 let name = "Write report";
                 let report = if stage.is_narrow() {
                     round(ui, size, Glyph::Report, false, name, "")
@@ -749,10 +748,12 @@ impl StudyView {
             .show(ui, |ui| {
                 widgets::dock(ui, size, |ui| {
                     for item in tools {
-                        guide::around(ui, DOCK, item.key, |ui| self.dock_item(ui, size, item, cx));
+                        crate::guide::around(ui, DOCK, item.key, |ui| {
+                            self.dock_item(ui, size, item, cx)
+                        });
                     }
                     let more = plain(ui, size.control(), Glyph::More, false, overflow::MORE, "");
-                    guide::seen(ui, DOCK, overflow::MORE, more.rect);
+                    crate::guide::seen(ui, DOCK, overflow::MORE, more.rect);
                     Popup::menu(&more)
                         // Several things can be set, and a number typed.
                         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)

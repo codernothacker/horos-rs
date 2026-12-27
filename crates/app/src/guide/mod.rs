@@ -20,6 +20,8 @@ pub use card::card_place;
 pub use chapters::{At, CHAPTERS};
 pub use facts::{Facts, Planes, View, Volume};
 pub use made_up::Study;
+#[cfg(test)]
+pub use marks::now as marks_now;
 pub use marks::{around, ring, ring_place, seen, seen_at, seen_more, within};
 pub use words::Buttons;
 
@@ -70,13 +72,13 @@ pub struct Guide {
     file: Option<PathBuf>,
     progress: Progress,
     stage: Stage,
-    /// When the present step or stage began.
-    since: Option<Instant>,
     /// How it was when the step began, and what it needs was in front.
     before: Option<Facts>,
     /// What the step needs is not in front any more, since then.
     away: Option<Instant>,
     done: Option<Instant>,
+    /// What the windows told about the present step when they were drawn last.
+    found: Option<marks::Marks>,
     /// Imports that the tour does itself. Nobody needs a report about them.
     pub quiet: u32,
     pub reports: u32,
@@ -100,8 +102,29 @@ impl Guide {
             practice: Some(studies),
             ..Self::for_user(unattended)
         };
+        // Whoever is here needs no offer any more, and must not get one from what is saved here.
+        guide.progress.offered = true;
         guide.show(chapters::chapter(chapter));
         guide
+    }
+
+    /// At a step, with nothing around it.
+    #[cfg(test)]
+    pub fn at_step(chapter: usize, step: usize) -> Self {
+        Self {
+            stage: Stage::Step(chapter, step),
+            ..Self::default()
+        }
+    }
+
+    /// The user's own program at its first start, with this file for the progress.
+    #[cfg(test)]
+    pub fn first_start(file: PathBuf) -> Self {
+        Self {
+            progress: Progress::load(&file),
+            file: Some(file),
+            ..Self::default()
+        }
     }
 
     pub fn is_practice(&self) -> bool {
@@ -142,8 +165,7 @@ impl Guide {
 
     fn go(&mut self, stage: Stage) {
         self.stage = stage;
-        (self.before, self.away, self.done) = (None, None, None);
-        self.since = Some(Instant::now());
+        (self.before, self.away, self.done, self.found) = (None, None, None, None);
         let (chapter, reached) = match stage {
             Stage::Step(chapter, step) => {
                 self.wishes.push(Wish::Go(CHAPTERS[chapter].steps[step].at));
@@ -234,7 +256,13 @@ impl Guide {
             return std::mem::take(&mut self.wishes);
         };
         let what = &CHAPTERS[chapter].steps[step];
-        marks::begin(what.target.filter(|_| self.done.is_none()));
+        let target = what.target.filter(|_| self.done.is_none());
+        let found = marks::begin(target);
+        self.found = Some(found).filter(|f| f.target == target);
+        if self.found.is_none() {
+            // The windows have not been drawn since the step began.
+            ctx.request_repaint();
+        }
         if let Some(done) = self.done {
             match PRAISE.checked_sub(done.elapsed()) {
                 Some(left) => ctx.request_repaint_after(left),
