@@ -74,6 +74,22 @@ fn earlier_studies_of_the_same_id_and_kind() {
         assert_eq!(others(this, 20), rest, "{this}");
     }
     assert_eq!(others("1.2", 3), ["1.4", "1.10", "1.1"]);
+    // One rule for both: what is compared as an earlier study is what these are, without those
+    // that are later or of another kind.
+    for i in 1..=12 {
+        let this = row(&t, &format!("1.{i}"));
+        let when = |s: &StudyRow| (s.study_date.clone(), s.study_time.clone());
+        let mut rest = t.library.other_studies(this.id, 20).unwrap();
+        rest.retain(|s| {
+            let dated = !s.study_date.is_empty() && !this.study_date.is_empty();
+            let kind = |m: &String| m != "SR" && this.modalities.contains(m);
+            dated && when(s) < when(&this) && s.modalities.iter().any(kind)
+        });
+        assert!(
+            rest == t.library.earlier_studies(this.id, 20).unwrap(),
+            "{i}"
+        );
+    }
     for none in ["1.6", "1.11", "1.12"] {
         assert!(others(none, 20).is_empty(), "{none}");
     }

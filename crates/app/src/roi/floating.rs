@@ -97,7 +97,8 @@ impl Rois {
         let images = rooms
             .fold(free, |all, room| all.union(room))
             .intersect(window);
-        let narrow = images.width() < 900.0;
+        // A window of 1000 points is not, with the list of the series beside the images.
+        let narrow = images.width() < 880.0;
         let id = ui.scope_id().with(("roi-floating", name, narrow));
         let mut rows = images.y_range();
         // The bar with the properties of ROIs may lie on the images.

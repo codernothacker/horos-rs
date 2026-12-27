@@ -359,7 +359,8 @@ fn heading(ui: &mut Ui, width: f32, about: &About, unfolded: bool) -> (Rect, Opt
         INK,
         room,
     )];
-    texts.extend(about.age.as_ref().map(|a| line(ui, a, DIM, 1)));
+    // Never without its end, which says whether it is earlier or later.
+    texts.extend(about.age.as_ref().map(|a| line(ui, a, DIM, 2)));
     if !about.what.is_empty() {
         texts.push(line(ui, &about.what, INK, 2));
     }

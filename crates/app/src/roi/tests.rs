@@ -461,6 +461,10 @@ fn two_tiles_show_the_same_rois_and_undo_has_an_order() {
 fn the_pointer_belongs_to_one_of_the_two() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
+    // The images have 1122 points, beside the list of the series.
+    p.set_size(vec2(1232.0, 800.0));
+    p.run_steps(4);
+    settle(&mut p);
     let window = |p: &mut Program| {
         let v = view(app(p)).unwrap();
         v.active().unwrap().viewport.windowing().unwrap().window

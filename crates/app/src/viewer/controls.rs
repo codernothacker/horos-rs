@@ -658,6 +658,9 @@ impl StudyView {
                 .auto_shrink([false, true]);
             let shown = list.show(ui, |ui| {
                 ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // For the frame of the first one.
+                ui.add_space(3.0);
                 ui.spacing_mut().item_spacing.y = SPACE;
                 for s in &self.series {
                     let is_it = |t: &Tile| t.series() == Some(s.id);

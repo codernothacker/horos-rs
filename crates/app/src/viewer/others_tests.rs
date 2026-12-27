@@ -227,6 +227,19 @@ fn they_are_found_in_small_windows() {
     let a = study(&mut p, "Now", 5);
     let go = "Go to 5 other studies of the patient";
     let bar = p.get_by_label(go).rect();
+    // How much earlier is said in full.
+    let cut = |p: &Program| {
+        let shapes = p.output().shapes.iter();
+        let text = |s: &eframe::egui::epaint::ClippedShape| match &s.shape {
+            eframe::egui::Shape::Text(t) if t.galley.text().ends_with(" earlier") => {
+                Some(t.galley.elided)
+            }
+            _ => None,
+        };
+        shapes.filter_map(text).collect::<Vec<_>>()
+    };
+    let ages = cut(&p);
+    assert!(!ages.is_empty() && !ages.contains(&true), "{ages:?}");
     p.get_by_label(go).click();
     p.run_steps(4);
     let first = "Compare with the study of 1 Jan 2026";
