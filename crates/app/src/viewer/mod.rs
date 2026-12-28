@@ -19,6 +19,7 @@ mod fusion_tests;
 mod gpu;
 #[cfg(test)]
 mod gpu_tests;
+mod guided;
 mod hanging;
 pub mod icons;
 mod key_images;
@@ -101,6 +102,7 @@ pub use tile::{Content, Kept, State, Tile};
 use crate::browser::{Thumbnails, date};
 use crate::feature;
 use crate::films;
+use crate::guide;
 use crate::look;
 use crate::roi::{self, Leaving, Rois};
 use crate::tasks::{Bus, Message, Services};
@@ -1211,6 +1213,12 @@ impl StudyView {
             width: px(images.right()) - px(images.left()),
             height: px(images.bottom()) - px(images.top()),
         };
+        guide::seen(
+            ui,
+            guide::chapters::IMAGES,
+            "viewer",
+            images.intersect(free),
+        );
         let mut dropped = None;
         let several = self.tiles.len() > 1 && self.enlarged.is_none();
         let places: Vec<(usize, Area)> = match self.enlarged {

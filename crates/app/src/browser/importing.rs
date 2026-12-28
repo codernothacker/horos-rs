@@ -253,12 +253,13 @@ impl Report {
         std::mem::take(&mut self.others.paths)
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context) -> Option<Wish> {
+    /// `lift` is the height of the card of the tour, which it must not cover.
+    pub fn ui(&mut self, ctx: &egui::Context, lift: f32) -> Option<Wish> {
         let mut wish = None;
         egui::Window::new("import-report")
             .title_bar(false)
             .resizable(false)
-            .anchor(Align2::RIGHT_BOTTOM, [-12.0, -40.0])
+            .anchor(Align2::RIGHT_BOTTOM, [-12.0, -40.0 - lift])
             .fixed_size([380.0, 300.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {

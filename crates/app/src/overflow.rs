@@ -1,5 +1,6 @@
 //! A line of tools for windows of any width. What does not fit is in a menu at its end.
 
+use crate::guide;
 use crate::theme;
 use eframe::egui::{
     self, Align, Color32, Id, Layout, Painter, Popup, PopupCloseBehavior, Pos2, TextWrapMode, Ui,
@@ -143,6 +144,7 @@ pub fn line_with<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     if hidden.contains(&true) {
         let button = theme::tool(ui, More, false, MORE);
+        guide::seen_more(ui, button.rect);
         Popup::menu(&button)
             // Several things can be set, and a number typed.
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)

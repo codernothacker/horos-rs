@@ -6,6 +6,9 @@ mod menu;
 #[cfg(test)]
 mod menu_tests;
 mod tabs;
+mod tour;
+#[cfg(test)]
+mod tour_tests;
 
 use crate::adapter;
 use crate::args::Args;
@@ -17,6 +20,7 @@ use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::films;
 use crate::flow::{Flow, Outcome};
+use crate::guide::{self, Guide, practice, practice::Practice};
 use crate::handout::Handout;
 use crate::handover::{self, Desk, Paths, Start};
 use crate::hero::Heroes;
@@ -76,17 +80,20 @@ const MORE_FILES: Duration = Duration::from_millis(400);
 const LIBRARY_WAIT: Duration = Duration::from_secs(15);
 
 pub fn run(args: &Args) -> Result<u8, String> {
+    // The tour is a program without anything of the user's. It looks like the main one.
+    let apart = args.unattended() || args.practice.is_some();
     // Those of a script are beside its pictures.
     let list_file = match &args.flow {
         Some(dir) => Some(dir.join("databases.json")),
-        None => databases::file(args.unattended()),
+        None => databases::file(apart),
     };
     let last = list_file
         .as_deref()
         .and_then(|f| databases::List::load(f).ok()?.last);
-    let last = last.filter(|_| !args.unattended());
+    let last = last.filter(|_| !apart);
     let (folder, listed) = match (&args.library, last) {
         (Some(folder), _) => (folder.clone(), false),
+        (None, _) if args.practice.is_some() => (practice::library()?, false),
         (None, Some(last)) => (last, true),
         (None, None) => (settings::default_library()?, false),
     };
@@ -107,12 +114,19 @@ pub fn run(args: &Args) -> Result<u8, String> {
             Start::Alone(desk) => desk,
         }
     };
+    let practised = match args.practice {
+        Some(_) => {
+            let goes_on = !args.restarted.is_empty();
+            Some(Practice::begin(&folder, args.like.as_deref(), goes_on)?)
+        }
+        None => None,
+    };
     // A folder of the list that is refused below is not even read.
     let usable = !listed || databases::refusal(&folder).is_none();
     let session = usable.then(|| Session::take(&folder)).flatten();
     let session = session.filter(|_| !args.restarted.is_empty());
-    let place_file = place::file(args.unattended());
-    if args.unattended() {
+    let place_file = place::file(apart);
+    if apart {
         crate::plugins::unattended();
         crate::control::unattended();
     }
@@ -128,7 +142,11 @@ pub fn run(args: &Args) -> Result<u8, String> {
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("Viewer")
+            .with_title(if practised.is_some() {
+                "Viewer - Practice"
+            } else {
+                "Viewer"
+            })
             // Own windows inherit it.
             .with_icon(theme::program_icon())
             .with_inner_size(window.size().unwrap_or(place::USUAL))
@@ -152,6 +170,12 @@ pub fn run(args: &Args) -> Result<u8, String> {
     viewer_render::wgpu::hal::patient::on_stuck(move || for_stuck.end_stuck());
     let stuck = args.stuck;
     let unattended = args.unattended();
+    let tour = match (&practised, &args.practice) {
+        (Some(practised), Some(chapter)) => {
+            Guide::for_practice(practised.studies.clone(), chapter, unattended)
+        }
+        _ => Guide::for_user(unattended),
+    };
     // wgpu panics in some calls when the device is lost.
     let ended = catch_unwind(AssertUnwindSafe(|| {
         eframe::run_native(
@@ -160,9 +184,10 @@ pub fn run(args: &Args) -> Result<u8, String> {
             Box::new(move |cc| {
                 let mut app = App::make(&cc.egui_ctx, folder, Vec::new())?;
                 app.listed = listed;
-                let usual = (!unattended).then(settings::default_library);
+                let usual = (!apart).then(settings::default_library);
                 app.databases
                     .use_file(list_file, usual.and_then(Result::ok));
+                app.set_guide(tour);
                 app.open_library();
                 app.import_at_start(paths.import, unattended);
                 app.open_paths(paths.open);
@@ -197,6 +222,9 @@ pub fn run(args: &Args) -> Result<u8, String> {
         }
         e => e.to_string(),
     })?;
+    if let Some(practised) = practised {
+        practised.end();
+    }
     outcome.as_ref().map_or(Ok(()), Outcome::result)?;
     Ok(0)
 }
@@ -537,6 +565,15 @@ enum Shelf {
 
 pub struct App {
     pub databases: Databases,
+    pub guide: Guide,
+    /// Where the card of the tour is.
+    guide_window: ViewportId,
+    /// What a step needs in front, until it is there.
+    guide_goes: Option<guide::At>,
+    /// In this frame Esc would stop the tour.
+    guide_escape: bool,
+    /// Another one in tests.
+    pub start_tour: fn(Option<&str>, &std::path::Path) -> Result<(), String>,
     pub preferences: Preferences,
     /// The folder is from the list, so nothing new is made there.
     pub listed: bool,
@@ -672,6 +709,15 @@ impl App {
         )?;
         Ok(Self {
             databases: Databases::new(&tasks, folder.clone()),
+            guide: Guide::default(),
+            guide_window: ViewportId::ROOT,
+            guide_goes: None,
+            guide_escape: false,
+            start_tour: if cfg!(test) {
+                |_, _| Ok(())
+            } else {
+                practice::start
+            },
             preferences: Preferences::new(&tasks),
             listed: false,
             next: None,
@@ -754,6 +800,7 @@ impl App {
         let gpu = self.gpu.take();
         let list = self.databases.keep();
         let dialogs = (self.folder_dialog, self.files_dialog);
+        let (tour, start) = (std::mem::take(&mut self.guide), self.start_tour);
         // Work that took too long is still there and must not write for it any more.
         if let Some(former) = former {
             roi::Book::end(&former);
@@ -776,6 +823,7 @@ impl App {
             app.set_gpu(gpu)?;
         }
         (app.folder_dialog, app.files_dialog) = dialogs;
+        (app.guide, app.start_tour) = (tour, start);
         app.databases.go_on(list, &before);
         app.notice = Some(format!("\"{}\" is open now.", app.databases.name()));
         app.set_desk(Desk::wait(&folder));
@@ -1128,12 +1176,14 @@ impl App {
     }
 
     pub fn import(&mut self, paths: Vec<PathBuf>) {
+        let paths = self.may_open(paths);
         self.import_next.extend(paths);
     }
 
     /// What a person has chosen. A folder may have a DICOMDIR, and then the user can choose
     /// from it. Without one it is imported as it is.
     fn import_chosen(&mut self, paths: Vec<PathBuf>) {
+        let paths = self.may_open(paths);
         self.media_next.extend(paths);
     }
 
@@ -1147,6 +1197,7 @@ impl App {
 
     /// Imports the paths and shows what is in them.
     pub fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        let paths = self.may_open(paths);
         self.open_next.extend(paths);
     }
 
@@ -1181,6 +1232,9 @@ impl App {
         };
         if arrived.is_empty() {
             return;
+        }
+        if self.guide.is_practice() {
+            self.guide.called();
         }
         for paths in arrived {
             if !paths.open.is_empty() {
@@ -1234,6 +1288,14 @@ impl App {
     }
 
     fn add_report(&mut self, report: Report) {
+        // An import by the tour itself. What went wrong has to be seen all the same.
+        if self.guide.quiet > 0 {
+            self.guide.quiet -= 1;
+            if !has_problems(&report) {
+                return;
+            }
+        }
+        self.guide.reports += 1;
         // The one before stays until it has been read.
         if self.report.is_none() {
             self.report = Some(report);
@@ -2020,6 +2082,7 @@ impl App {
         if let Some(Tab::View(id)) = shown {
             self.last_view = Some(id);
         }
+        self.guide_logic(ui.ctx());
         self.take_dropped_files(ui.ctx(), shown);
         // What covers the screen is alone there.
         let covered = self.full_screen.map(|f| f.0);
@@ -2040,6 +2103,9 @@ impl App {
                 .show_separator_line(true)
                 .show(ui, |ui| self.copy_notice_ui(ui));
         }
+        let above = ui.available_height();
+        self.guide_card(ui, ViewportId::ROOT);
+        let card = above - ui.available_height();
         let show_report = self.report.is_some() && (self.show_report || !self.shows_images());
         if show_report && self.shows_images() {
             // The window with the report lies here, and not over an image.
@@ -2058,7 +2124,7 @@ impl App {
         }
         if show_report
             && let Some(report) = &mut self.report
-            && let Some(wish) = report.ui(ui.ctx())
+            && let Some(wish) = report.ui(ui.ctx(), card)
         {
             self.close_report();
             if let browser::Wish::Form(paths) = wish {
@@ -2085,6 +2151,7 @@ impl App {
                 self.leave_for(next);
             }
         }
+        self.guide_end(ui.ctx());
     }
 
     /// The main window has nothing but images of studies, without a list or another tab.
@@ -2327,6 +2394,7 @@ impl App {
                             ui.horizontal(|ui| self.standing_notes(ui));
                         });
                 }
+                self.guide_card(ui, tab.viewport());
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     requests = self.draw_tab(ui, tab, true, true);
                 });
@@ -2335,6 +2403,7 @@ impl App {
                     self.dock_tab(tab);
                     ctx.request_repaint_of(ViewportId::ROOT);
                 }
+                guide::ring(ui.ctx());
                 self.drop_hint(ui.ctx());
                 requests
             });
@@ -2548,6 +2617,9 @@ impl App {
 
     pub fn request(&mut self, request: feature::Request) {
         use feature::Request as R;
+        if self.refuses(&request) {
+            return;
+        }
         if let R::To(_, command) = &request
             && self.views.values().any(|v| v.changes_before(command))
         {
@@ -2706,6 +2778,7 @@ impl App {
         use preferences::Page;
         let show = |kind, tab| feature::Request::Show(FeatureTab(kind, tab));
         let request = match page {
+            Page::Databases if self.keeps_library() => return,
             Page::Databases => return self.databases.show(),
             Page::Plugins => feature::Request::To(Kind::Plugins, Command::Open),
             Page::Keys => show(Kind::Arrange, arrange::KEYS),
@@ -2823,9 +2896,11 @@ impl App {
 
     pub fn browser_request(&mut self, request: Request) {
         match request {
+            Request::Tour => self.begin_tour(None),
             Request::PickFolder => self.pick(self.folder_dialog),
             Request::Import(folder) => self.import(vec![folder]),
             Request::PickFiles => self.pick(self.files_dialog),
+            Request::Databases(_) if self.keeps_library() => {}
             Request::Databases(None) => self.databases.show(),
             Request::Settings => self.preferences.show(),
             Request::Databases(Some(folder)) => self.databases.open(folder, None, &self.tasks),

@@ -197,6 +197,13 @@ impl Movie {
     }
 }
 
+impl Movie {
+    /// The page is for pictures as files, and not for a film.
+    pub fn is_for_files(&self, tab: u32) -> bool {
+        self.pages.get(&tab).is_some_and(MoviePage::is_for_files)
+    }
+}
+
 impl Feature for Movie {
     fn name(&self) -> &'static str {
         "Movie Export"

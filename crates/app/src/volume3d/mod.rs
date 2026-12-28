@@ -22,7 +22,7 @@
 mod appearance;
 #[cfg(test)]
 mod appearance_tests;
-mod bar;
+pub mod bar;
 mod bodies;
 #[cfg(test)]
 mod bodies_tests;

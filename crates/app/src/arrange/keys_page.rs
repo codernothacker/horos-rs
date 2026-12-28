@@ -1,6 +1,7 @@
 //! The tab where functions get other keys.
 
 use super::page::{card, small, whole};
+use crate::guide;
 use crate::keys::{self, Action, Chord, GROUPS, Settings, refusal};
 use crate::pacs::widgets::{Answered, button, field, hint, question, title, warn};
 use crate::theme;
@@ -73,7 +74,9 @@ impl Page {
                             self.all_usual = true;
                         }
                         let text = "Keys as in Horos\u{2026}";
-                        if button(ui, text, true).clicked() {
+                        let change = button(ui, text, true);
+                        guide::seen(ui, guide::chapters::KEYS, "horos", change.rect);
+                        if change.clicked() {
                             self.horos = true;
                         }
                     });

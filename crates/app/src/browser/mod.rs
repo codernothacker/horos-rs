@@ -114,6 +114,8 @@ const NOTES: usize = 4;
 pub enum Request {
     PickFolder,
     PickFiles,
+    /// The interactive tour.
+    Tour,
     /// Brings all windows and tabs with studies to the front.
     ShowViewers,
     /// A folder of [`incoming`].
@@ -667,6 +669,11 @@ impl Browser {
             && self.images.is_some()
             && self.large_is_read()
             && self.faces_settled()
+    }
+
+    /// What is typed into the field for the search.
+    pub fn searched(&self) -> &str {
+        &self.form.plain.text
     }
 
     pub fn total(&self) -> Option<u32> {

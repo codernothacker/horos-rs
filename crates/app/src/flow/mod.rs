@@ -20,6 +20,7 @@ mod formats;
 mod fused3d;
 mod grow;
 mod guest;
+mod guide;
 mod hand;
 mod handout;
 mod handover;
@@ -542,7 +543,11 @@ impl Flow {
             .name("flow-watchdog".into())
             .spawn(move || watch(&watched, limit))
             .map_err(|e| e.to_string())?;
-        let mut steps = base::start(!args.import.is_empty(), restarts > 0);
+        let mut steps = match args.flow_part {
+            // Its program has begun with something else than the list.
+            FlowPart::Guide => Vec::new(),
+            _ => base::start(!args.import.is_empty(), restarts > 0),
+        };
         steps.extend(match args.flow_part {
             FlowPart::Base => base::steps(),
             FlowPart::Viewer => viewer::steps(),
@@ -595,6 +600,7 @@ impl Flow {
             FlowPart::Arrange => arrange::steps(),
             FlowPart::Phases => phases::steps(),
             FlowPart::Hand => hand::steps(),
+            FlowPart::Guide => guide::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

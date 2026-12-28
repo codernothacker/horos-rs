@@ -5,6 +5,7 @@
 mod customize;
 pub mod floating;
 
+use crate::guide;
 use crate::keys;
 use crate::look::{self, Size, Weight, widgets};
 use crate::overflow::{self, Part, Spacing};
@@ -153,6 +154,8 @@ pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     ui.data_mut(|d| d.insert_temp(Id::unique("toolbar without names"), only));
     let (shown, space) = chosen(&before, entries);
     let parts = parts(&shown);
+    let key = |what| shown.iter().find(|i| i.what == what).map_or("", |i| i.key);
+    let mut draw = |ui: &mut Ui, what: T| guide::around(ui, name, key(what), |ui| draw(ui, what));
     let spacing = Spacing {
         between: 10.0,
         line: false,
@@ -163,7 +166,9 @@ pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
         ui.set_min_height(size.y);
         // The other look has other widths.
         ui.push_id(only, |ui| {
-            overflow::line_with(ui, &parts, size.x, spacing, &mut draw);
+            guide::within(name, || {
+                overflow::line_with(ui, &parts, size.x, spacing, &mut draw)
+            });
         });
     });
     customize::sheet(ui.ctx(), name, look, entries, true);
@@ -197,6 +202,8 @@ pub fn bar<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     let named = !before.icons_only && whole <= inner.width();
     ui.data_mut(|d| d.insert_temp(names_id(), named));
     let parts = parts(&shown);
+    let key = |what| shown.iter().find(|i| i.what == what).map_or("", |i| i.key);
+    let mut draw = |ui: &mut Ui, what: T| guide::around(ui, name, key(what), |ui| draw(ui, what));
     let spacing = Spacing {
         between: 4.0,
         line: false,
@@ -211,7 +218,9 @@ pub fn bar<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     ui.scope_builder(builder, |ui| {
         crate::viewer::floating_style(ui);
         ui.spacing_mut().interact_size.y = inner.height();
-        overflow::line_with(ui, &parts, inner.width(), spacing, &mut draw);
+        guide::within(name, || {
+            overflow::line_with(ui, &parts, inner.width(), spacing, &mut draw);
+        });
     });
     customize::sheet(ui.ctx(), name, look, entries, true);
     *look != before

@@ -149,6 +149,7 @@ const OTHER_WORDS: &[(&str, &str)] = &[
     ("Hanging Protocol", "layout default open arrange"),
     ("Workspace State", "session snapshot restore presentation"),
     ("Keyboard Shortcuts", "hot keys hotkeys change"),
+    ("Tour", "help tutorial learn guide training introduction"),
     ("Plugins Manager", "extension add-on install sandbox"),
 ];
 

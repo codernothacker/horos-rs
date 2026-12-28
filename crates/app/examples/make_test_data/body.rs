@@ -16,7 +16,7 @@ type Point = [f64; 3];
 const SIDE: usize = 256;
 const SLICES: usize = 180;
 /// Millimetres of one unit.
-const UNIT: f64 = 190.0;
+pub const UNIT: f64 = 190.0;
 pub const SPACING: f64 = 2.0 * UNIT / (SIDE as f64 - 1.0);
 const STEP: f64 = 2.0 * UNIT / (SLICES as f64 - 1.0);
 
@@ -299,7 +299,7 @@ impl Body {
 }
 
 /// As `YYYYMMDD`, so many days before today.
-fn day(before: u64) -> String {
+pub fn day(before: u64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let days = now.unwrap_or(Duration::ZERO).as_secs() / 86_400 - before;
     // From the first of March of year 0, see Howard Hinnant's days_from_civil.

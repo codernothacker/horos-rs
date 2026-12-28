@@ -21,6 +21,9 @@ viewer-app: DICOM viewer. Not for diagnostic use.
                      StudyInstanceUID rather than by a patient ID
   --backend NAME     auto (default), dx12, vulkan, metal or gl
   --software         use a software adapter (WARP on Windows, lavapipe on Linux)
+  --practice CHAPTER the interactive tour, in a library of its own with made-up images. CHAPTER
+                     is list, view, measure, mpr, volume, compare, keep or horos, or all to
+                     choose there. The folder of --library must be empty then
   --gpu-info         list adapters, check their rendering against the CPU, and exit
 
 Tests:
@@ -30,7 +33,7 @@ Tests:
                      measure, pacs, network, share, serve, mpr, combine, tools, volume3d, fly, cpr,
                      print, media, report, migrate, metadata, movie, video, home, data,
                      formats, databases, settings, persons, plugins, output, handout, arrange,
-                     phases or hand.
+                     phases, hand or guide.
                      Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file, or smooth: how smooth they are, also with
                      a file
@@ -144,6 +147,8 @@ pub enum FlowPart {
     Arrange,
     /// Series in time, and the true size on the screen.
     Phases,
+    /// The interactive tour, with all its chapters.
+    Guide,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,6 +176,10 @@ pub struct Args {
     pub restarted: Vec<u64>,
     /// Not in the help: the device soon stops answering, see `restart.rs`.
     pub stuck: bool,
+    /// The interactive tour: a chapter of it, or all.
+    pub practice: Option<String>,
+    /// Not in the help: the library whose keys and look the tour takes.
+    pub like: Option<PathBuf>,
 }
 
 impl Args {
@@ -186,7 +195,7 @@ pub fn is_option(arg: &OsStr) -> bool {
 }
 
 /// Options that are followed by a value.
-pub const WITH_VALUE: [&str; 12] = [
+pub const WITH_VALUE: [&str; 14] = [
     "--library",
     "--address",
     "--import",
@@ -198,6 +207,8 @@ pub const WITH_VALUE: [&str; 12] = [
     "--volume",
     "--bench",
     "--capture",
+    "--practice",
+    "--like",
     crate::restart::FLAG,
 ];
 
@@ -222,6 +233,8 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         capture: None,
         restarted: Vec::new(),
         stuck: false,
+        practice: None,
+        like: None,
     };
     while let Some(arg) = input.next() {
         if !is_option(&arg) {
@@ -262,6 +275,8 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                     .collect::<Result<_, _>>()
                     .map_err(|e| format!("{arg}: {e}"))?;
             }
+            "--practice" => args.practice = Some(path()?.to_string_lossy().into_owned()),
+            "--like" => args.like = Some(path()?.into()),
             "--capture" => args.capture = Some(path()?.into()),
             "--backend" | "--volume" | "--bench" | "--flow-limit" | "--flow-part" => {
                 let value = path()?.to_string_lossy().into_owned();
@@ -329,6 +344,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "arrange" => FlowPart::Arrange,
                         "phases" => FlowPart::Phases,
                         "hand" => FlowPart::Hand,
+                        "guide" => FlowPart::Guide,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;
@@ -343,6 +359,10 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
             }
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    // Its steps are those of the tour, which is a program of its own.
+    if args.flow.is_some() && args.flow_part == FlowPart::Guide {
+        args.practice = Some(crate::guide::ALL.into());
     }
     if args.mode == Mode::Viewer && args.capture.is_some() {
         return Err("--capture needs --prototype".into());

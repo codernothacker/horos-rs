@@ -4,7 +4,8 @@
 use super::names::{Name, name};
 use super::table::Reveal;
 use super::work::Done;
-use super::{Answer, Browser, BrowserContext, PAGE, Request, dates, icons, split, words};
+use super::{Answer, Browser, BrowserContext, PAGE, Request, TOOLBAR, dates, icons, split, words};
+use crate::guide;
 use crate::look::{self, DIM, Glyph, INK, Size, WARN, Weight, widgets};
 use crate::roi::is_roi_series;
 use crate::tasks::{Bus, Message, Services};
@@ -276,6 +277,7 @@ impl Browser {
     /// The field that looks through everything.
     fn find_ui(&mut self, ui: &mut Ui, size: Size) {
         let rect = ui.max_rect();
+        guide::seen(ui, TOOLBAR, "search", rect);
         let height = rect.height();
         look::float(ui.painter(), rect, height / 2.0);
         let left = rect.left() + height * 0.4;
@@ -382,6 +384,7 @@ impl Browser {
         let list = inner(top, foot - 4.0);
         split::part(ui, list, "patient-rows", |ui| {
             let body = ui.max_rect();
+            guide::seen(ui, TOOLBAR, "rows", body);
             if let Some(error) = &self.error {
                 let title = "The study list cannot be read";
                 crate::theme::notice(ui, body, title, error, crate::theme::ERROR);
@@ -719,6 +722,7 @@ impl Browser {
             let import = ui.add_enabled_ui(ready, |ui| {
                 widgets::pill(ui, size, Some(Glyph::Import), "Import")
             });
+            guide::seen(ui, TOOLBAR, "import", import.inner.rect);
             Popup::menu(&import.inner)
                 .show(|ui| look::search::in_reach(ui, |ui| self.import_entries(ui, cx)));
         });
@@ -733,7 +737,9 @@ impl Browser {
         let layout = egui::Layout::left_to_right(egui::Align::Min);
         ui.allocate_ui_with_layout(space, layout, |ui| {
             let now = Some(cx.settings.view);
-            if let Some(view) = widgets::segments(ui, size, &options, now, |_| {}) {
+            let chosen = widgets::segments(ui, size, &options, now, |_| {});
+            guide::seen(ui, TOOLBAR, "view", ui.min_rect());
+            if let Some(view) = chosen {
                 cx.settings.view = view;
                 self.show_view(view);
                 cx.requests.push(Request::SaveSettings);
@@ -766,6 +772,10 @@ impl Browser {
             ui.close();
         }
         self.list_menu(ui, cx);
+        ui.separator();
+        if ui.button(guide::MENU).clicked() {
+            cx.requests.push(Request::Tour);
+        }
     }
 
     /// What can be done with the study on the page or with all that are selected.

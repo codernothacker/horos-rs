@@ -220,6 +220,10 @@ impl Drop for MoviePage {
 }
 
 impl MoviePage {
+    pub fn is_for_files(&self) -> bool {
+        matches!(self.purpose, Purpose::Images(_))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         number: u32,

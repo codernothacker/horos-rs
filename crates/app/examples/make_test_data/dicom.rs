@@ -112,6 +112,11 @@ fn glyph(letter: char) -> [&'static str; 5] {
 
 // The file format
 
+/// The Study Instance UID of a study with this number.
+pub fn study_uid(study: u32) -> String {
+    format!("2.25.301794261948172.{study}")
+}
+
 pub struct Dicom {
     fields: BTreeMap<(u16, u16), (&'static str, Vec<u8>)>,
     class: String,
@@ -128,7 +133,7 @@ impl Dicom {
         description: &str,
     ) -> Self {
         // UIDs made from a random number under 2.25.
-        let root = format!("2.25.301794261948172.{study}");
+        let root = study_uid(study);
         let uid = format!("{root}.{series}.{image}");
         Self {
             fields: BTreeMap::new(),

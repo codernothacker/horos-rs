@@ -445,7 +445,7 @@ impl Stage {
                                 between(ui);
                             }
                         }
-                        ui.push_id(item.what, |ui| match row(item.what) {
+                        let shown = |ui: &mut Ui| match row(item.what) {
                             Row::Opens(glyph) => {
                                 let on = open(ui.ctx(), self.id, first) == Some(item.what);
                                 let button = match named {
@@ -460,6 +460,9 @@ impl Stage {
                                 }
                             }
                             _ => draw(ui, item.what),
+                        };
+                        ui.push_id(item.what, |ui| {
+                            crate::guide::around(ui, name, item.key, shown)
                         });
                     }
                     named.map(|_| {
@@ -476,12 +479,15 @@ impl Stage {
                         ui.set_max_height((self.all.height() - 140.0).max(160.0));
                         ScrollArea::vertical().show(ui, |ui| {
                             if let Some(groups) = named {
-                                in_groups(ui, entries, groups, &kept, &mut draw);
+                                in_groups(ui, name, (entries, groups), &kept, &mut draw);
                             }
                             for entry in entries.iter().filter(|_| named.is_none()) {
                                 match entry {
                                     Entry::Item(item) => {
-                                        ui.push_id(item.what, |ui| draw(ui, item.what));
+                                        let draw = |ui: &mut Ui| draw(ui, item.what);
+                                        ui.push_id(item.what, |ui| {
+                                            crate::guide::around(ui, name, item.key, draw);
+                                        });
                                     }
                                     Entry::Space => {
                                         ui.separator();
@@ -495,6 +501,7 @@ impl Stage {
                             }
                         });
                     });
+                crate::guide::seen(ui, name, overflow::MORE, more.rect);
             });
         });
         let gap = if self.apart.is_some() { APART } else { 10.0 };
@@ -620,8 +627,8 @@ const NAMED_GAP: f32 = 2.0;
 /// with the names of the groups.
 fn in_groups<T: Copy + PartialEq + Hash + Debug>(
     ui: &mut Ui,
-    entries: &[Entry<T>],
-    groups: Groups,
+    bar: &'static str,
+    (entries, groups): (&[Entry<T>], Groups),
     kept: &[T],
     draw: &mut impl FnMut(&mut Ui, T),
 ) {
@@ -629,10 +636,12 @@ fn in_groups<T: Copy + PartialEq + Hash + Debug>(
     for in_dock in [false, true] {
         for at in (0..groups.len()).map(Some).chain([None]) {
             let of_group = entries.iter().filter_map(|e| match e {
-                Entry::Item(i) if group_of(groups, i.key) == at => Some(i.what),
+                Entry::Item(i) if group_of(groups, i.key) == at => Some((i.what, i.key)),
                 _ => None,
             });
-            let some: Vec<T> = of_group.filter(|w| kept.contains(w) == in_dock).collect();
+            let some: Vec<_> = of_group
+                .filter(|w| kept.contains(&w.0) == in_dock)
+                .collect();
             if some.is_empty() {
                 continue;
             }
@@ -643,8 +652,10 @@ fn in_groups<T: Copy + PartialEq + Hash + Debug>(
                 let name = egui::RichText::new(groups[at].0).font(text(SMALL, Weight::Semi));
                 ui.label(name.color(look::INK));
             }
-            for what in some {
-                ui.push_id(what, |ui| draw(ui, what));
+            for (what, key) in some {
+                ui.push_id(what, |ui| {
+                    crate::guide::around(ui, bar, key, |ui| draw(ui, what));
+                });
             }
         }
     }
