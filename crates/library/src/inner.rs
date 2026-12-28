@@ -145,10 +145,20 @@ enum Target {
     },
 }
 
-/// A file that is parsed and, unless indexed, copied.
+impl Target {
+    fn folder(&self) -> &'static str {
+        match self {
+            Self::Conflict { .. } => CONFLICTS,
+            Self::New | Self::Replace(_) => IMAGES,
+        }
+    }
+}
+
+/// A file that is parsed and, unless indexed, copied. The copy is not durable and not in its
+/// place yet, see `Inner::settle`.
 pub(crate) struct Prepared {
     pub source: PathBuf,
-    stamp: Stamp,
+    pub stamp: Stamp,
     file: Box<Parsed>,
     target: Target,
     mode: Mode,
@@ -188,7 +198,8 @@ pub(crate) enum Recorded {
 }
 
 /// Unless refused, the file is safely kept and its source may be deleted.
-pub(crate) type Outcome = Result<(Recorded, ImageId, StudyId), Refusal>;
+pub(crate) type Outcome = Result<Done, Refusal>;
+type Done = (Recorded, ImageId, StudyId);
 
 pub(crate) fn expect_study(db: &Connection, study: StudyId) -> Result<()> {
     let known: bool = db.query_row(
@@ -235,6 +246,8 @@ pub(crate) struct Inner {
     pub upgraded: Option<Upgraded>,
     pub fs: Box<dyn FileSystem>,
     ids: Mutex<Ids>,
+    /// Folders of files that were made, but whose names may not be durable yet.
+    new_shards: Mutex<BTreeSet<PathBuf>>,
     /// Sources being imported, so that the watch and the network receiver do
     /// not take the same file.
     claims: Mutex<HashSet<PathBuf>>,
@@ -404,6 +417,7 @@ impl Inner {
             upgraded,
             fs,
             ids: Mutex::default(),
+            new_shards: Mutex::default(),
             claims: Mutex::default(),
             held: Mutex::default(),
             comments: Mutex::default(),
@@ -829,8 +843,7 @@ impl Inner {
         }))
     }
 
-    /// Parse a file and copy it into place. It is not in the database yet,
-    /// only in the journal.
+    /// Parse a file and copy it. It is not in the database yet, only in the journal.
     pub fn prepare(&self, source: &Path, mode: Mode, min_free: u64) -> Result<Step, Refusal> {
         let file_error = |e: io::Error| Refusal::File(FileProblem::Io(e.kind()));
         let stamp = Stamp::of(source).map_err(file_error)?;
@@ -867,13 +880,9 @@ impl Inner {
             }
             None
         };
-        let folder = match target {
-            Target::Conflict { .. } => CONFLICTS,
-            _ => IMAGES,
-        };
         let id = self.take_id()?;
         let hash = match (&path, &target) {
-            (None, _) => self.copy_in(source, stamp, folder, id).map(Some),
+            (None, _) => self.copy_in(source, stamp, id).map(Some),
             // Indexing reads no more than the header, unless it has to.
             (Some(_), Target::Conflict { .. }) => {
                 content::hash(source).map(Some).map_err(file_error)
@@ -896,15 +905,9 @@ impl Inner {
     }
 
     /// Gives the hash.
-    fn copy_in(
-        &self,
-        source: &Path,
-        stamp: Stamp,
-        folder: &str,
-        id: FileId,
-    ) -> Result<Vec<u8>, Refusal> {
+    fn copy_in(&self, source: &Path, stamp: Stamp, id: FileId) -> Result<Vec<u8>, Refusal> {
         let temp = self.part_path(id);
-        let (size, hash) = self.fs.copy(source, &temp).map_err(|e| {
+        let (size, hash) = self.fs.begin_copy(source, &temp).map_err(|e| {
             if is_disk_full(&e) {
                 Refusal::Stop(Error::DiskFull)
             } else {
@@ -915,8 +918,32 @@ impl Inner {
             let _ = self.fs.remove(&temp);
             return Err(Refusal::File(FileProblem::Changed));
         }
-        self.move_in(&temp, folder, id)?;
         Ok(hash)
+    }
+
+    /// Bring the copies of prepared files into place and make them durable: first what is in
+    /// them, so that nothing in the folders is incomplete, and then their names. Doing it for
+    /// many together saves waiting for the disk. Gives for each whether it is in its place.
+    fn settle(&self, batch: &[Prepared]) -> Result<Vec<Result<()>>> {
+        let copied = batch.iter().filter(|item| item.path.is_none());
+        let parts: Vec<PathBuf> = copied.map(|item| self.part_path(item.id)).collect();
+        let action = "store a file";
+        if !parts.is_empty() {
+            self.fs.settle(&parts).map_err(Error::io(action))?;
+        }
+        let mut folders = BTreeSet::new();
+        let placed = batch.iter().map(|item| {
+            if item.path.is_none() {
+                let part = self.part_path(item.id);
+                folders.insert(self.place(&part, item.target.folder(), item.id)?);
+            }
+            Ok(())
+        });
+        let placed = placed.collect();
+        for folder in folders {
+            self.sync_shard(&folder).map_err(Error::io(action))?;
+        }
+        Ok(placed)
     }
 
     /// Copy a file of the library to another id. Gives size and hash.
@@ -928,21 +955,40 @@ impl Inner {
         Ok(copied)
     }
 
+    /// Bring a file that is durable into its place, durably.
     pub fn move_in(&self, from: &Path, kind: &str, id: FileId) -> Result<()> {
+        let folder = self.place(from, kind, id)?;
+        let synced = self.sync_shard(&folder);
+        synced.map_err(Error::io("store a file"))
+    }
+
+    fn sync_shard(&self, folder: &Path) -> io::Result<()> {
+        self.fs.sync_dir(folder)?;
+        let new = lock(&self.new_shards).contains(folder);
+        if let Some(parent) = folder.parent().filter(|_| new) {
+            self.fs.sync_dir(parent)?;
+            lock(&self.new_shards).remove(folder);
+        }
+        Ok(())
+    }
+
+    /// Gives the folder, for `sync_shard` after it.
+    fn place(&self, from: &Path, kind: &str, id: FileId) -> Result<PathBuf> {
         let folder = self.shard(kind, id);
         let store = |f: &dyn Fn() -> io::Result<()>| f().map_err(Error::io("store a file"));
         if !folder.is_dir() {
+            // First, so that others who find the folder know that it is new.
+            lock(&self.new_shards).insert(folder.clone());
             store(&|| self.fs.create_dir(&folder))?;
-            store(&|| self.fs.sync_dir(&self.root.join(kind)))?;
         }
         let to = self.stored_path(kind, id);
         // Numbers are not used again, so this cannot be. But if it were, it would be the
         // only copy of an image.
         if to.exists() {
-            return store(&|| Err(io::ErrorKind::AlreadyExists.into()));
+            store(&|| Err(io::ErrorKind::AlreadyExists.into()))?;
         }
         store(&|| self.fs.rename(from, &to))?;
-        store(&|| self.fs.sync_dir(&folder))
+        Ok(folder)
     }
 
     /// Write prepared files to the database in one transaction. A file whose
@@ -956,8 +1002,9 @@ impl Inner {
         let outcomes = result?.into_iter().zip(batch);
         Ok(outcomes
             .map(|(outcome, item)| match outcome {
-                Some(done) => Ok(done),
-                None => self.record_again(item),
+                Ok(Some(done)) => Ok(done),
+                Ok(None) => self.record_again(item),
+                Err(e) => Err(Refusal::Stop(e)),
             })
             .collect())
     }
@@ -972,20 +1019,26 @@ impl Inner {
             };
             let result = self.try_record(std::slice::from_ref(&again));
             self.release(again.id);
-            if let Some(Some(done)) = result?.pop() {
+            if let Some(done) = result?.pop().transpose()?.flatten() {
                 return Ok(done);
             }
         }
         Err(Refusal::File(FileProblem::Changed))
     }
 
-    /// `None` for those whose target has changed.
-    fn try_record(&self, batch: &[Prepared]) -> Result<Vec<Option<(Recorded, ImageId, StudyId)>>> {
+    /// `None` for those whose target has changed, and an error for those whose copy could not
+    /// be brought into place. The files are durable before anything says that they are there.
+    fn try_record(&self, batch: &[Prepared]) -> Result<Vec<Result<Option<Done>>>> {
+        let placed = self.settle(batch)?;
         let now = now();
-        self.write(|tx| {
+        let recorded = self.write(|tx| {
             let mut touched = Touched::default();
             let mut out = Vec::with_capacity(batch.len());
-            for item in batch {
+            for (item, placed) in batch.iter().zip(&placed) {
+                if placed.is_err() {
+                    out.push(None);
+                    continue;
+                }
                 let done = self.record_one(tx, item, now, &mut touched)?;
                 if done.is_some() {
                     tx.prepare_cached("DELETE FROM pending WHERE id = ?1")?
@@ -995,7 +1048,9 @@ impl Inner {
             }
             store::regroup(tx, &touched)?;
             Ok(out)
-        })
+        })?;
+        let all = placed.into_iter().zip(recorded);
+        Ok(all.map(|(placed, done)| placed.map(|()| done)).collect())
     }
 
     fn record_one(
@@ -1004,7 +1059,7 @@ impl Inner {
         item: &Prepared,
         now: UnixTime,
         touched: &mut Touched,
-    ) -> Result<Option<(Recorded, ImageId, StudyId)>> {
+    ) -> Result<Option<Done>> {
         let stored = Stored {
             file: item.id,
             path: item.path.as_deref(),
@@ -1073,16 +1128,22 @@ impl Inner {
         })
     }
 
-    /// Delete a source that is safely recorded, unless it has changed. When
-    /// that fails it is found to be a duplicate the next time.
-    pub fn remove_source(&self, source: &Path, stamp: Stamp) {
-        if Stamp::of(source).is_ok_and(|s| s == stamp) {
-            let _ = self.fs.remove(source);
+    /// Delete sources that are recorded, unless they have changed. When one stays it is found to
+    /// be a duplicate the next time. After an error all of them are still there.
+    pub fn remove_sources(&self, sources: &[(&Path, Stamp)]) -> Result<()> {
+        if sources.is_empty() {
+            return Ok(());
         }
-    }
-
-    pub fn finish_source(&self, item: &Prepared) {
-        self.remove_source(&item.source, item.stamp);
+        // On macOS a commit can still be in the cache of the disk only. This empties it; that it
+        // is this folder does not matter. Without the commit, the sweep would remove the copies.
+        let synced = self.fs.sync_dir(&self.root);
+        synced.map_err(Error::io("store the changes of the database"))?;
+        for (source, stamp) in sources {
+            if Stamp::of(source).is_ok_and(|s| s == *stamp) {
+                let _ = self.fs.remove(source);
+            }
+        }
+        Ok(())
     }
 
     /// Move a file out of the way. The row is written first; without its file
@@ -1136,6 +1197,16 @@ impl Inner {
         let db = lock(&self.db);
         db.pragma_update_and_check(None, "max_page_count", pages, |_| Ok(()))
             .unwrap();
+    }
+
+    /// Calls `seen` with the table and the id of each row that is added, before it is committed.
+    pub fn watch_rows(&self, mut seen: impl FnMut(&str, i64) + Send + 'static) {
+        let hook = move |action, _: &str, table: &str, id| {
+            if action == rusqlite::hooks::Action::SQLITE_INSERT {
+                seen(table, id);
+            }
+        };
+        lock(&self.db).update_hook(Some(hook)).unwrap();
     }
 }
 

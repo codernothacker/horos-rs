@@ -3,14 +3,23 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::content;
 
 pub(crate) trait FileSystem: Send + Sync {
-    /// Copy to a new file and flush it to the disk. Gives the size and the
-    /// hash, see `content.rs`.
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)>;
+    /// Copy to a new file and hand it to the disk, which may still have it in its cache only:
+    /// it is durable after [`FileSystem::settle`]. Gives the size and the hash, see
+    /// `content.rs`.
+    fn begin_copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)>;
+    /// Make files from `begin_copy` durable, all of them at once. They are on one volume.
+    fn settle(&self, files: &[PathBuf]) -> io::Result<()>;
+    /// A copy that is durable.
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+        let copied = self.begin_copy(from, to)?;
+        self.settle(&[to.to_owned()])?;
+        Ok(copied)
+    }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path) -> io::Result<()>;
     /// Make a folder and its parents.
@@ -26,7 +35,10 @@ pub(crate) struct RealFs;
 pub(crate) struct ReadOnly(pub Box<dyn FileSystem>);
 
 impl FileSystem for ReadOnly {
-    fn copy(&self, _: &Path, _: &Path) -> io::Result<(u64, Vec<u8>)> {
+    fn begin_copy(&self, _: &Path, _: &Path) -> io::Result<(u64, Vec<u8>)> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn settle(&self, _: &[PathBuf]) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
     fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
@@ -63,8 +75,23 @@ fn retry(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     f()
 }
 
+/// Write what the system has of the file to the disk.
+///
+/// `File::sync_all` also makes the disk empty its cache on macOS, which takes some milliseconds
+/// however little there is in it. Without that, one such call after many files is enough.
+#[cfg(target_os = "macos")]
+fn hand_over(file: &File) -> io::Result<()> {
+    Ok(rustix::fs::fsync(file)?)
+}
+
+/// There is no such difference in what the standard library offers elsewhere.
+#[cfg(not(target_os = "macos"))]
+fn hand_over(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 impl FileSystem for RealFs {
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+    fn begin_copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
         let mut hasher = content::Hasher::new(from)?;
         let mut source = File::open(from)?;
         // Not `fs::copy`, which would take over a read-only flag.
@@ -73,8 +100,22 @@ impl FileSystem for RealFs {
             hasher.update(bytes);
             target.write_all(bytes)
         })?;
-        target.sync_all()?;
+        hand_over(&target)?;
         Ok((size, hasher.finish()))
+    }
+
+    /// Empties the cache of the disk, which has all of them.
+    #[cfg(target_os = "macos")]
+    fn settle(&self, files: &[PathBuf]) -> io::Result<()> {
+        files
+            .last()
+            .map_or(Ok(()), |file| File::open(file)?.sync_all())
+    }
+
+    /// Each one is durable already, see `hand_over`.
+    #[cfg(not(target_os = "macos"))]
+    fn settle(&self, _: &[PathBuf]) -> io::Result<()> {
+        Ok(())
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {

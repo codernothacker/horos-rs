@@ -376,8 +376,11 @@ fn handle(shared: &Shared, found: Found) -> Message {
     let problem = match library.prepare(path, mode, min_free) {
         Ok(Step::Ready(item)) => return Message::Ready(item),
         Ok(Step::Duplicate { stamp, .. }) => {
-            if mode == Mode::Take && !shared.full.load(Ordering::SeqCst) {
-                library.remove_source(path, stamp);
+            if mode == Mode::Take
+                && !shared.full.load(Ordering::SeqCst)
+                && let Err(e) = library.remove_sources(&[(path, stamp)])
+            {
+                return Message::Stop(e);
             }
             return Message::Duplicate;
         }
@@ -494,9 +497,10 @@ fn commit(
     let recorded = shared.library.record(items)?;
     let mut stop = None;
     let mut new = Vec::new();
+    let mut done = Vec::new();
     for (item, result) in items.iter().zip(recorded) {
         let (outcome, image, study) = match result {
-            Ok(done) => done,
+            Ok(result) => result,
             Err(Refusal::File(problem)) => {
                 summary.failed += 1;
                 let path = item.source.clone();
@@ -528,9 +532,13 @@ fn commit(
                 });
             }
         }
-        if shared.limits.mode == Mode::Take && !shared.full.load(Ordering::SeqCst) {
-            shared.library.finish_source(item);
-        }
+        done.push((item.source.as_path(), item.stamp));
+    }
+    if shared.limits.mode == Mode::Take
+        && !shared.full.load(Ordering::SeqCst)
+        && let Err(e) = shared.library.remove_sources(&done)
+    {
+        stop = Some(e);
     }
     if !new.is_empty() {
         let _ = events.send(ImportEvent::Imported(new));
@@ -572,7 +580,7 @@ pub(crate) fn receive(library: &Inner, path: &Path) -> Result<Received> {
             study,
             stamp,
         }) => {
-            library.remove_source(&path, stamp);
+            library.remove_sources(&[(&path, stamp)])?;
             return Ok(Received::Duplicate { image, study });
         }
         Err(Refusal::Stop(e)) => return Err(e),
@@ -588,7 +596,7 @@ pub(crate) fn receive(library: &Inner, path: &Path) -> Result<Received> {
         Err(Refusal::Stop(e)) => return Err(e),
         Err(Refusal::File(problem)) => return unreadable(&path, problem),
     };
-    library.finish_source(&item);
+    library.remove_sources(&[(&item.source, item.stamp)])?;
     if outcome != Recorded::Imported {
         // A file may have taken the place of another. What cannot be removed
         // now stays in the journal.

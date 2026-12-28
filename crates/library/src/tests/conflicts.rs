@@ -611,10 +611,13 @@ impl FullFrom {
 }
 
 impl FileSystem for FullFrom {
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
-        self.write(|| RealFs.copy(from, to)).inspect_err(|_| {
+    fn begin_copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+        self.write(|| RealFs.begin_copy(from, to)).inspect_err(|_| {
             std::fs::write(to, "part").unwrap();
         })
+    }
+    fn settle(&self, files: &[PathBuf]) -> io::Result<()> {
+        self.write(|| RealFs.settle(files))
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.write(|| RealFs.rename(from, to))
