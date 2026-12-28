@@ -166,7 +166,8 @@ fn after_block(ray: Ray, j: i32, block: vec3i) -> i32 {
     // block at the end of the volume has no wall there.
     let side = f32(1u << params.block_shift);
     let ahead = ray.move_by > vec3f(0.0);
-    let more = select(block > vec3i(0), block + 1 < params.blocks, ahead);
+    // Not with `select`: OpenGL has none between truths.
+    let more = (ahead & (block + 1 < params.blocks)) | (!ahead & (block > vec3i(0)));
     let has_wall = more & (abs(ray.move_by) > vec3f(1e-7));
     let wall = select(vec3f(block) * side + 0.01, vec3f(block + 1) * side - 0.01, ahead);
     let speed = select(vec3f(1.0), ray.move_by, has_wall);

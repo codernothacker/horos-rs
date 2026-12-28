@@ -2350,6 +2350,7 @@ mod tests {
                 )
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(selects_of_truths(&module, &info), 0, "{name}");
 
                 let options = hlsl::Options {
                     shader_model: hlsl::ShaderModel::V5_1,
@@ -2392,6 +2393,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `select` between vectors of truths becomes a `mix` that OpenGL has only since 4.5. The
+    /// translation goes through all the same, and drivers refuse it: that of Parallels did.
+    fn selects_of_truths(module: &naga::Module, info: &naga::valid::ModuleInfo) -> usize {
+        let is_one = |f: &naga::Function, info: &naga::valid::FunctionInfo| {
+            let selects = f.expressions.iter().filter(|(at, e)| {
+                let inner = info[*at].ty.inner_with(&module.types);
+                let of_truths = matches!(inner, naga::TypeInner::Vector { scalar, .. }
+                    if scalar.kind == naga::ScalarKind::Bool);
+                of_truths && matches!(e, naga::Expression::Select { .. })
+            });
+            selects.count()
+        };
+        let functions = module.functions.iter().map(|(at, f)| is_one(f, &info[at]));
+        let entries = module.entry_points.iter().enumerate();
+        let entries = entries.map(|(i, e)| is_one(&e.function, info.get_entry_point(i)));
+        functions.chain(entries).sum()
     }
 
     /// The textures and buffers fit the smallest limits that this crate asks of an adapter.
