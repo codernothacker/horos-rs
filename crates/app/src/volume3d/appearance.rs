@@ -140,8 +140,12 @@ impl Scene {
     }
 
     pub(super) fn slab_box(&self) -> Option<CropBox> {
-        let (camera, body) = (self.camera(), &self.body);
-        self.slab()?.cut(&camera, body.center, body.radius)
+        self.slab_box_for(&self.camera())
+    }
+
+    pub(super) fn slab_box_for(&self, camera: &Camera) -> Option<CropBox> {
+        let body = &self.body;
+        self.slab()?.cut(camera, body.center, body.radius)
     }
 
     /// Why surfaces that are switched on are not in the picture.

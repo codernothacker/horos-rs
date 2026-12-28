@@ -4,6 +4,7 @@
 use super::crop::Crop;
 use super::curve::Curve;
 use super::endo;
+use super::key_pictures::KeyPictures;
 use super::scene::{Mode, Scene};
 use crate::mpr::look::SavedLook;
 use crate::tasks::Services;
@@ -16,6 +17,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use viewer_flight::file::{self, Kind, Place};
 use viewer_flight::{Between, Flight, Key, Pose, Step, Tube, TubeError, Way, find};
+use viewer_render::CropBox;
 use viewer_types::Vec3;
 
 const EXTENSION: &str = "flight";
@@ -26,10 +28,10 @@ const LINE: usize = 300;
 /// window and not to a key, as in Horos.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyState {
-    perspective: bool,
-    mode: Mode,
-    look: SavedLook,
-    curve: Curve,
+    pub(super) perspective: bool,
+    pub(super) mode: Mode,
+    pub(super) look: SavedLook,
+    pub(super) curve: Curve,
     crop: Crop,
 }
 
@@ -47,6 +49,11 @@ impl Between for KeyState {
 }
 
 impl KeyState {
+    /// `None` when it hides nothing.
+    pub(super) fn crop_box(&self, whole: &CropBox) -> Option<CropBox> {
+        self.crop.hides().then(|| self.crop.of(whole))
+    }
+
     fn is_usable(&self) -> bool {
         self.look.is_usable() && self.curve.is_usable() && self.crop.is_usable()
     }
@@ -102,6 +109,8 @@ pub struct Fly {
     finding: Option<Finding>,
     files: Option<Receiver<Option<Result<Filed, String>>>>,
     pub said: Option<Result<String, String>>,
+    /// Of the key positions.
+    pub small: KeyPictures,
 }
 
 impl Default for Fly {
@@ -120,6 +129,7 @@ impl Default for Fly {
             finding: None,
             files: None,
             said: None,
+            small: KeyPictures::default(),
         }
     }
 }
@@ -222,7 +232,10 @@ impl Scene {
         }
         self.eye.perspective = state.perspective || self.stereo.is_on();
         self.mode = state.mode;
-        self.look.restore(&state.look);
+        // Inside, only the planes have this window. It stays as the user has set it there.
+        if self.endo.is_none() || state.mode != Mode::Volume {
+            self.look.restore(&state.look);
+        }
         if self.curve != state.curve {
             self.curve = state.curve.clone();
             self.chosen = None;

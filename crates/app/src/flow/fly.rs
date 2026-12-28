@@ -51,11 +51,19 @@ pub fn steps() -> Steps {
         look("endoscopy-panel", INSIDE, |s| s.panel = Some(Panel::Fly)),
         equal("pixels-endoscopy", INSIDE, false),
         Box::new(Way("path-air", AIR_Y, 9.0)),
+        Box::new(Keys("key-pictures", |_| {})),
         look("in-the-bend", INSIDE, |s| {
             s.go_to_frame(s.fly.flight.count() / 2);
         }),
+        Box::new(Keys("key-pictures-in-the-bend", |_| {})),
+        Box::new(Twice("coronal-enlarged-1000", true)),
         size(1600.0),
+        Box::new(Pointer("value-in-the-coronal-plane")),
         size(2752.0),
+        Box::new(Pointer("value-in-the-coronal-plane-2752")),
+        Box::new(Twice("planes-alike-2752", false)),
+        size(1600.0),
+        Box::new(Pointer("value-in-a-small-plane")),
         size(1000.0),
         Box::new(Play(0)),
         Box::new(File),
@@ -102,6 +110,7 @@ pub fn steps() -> Steps {
             s.add_key();
             s.go_to_frame(30);
         }),
+        Box::new(OutsideKeys),
         Box::new(Film("fly-thru-rendering.mp4", OUTSIDE)),
         look("rendering-side-by-side", OUTSIDE, |s| {
             s.set_stereo(How::SideBySide);
@@ -263,6 +272,158 @@ impl Step for Way {
             _ if most > self.2 / 2.0 => Err(format!("it is {most:.1} mm from the middle")),
             _ => Ok(()),
         }
+    }
+}
+
+/// Changes something, and waits for the small pictures that can be seen.
+struct Keys(&'static str, Work);
+
+fn has_key_pictures(app: &mut App, tab: u32) -> Result<bool, String> {
+    Ok(scene(app, tab)?.fly.small.is_complete())
+}
+
+impl Step for Keys {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        (self.1)(scene(app, INSIDE)?);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(has_key_pictures(app, INSIDE)? && stage.settled(app))
+    }
+}
+
+/// The same for the flight around the volume.
+struct OutsideKeys;
+
+impl Step for OutsideKeys {
+    fn name(&self) -> String {
+        "rendering-key-pictures".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, _: &mut App, _: &egui::Context) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(has_key_pictures(app, OUTSIDE)? && stage.settled(app))
+    }
+}
+
+/// The middle of the coronal plane.
+fn coronal(app: &mut App) -> Result<egui::Rect, String> {
+    let place = scene(app, INSIDE)?.planes.places[1];
+    Ok(place.ok_or("no coronal plane")?.0)
+}
+
+/// A double click in the coronal plane. Both clicks are in one frame, as on a slow computer.
+struct Twice(&'static str, bool);
+
+impl Step for Twice {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<(), String> {
+        let pos = coronal(app)?.center() + vec2(9.0, 7.0);
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        events.extend(
+            [true, false, true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }),
+        );
+        super::send_events(ctx, events);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(scene(app, INSIDE)?.planes.is_enlarged() == self.1 && stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let (size, scene) = (coronal(app)?.size(), scene(app, INSIDE)?);
+        stage.note = Some(format!("the coronal plane has {size:?}"));
+        let middle = scene.fly.flight.pose(scene.fly.frame);
+        let stayed = scene.endo.map(|e| e.pose) == middle;
+        stayed.then_some(()).ok_or("the camera has moved".into())
+    }
+}
+
+/// The pointer stands still in the coronal plane, over the path.
+struct Pointer(&'static str);
+
+impl Step for Pointer {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<(), String> {
+        let at = coronal(app)?.center() + vec2(20.0, 20.0);
+        super::send_events(ctx, vec![egui::Event::PointerMoved(at)]);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.elapsed() > Duration::from_millis(400) && stage.settled(app))
     }
 }
 

@@ -133,6 +133,8 @@ const FIELDS: &[(&str, Group, &str)] = &[
     ("mpr.volume_toolbar", Look, "Toolbar of 3D windows"),
     ("volume3d.presets", Own, ""),
     ("volume3d.wheel", Listed, ""),
+    ("volume3d.planes.three", Look, "Width of the planes in endoscopy windows"),
+    ("volume3d.planes.large", Look, "Width of the planes in endoscopy windows"),
     ("print.rows", Listed, ""),
     ("print.columns", Listed, ""),
     ("print.landscape", Listed, ""),
@@ -311,6 +313,7 @@ fn tidy(settings: &mut Settings) {
     ] {
         *size = size.clamp(0.0, 10_000.0);
     }
+    settings.volume3d.planes.limit();
     for column in &mut settings.browser.columns {
         column.width = column.width.clamp(0.0, 10_000.0);
     }

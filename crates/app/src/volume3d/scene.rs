@@ -839,6 +839,7 @@ impl Scene {
         self.saving.logic();
         self.came_inside();
         self.fly_logic();
+        self.key_pictures_logic();
         if let Some(gfx) = gfx {
             self.film_logic(gfx);
         }

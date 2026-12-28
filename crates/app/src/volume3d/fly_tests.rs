@@ -408,6 +408,265 @@ fn nothing_covers_the_planes() {
     }
 }
 
+fn planes_of(p: &mut Program, tab: u32) -> [Rect; 3] {
+    let places = &scene(p, tab).planes.places;
+    places.each_ref().map(|p| p.unwrap().0)
+}
+
+fn click_twice(p: &mut Program, at: Pos2) {
+    p.hover_at(at);
+    p.step();
+    // Not a third click in a row.
+    p.run_steps(8);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            // In one frame, because the time between frames here is too long.
+            p.input_mut()
+                .events
+                .push(eframe::egui::Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+        }
+        p.step();
+    }
+    p.run_steps(3);
+}
+
+#[test]
+fn the_planes_say_what_is_seen_and_can_be_enlarged() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, Command::OpenEndoscopy);
+    p.set_size(vec2(1600.0, 940.0));
+    p.run_steps(3);
+    let window = |p: &mut Program| {
+        let s = scene(p, tab);
+        s.unit().window(s.look.window)
+    };
+    let has = |p: &Program, text: &str| {
+        let all = testing::texts(p, Rect::EVERYTHING);
+        all.iter().filter(|t| *t == text).count()
+    };
+    let now = window(&mut p);
+    assert_eq!(has(&p, &now), 3, "{now}");
+    // The value of the vessel, and where it is.
+    let vessel = data::middle(0.5, data::VESSEL_Y);
+    scene(&mut p, tab).move_camera(vessel);
+    p.run_steps(2);
+    let coronal = in_plane(&mut p, tab, 1, vessel);
+    p.hover_at(coronal);
+    p.run_steps(2);
+    let all = testing::texts(&p, Rect::EVERYTHING);
+    let value = all
+        .iter()
+        .find_map(|t| t.strip_suffix(" HU")?.parse::<f64>().ok());
+    assert!((value.expect("a value") - 380.0).abs() < 40.0, "{all:?}");
+    // Each has a scale, in the unit that the user has chosen.
+    let scales = |p: &Program, unit: &str| {
+        let all = testing::texts(p, Rect::EVERYTHING);
+        let is = |t: &&String| {
+            t.strip_suffix(unit)
+                .is_some_and(|n| n.parse::<f64>().is_ok())
+        };
+        all.iter().filter(is).count()
+    };
+    assert_eq!(scales(&p, " cm"), 3);
+    app(&mut p).with_features(|_, cx| cx.settings.program.length = crate::length::Unit::Mm);
+    p.run_steps(3);
+    assert_eq!((scales(&p, " cm"), scales(&p, " mm")), (0, 3));
+
+    // The window: a drag with Alt, with the tool, and with the other button.
+    let empty = coronal + vec2(40.0, 60.0);
+    let camera = eye(&mut p, tab);
+    for how in 0..3 {
+        let before = window(&mut p);
+        let button = match how {
+            2 => PointerButton::Secondary,
+            _ => PointerButton::Primary,
+        };
+        scene(&mut p, tab).tool = if how == 1 { Tool::Window } else { Tool::Turn };
+        if how == 0 {
+            p.event(eframe::egui::Event::ModifiersChanged(Modifiers::ALT));
+        }
+        drag(&mut p, button, empty, vec2(30.0, 20.0));
+        p.event(eframe::egui::Event::ModifiersChanged(Modifiers::NONE));
+        p.step();
+        let after = window(&mut p);
+        assert_ne!(before, after, "{how}");
+        assert_eq!(has(&p, &after), 3);
+        assert_eq!(eye(&mut p, tab), camera, "{how}");
+    }
+    scene(&mut p, tab).tool = Tool::Turn;
+    // A key position brings back the picture, and leaves the window of the planes alone.
+    let curve = scene(&mut p, tab).curve.clone();
+    scene(&mut p, tab).add_key();
+    scene(&mut p, tab).look.window.width = 777.0;
+    scene(&mut p, tab).go_to_key(0);
+    let s = scene(&mut p, tab);
+    assert_eq!((s.look.window.width, &s.curve), (777.0, &curve));
+
+    // A double click makes one large and does not move the camera, and another one ends that.
+    let alike = planes_of(&mut p, tab);
+    let camera = eye(&mut p, tab);
+    click_twice(&mut p, empty);
+    let large = planes_of(&mut p, tab);
+    assert_eq!(eye(&mut p, tab), camera);
+    let area = |r: Rect| r.width() * r.height();
+    assert!(area(large[1]) > 3.0 * area(alike[1]), "{alike:?} {large:?}");
+    assert!(large.iter().all(|r| r.width() > 100.0));
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        assert!(!large[a].intersects(large[b]), "{large:?}");
+    }
+    let now = window(&mut p);
+    assert_eq!(has(&p, &now), 1, "only in the large one");
+    let picture = scene(&mut p, tab).place;
+    assert!(picture[2] >= 330, "{picture:?}");
+    let there = large[1].center();
+    click_twice(&mut p, there);
+    assert_eq!(planes_of(&mut p, tab), alike);
+    assert_eq!(eye(&mut p, tab), camera);
+    // The same with a button, for the keyboard.
+    p.get_by_label("Enlarge the axial plane").click();
+    p.run_steps(3);
+    let large = planes_of(&mut p, tab);
+    assert!(area(large[0]) > 3.0 * area(alike[0]));
+    p.get_by_label("Show the three planes alike").click();
+    p.run_steps(3);
+    assert_eq!(planes_of(&mut p, tab), alike);
+    // Two clicks for an end of a path set only that one.
+    scene(&mut p, tab).fly.placing = Some(0);
+    click_twice(&mut p, empty);
+    let s = scene(&mut p, tab);
+    assert!(s.fly.ends[0].is_some() && s.fly.ends[1].is_none());
+    assert_eq!(planes_of(&mut p, tab), alike);
+}
+
+#[test]
+fn the_border_of_the_planes_stays_where_it_was_put() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, Command::OpenEndoscopy);
+    p.set_size(vec2(1600.0, 940.0));
+    p.run_steps(4);
+    let right = |p: &mut Program| {
+        let [x, _, w, _] = scene(p, tab).place;
+        (x + w) as f32
+    };
+    let kept = |p: &mut Program| {
+        let found = app(p).with_features(|_, cx| cx.settings.volume3d.planes);
+        found.unwrap()
+    };
+    let (usual, first) = (kept(&mut p), right(&mut p));
+    let border = p.get_by_label("Width of the three planes").rect().center();
+    drag(&mut p, PointerButton::Primary, border, vec2(-200.0, 0.0));
+    p.run_steps(3);
+    let moved = right(&mut p);
+    assert!((first - moved - 200.0).abs() < 3.0, "{first} {moved}");
+    assert_ne!(kept(&mut p), usual);
+    // What is written into the settings is what the next window begins with.
+    let text = serde_json::to_string(&kept(&mut p)).unwrap();
+    let again: planes::Shares = serde_json::from_str(&text).unwrap();
+    assert_eq!(again, kept(&mut p));
+    let next = open(&mut p, Command::OpenEndoscopy);
+    p.run_steps(3);
+    let [x, _, w, _] = scene(&mut p, next).place;
+    assert!(((x + w) as f32 - moved).abs() < 3.0);
+    // Older settings do not know it.
+    let old: Settings = serde_json::from_str("{\"wheel\":\"Zoom\"}").unwrap();
+    assert_eq!((old.planes, old.wheel), (usual, Wheel::Zoom));
+
+    // With the keyboard.
+    let before = {
+        let [x, _, w, _] = scene(&mut p, next).place;
+        x + w
+    };
+    p.get_by_label("Width of the three planes").focus();
+    p.run_steps(2);
+    let camera = eye(&mut p, next);
+    p.key_press(Key::ArrowRight);
+    p.run_steps(3);
+    let [x, _, w, _] = scene(&mut p, next).place;
+    assert!((x + w).abs_diff(before + 16) <= 2, "{before} {}", x + w);
+    assert_eq!(eye(&mut p, next), camera, "the arrow was for the border");
+    // It never leaves the picture without room, and a double click brings back the usual width.
+    let border = p.get_by_label("Width of the three planes").rect().center();
+    drag(&mut p, PointerButton::Primary, border, vec2(-1400.0, 0.0));
+    p.run_steps(3);
+    assert!(scene(&mut p, next).place[2] >= 330);
+    let border = p.get_by_label("Width of the three planes").rect().center();
+    click_twice(&mut p, border);
+    assert_eq!(kept(&mut p), usual);
+}
+
+#[test]
+fn each_key_position_has_its_picture() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, Command::OpenEndoscopy);
+    p.set_size(vec2(1600.0, 940.0));
+    let s = scene(&mut p, tab);
+    s.panel = Some(Panel::Fly);
+    for i in 0..70 {
+        s.move_camera(data::middle(f64::from(i) / 70.0, data::AIR_Y));
+        s.add_key();
+    }
+    let complete = |a: &App| {
+        let window = a.features.volume3d.window(tab).unwrap();
+        window.scene().unwrap().fly.small.is_complete()
+    };
+    p.run_steps(3);
+    until(&mut p, "the pictures of the last keys", complete);
+    let many = |p: &mut Program| scene(p, tab).fly.small.count();
+    let first = many(&mut p);
+    // Only those that are seen.
+    assert!((6..=16).contains(&first), "{first}");
+    // Nothing is made again when the user goes to one that has its picture.
+    p.get_by_label("Go to key position 69").click();
+    p.run_steps(3);
+    assert_eq!(scene(&mut p, tab).fly.chosen, Some(68));
+    assert!(complete(app(&mut p)));
+    // The list follows, and a long path takes no more than some memory.
+    for i in (0..70).step_by(6) {
+        scene(&mut p, tab).go_to_key(i);
+        p.run_steps(3);
+        until(&mut p, "the next pictures", complete);
+        assert!(many(&mut p) <= 48);
+    }
+    assert!(many(&mut p) > first);
+
+    // While something moves they wait.
+    scene(&mut p, tab).go_to_key(0);
+    p.run_steps(3);
+    until(&mut p, "the first pictures", complete);
+    let s = scene(&mut p, tab);
+    s.appearance.background = [1.0; 3];
+    s.fly.rate = 60.0;
+    s.play();
+    p.run_steps(3);
+    assert!(!complete(app(&mut p)));
+    let s = scene(&mut p, tab);
+    assert!(s.fly.is_playing());
+    s.fly.stop();
+    until(&mut p, "the pictures again", complete);
+    // Another curve belongs to the key.
+    let s = scene(&mut p, tab);
+    s.go_to_key(1);
+    let mut window = s.curve.window();
+    window.center += 100.0;
+    s.curve.set_window(window);
+    s.replace_key();
+    p.run_steps(2);
+    until(&mut p, "the picture of the changed key", complete);
+    // The panel is closed: nothing goes on.
+    scene(&mut p, tab).appearance.background = [0.0; 3];
+    scene(&mut p, tab).panel = None;
+    p.run_steps(3);
+    assert!(!scene(&mut p, tab).fly.small.is_waiting());
+}
+
 // With a graphics adapter
 
 fn window_of(a: &App, tab: u32) -> &Scene {
@@ -531,6 +790,72 @@ fn the_eyes_never_see_different_moments() {
     assert!(seen > 10, "it stands still: {seen}");
     until(&mut p, "both pictures again", settled);
     assert!(window_of(app(&mut p), tab).is_full());
+}
+
+/// The small pictures are those of the graphics device, only smaller.
+#[test]
+fn a_small_picture_looks_like_the_large_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    for (what, command) in [
+        ("inside", Command::OpenEndoscopy as fn(SeriesId) -> Command),
+        ("rendering", Command::OpenRendering),
+        ("projection", Command::OpenSeries),
+    ] {
+        let tab = open(&mut p, command);
+        let s = scene(&mut p, tab);
+        s.panel = Some(Panel::Fly);
+        if s.endo.is_none() {
+            s.turn([60.0, 30.0]);
+        }
+        s.add_key();
+        p.run_steps(3);
+        until(&mut p, "both pictures", |a| {
+            settled(a) && window_of(a, tab).fly.small.is_complete()
+        });
+        let (large, [w, h]) = super::tests::screen(&mut p, tab);
+        let small = scene(&mut p, tab).key_pixels(0);
+        let side = super::key_pictures::SIDE;
+        // The square of the large one around the point that is looked at, which is above its
+        // middle where controls cover the lower end. Each pixel is the mean of what is there.
+        let square = w.min(h) as usize;
+        let s = scene(&mut p, tab);
+        let focus = match &s.endo {
+            Some(_) => s.seen().focus,
+            None => s.key().pose.at,
+        };
+        let middle = s.seen().pixel_of([w, h], focus).unwrap().unwrap();
+        let corner = middle.map(|v| (v + 0.5 - square as f64 / 2.0).round());
+        let part = |n: usize| n * square / side..(n + 1) * square / side;
+        let (mut apart, mut least, mut most) = (0.0, 255.0f64, 0.0f64);
+        for y in 0..side {
+            for x in 0..side {
+                let mut sum = [0.0; 3];
+                let count = (part(x).len() * part(y).len()) as f64;
+                for (row, column) in part(y).flat_map(|r| part(x).map(move |c| (r, c))) {
+                    // Nothing is above and below the volume.
+                    let (x, y) = (corner[0] + column as f64, corner[1] + row as f64);
+                    if x < 0.0 || y < 0.0 || x >= f64::from(w) || y >= f64::from(h) {
+                        continue;
+                    }
+                    let i = 4 * (y as usize * w as usize + x as usize);
+                    for (sum, c) in sum.iter_mut().zip(&large[i..]) {
+                        *sum += f64::from(*c) / count;
+                    }
+                }
+                for (a, b) in sum.iter().zip(&small[3 * (y * side + x)..]) {
+                    apart += (a - f64::from(*b)).abs() / (3 * side * side) as f64;
+                }
+                (least, most) = (least.min(sum[0]), most.max(sum[0]));
+            }
+        }
+        println!("{what}: {apart:.1} of 255 apart, red from {least:.0} to {most:.0}");
+        assert!(most - least > 60.0, "{what}: there is nothing to see");
+        assert!(apart < 5.0, "{what}: {apart}");
+    }
 }
 
 #[test]

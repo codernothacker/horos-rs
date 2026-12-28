@@ -39,7 +39,7 @@ mod raw;
 mod selection;
 mod settings;
 mod side;
-mod split;
+pub mod split;
 mod table;
 #[cfg(test)]
 pub(crate) mod tests;
