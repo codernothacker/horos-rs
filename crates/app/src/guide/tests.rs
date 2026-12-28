@@ -221,3 +221,45 @@ fn a_control_is_marked_by_its_name() {
     // What is scrolled away cannot be used.
     assert_eq!(run(Some(target), 200.0).best(), None);
 }
+
+/// The first thing that a new user reads has room in every window.
+#[test]
+fn the_card_is_as_high_as_its_text() {
+    let ctx = Context::default();
+    ctx.set_fonts(crate::look::fonts());
+    ctx.enable_accesskit();
+    let buttons = Buttons {
+        left: MouseTool::Window,
+        right: MouseTool::Zoom,
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut g = guide(folder.path().join("viewer-tour.json"));
+    for stage in [Stage::Offer, Stage::End(0), Stage::End(4)] {
+        for width in [500.0, 700.0, 856.0, 1000.0, 2752.0] {
+            g.stage = stage;
+            let mut text = None;
+            // Panels know their size after the first one.
+            for _ in 0..2 {
+                let input = eframe::egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 700.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    g.card(ui, buttons);
+                });
+                output.textures_delta.clear();
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                let said = nodes.iter().find(|(_, n)| {
+                    let name = n.label().or_else(|| n.value());
+                    name.is_some_and(|n| n.starts_with("Tour: "))
+                });
+                text = said.and_then(|(_, n)| n.bounds());
+            }
+            let (text, card) = (text.unwrap(), card_place().unwrap());
+            assert!(
+                text.y1 as f32 <= card.bottom() - 9.0,
+                "{width}: {text:?} in {card:?}"
+            );
+        }
+    }
+}

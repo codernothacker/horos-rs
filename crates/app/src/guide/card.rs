@@ -135,7 +135,7 @@ impl Guide {
                 all.fold(0.0, f32::max) + line
             }
             Stage::Chapters => self.chapters_height(width),
-            _ => 66.0,
+            _ => height(ui, &self.lines(buttons), text),
         };
         let head = 20.0 + SPACE + 2.0 * ui.spacing().item_spacing.y;
         let under = if beside { 0.0 } else { size.control() + 10.0 };
@@ -218,10 +218,10 @@ impl Guide {
         });
     }
 
-    fn words(&self, ui: &mut Ui, buttons: Buttons) {
-        ui.spacing_mut().item_spacing.y = SPACE;
-        let mut lines = match self.stage {
-            Stage::Hidden | Stage::Chapters => return,
+    /// What it says now, apart from what depends on where a control is.
+    fn lines(&self, buttons: Buttons) -> Vec<Line> {
+        match self.stage {
+            Stage::Hidden | Stage::Chapters => Vec::new(),
             Stage::Offer => vec![
                 Line::title("New here?"),
                 Line::body(
@@ -237,7 +237,12 @@ impl Guide {
                 vec![Line::title("Well done"), Line::body(CHAPTERS[chapter].end)]
             }
             Stage::Step(chapter, step) => lines_of(&CHAPTERS[chapter].steps[step], buttons),
-        };
+        }
+    }
+
+    fn words(&self, ui: &mut Ui, buttons: Buttons) {
+        ui.spacing_mut().item_spacing.y = SPACE;
+        let mut lines = self.lines(buttons);
         if let Stage::Step(chapter, step) = self.stage {
             let more = if self.done.is_some() {
                 Some(Line::note("Done.", theme::ACCENT))
