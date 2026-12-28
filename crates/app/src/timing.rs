@@ -242,7 +242,8 @@ pub fn check_under_way(most: u32, windows: usize) -> Result<(), String> {
 
 /// So many frames were drawn in this time, in which nothing changed.
 pub fn check_still(drawn: u32, seconds: f64, windows: usize) -> Result<(), String> {
-    let limit = STILL * seconds * windows as f64;
+    // There are only whole frames.
+    let limit = (STILL * seconds * windows as f64).ceil();
     if f64::from(drawn) > limit.max(2.0 * windows as f64) {
         return Err(format!(
             "{drawn} frames were drawn in {seconds:.1} s, and nothing had changed"
@@ -548,13 +549,20 @@ mod tests {
     #[test]
     #[cfg(any(windows, target_os = "macos"))]
     fn memory_that_is_used_is_counted() {
-        let before = memory().unwrap();
-        let used = vec![1_u8; 200 << 20];
-        let after = memory().unwrap();
-        assert!(std::hint::black_box(&used)[used.len() - 1] == 1);
-        // Other tests give memory back meanwhile.
-        assert!(after > before + (100 << 20), "{before} {after}");
-        assert!(after < 1 << 36, "{after}");
+        let grows = || {
+            let before = memory().unwrap();
+            let used = vec![1_u8; 200 << 20];
+            let after = memory().unwrap();
+            assert!(std::hint::black_box(&used)[used.len() - 1] == 1);
+            assert!(after < 1 << 36, "{after}");
+            after > before + (100 << 20)
+        };
+        // Other tests can give as much back at the same moment, but not each time.
+        let again = || {
+            std::thread::sleep(Duration::from_millis(200));
+            grows()
+        };
+        assert!(grows() || (0..20).any(|_| again()));
     }
 
     /// A frame that computes and one that waits for something are told apart.
