@@ -105,6 +105,7 @@ pub enum Tool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Editor,
+    Presets,
     Surface,
     Fly,
     Measure,
@@ -113,8 +114,25 @@ pub enum Panel {
     Appearance,
     // Only icons.
     Crop,
-    Presets,
     Shading,
+}
+
+impl Panel {
+    /// At its top.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Editor => "CLUT Editor",
+            Self::Presets => "3D Presets",
+            Self::Surface => "Surface",
+            Self::Fly => "Fly Thru",
+            Self::Measure => "Measure",
+            Self::Bodies => "ROI Volumes",
+            Self::Phases => "4D Player",
+            Self::Appearance => "Appearance",
+            Self::Crop => "Crop",
+            Self::Shading => "Shading",
+        }
+    }
 }
 
 /// What the mouse holds.

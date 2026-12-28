@@ -65,6 +65,7 @@ mod turning;
 mod ui;
 mod window;
 
+pub use bar::NAME as DOCK;
 pub use bar::show_fusion;
 pub use crop::Side;
 pub use curve::Light;
@@ -73,7 +74,7 @@ pub use cuts::{Action, Cut};
 pub use fusion::Adding;
 pub use gpu::Wanted;
 pub use save::{Pixels, with_extension, write_beside, write_png};
-pub use scene::{Mode, Outline, Panel, Scene, Tool};
+pub use scene::{Chosen, Mode, Outline, Panel, Scene, Tool};
 pub use stereo::How;
 pub use turning::{Goal, Route, ask_file};
 pub use viewer_render::FULL;

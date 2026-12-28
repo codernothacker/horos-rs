@@ -8,7 +8,7 @@ use super::{Picture, Stage, Step};
 use crate::app::App;
 use crate::feature::{Command, FeatureTab, Kind, Request};
 use crate::mpr::Drag;
-use crate::volume3d::{Mode, Scene, Tool};
+use crate::volume3d::{Mode, Panel, Scene, Tool};
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2, vec2};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -340,19 +340,26 @@ pub fn steps() -> Steps {
             "presets-with-pictures",
             |_, _, ctx| {
                 // The button is to the left of the middle of the dock.
-                let mut frames = click(ctx.content_rect().center_bottom() + vec2(-122.0, -52.0));
+                let mut frames = click(ctx.content_rect().center_bottom() + vec2(-216.0, -52.0));
                 frames.extend(vec![Vec::new(); 6]);
                 Ok(frames)
             },
             |_, app| {
+                let panel = scene(app, TAB)?.panel;
+                is(panel == Some(Panel::Presets), "the presets are not open")?;
                 let there = scene(app, TAB)?.small.shown().iter().flatten().count();
                 is(there >= 30, &format!("{there} small pictures"))
             },
         ),
         hand(
             "presets-away",
-            |_, _, _| Ok(key(Key::Escape, Modifiers::NONE)),
-            |_, _| Ok(()),
+            |_, _, ctx| {
+                // The cross in the corner of the panel.
+                let mut frames = click(ctx.content_rect().left_top() + vec2(267.0, 60.0));
+                frames.push(Vec::new());
+                Ok(frames)
+            },
+            |_, app| is(scene(app, TAB)?.panel.is_none(), "the panel is still open"),
         ),
         hand(
             "wheel-turns",

@@ -7,8 +7,9 @@
 use super::curve::{Curve, Knot, Light, Stop, preset_name, presets};
 use crate::mpr::look::CLUTS;
 use crate::theme;
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    self, Color32, ColorImage, Context, FontId, Pos2, Rect, Response, Role, Sense, TextureHandle,
+    self, Color32, ColorImage, Context, Pos2, Rect, Response, Role, Sense, TextureHandle,
     TextureOptions, Ui, WidgetInfo, pos2,
 };
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -225,21 +226,21 @@ pub fn offered(hounsfield: bool, images: Window) -> Vec<Offered> {
     own.chain(theirs).collect()
 }
 
-const TILE: egui::Vec2 = egui::vec2(88.0, 108.0);
+/// The width of a preset, and of its picture.
+pub const TILE: f32 = 116.0;
+/// Two lines of a name.
+const NAME: f32 = 34.0;
 
 /// A button with the picture and the name, and a frame when it is `on`.
 pub fn tile(ui: &mut Ui, preset: &Offered, picture: Option<&TextureHandle>, on: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
+    let size = egui::vec2(TILE, TILE + NAME);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, preset.name));
     if response.hovered() || response.has_focus() {
         ui.painter()
-            .rect_filled(rect, theme::RADIUS, theme::PRESSED);
+            .rect_filled(rect.expand(3.0), theme::RADIUS, theme::PRESSED);
     }
-    let side = SIDE as f32;
-    let place = Rect::from_center_size(
-        pos2(rect.center().x, rect.top() + 4.0 + side / 2.0),
-        egui::Vec2::splat(side),
-    );
+    let place = rect.with_max_y(rect.top() + TILE);
     match picture {
         Some(picture) => {
             let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -255,20 +256,19 @@ pub fn tile(ui: &mut Ui, preset: &Offered, picture: Option<&TextureHandle>, on: 
         let outside = egui::StrokeKind::Outside;
         ui.painter().rect_stroke(place, 2.0, stroke, outside);
     }
-    let font = FontId::proportional(11.0);
-    let galley = ui
-        .painter()
-        .layout(preset.name.into(), font, theme::TEXT, TILE.x - 4.0);
-    let at = pos2(
-        rect.center().x - galley.size().x / 2.0,
-        place.bottom() + 3.0,
-    );
+    let font = theme::font(theme::BODY);
+    let mut words = LayoutJob::simple(preset.name.into(), font, theme::TEXT, TILE);
+    words.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(words);
+    let at = pos2(rect.center().x, place.bottom() + 2.0);
     ui.painter().galley(at, galley, theme::TEXT);
     response
 }
 
 /// Pixels of a small picture in each direction.
-pub const SIDE: usize = 72;
+const SIDE: usize = 116;
+/// So many steps are as long as the picture is wide.
+const STEPS: f64 = 72.0;
 /// Voxels of the copy in each direction, at most.
 const COARSE: usize = 96;
 
@@ -316,17 +316,26 @@ impl Coarse {
         }
     }
 
-    /// Of the nearest one. `None` outside.
+    /// Between the eight around it, so that no steps are seen. `None` outside.
     fn at(&self, voxel: Vec3) -> Option<f32> {
-        let mut at = [0; 3];
+        let (mut low, mut next, mut part) = ([0; 3], [0; 3], [0.0; 3]);
+        let mut along = 1;
         for i in 0..3 {
-            let n = ((voxel[i] + 0.5) / self.step[i]).floor();
+            let n = (voxel[i] + 0.5) / self.step[i];
             if !(0.0..self.dims[i] as f64).contains(&n) {
                 return None;
             }
-            at[i] = n as usize;
+            let from = (n - 0.5).clamp(0.0, (self.dims[i] - 1) as f64);
+            let index = from as usize;
+            (low[i], part[i]) = (index * along, (from - index as f64) as f32);
+            next[i] = if index + 1 < self.dims[i] { along } else { 0 };
+            along *= self.dims[i];
         }
-        Some(self.values[at[0] + self.dims[0] * (at[1] + self.dims[1] * at[2])])
+        let mix = |a: f32, b: f32, part: f32| a + (b - a) * part;
+        let row = |at: usize| mix(self.values[at], self.values[at + next[0]], part[0]);
+        let plane = |at: usize| mix(row(at), row(at + next[1]), part[1]);
+        let at = low[0] + low[1] + low[2];
+        Some(mix(plane(at), plane(at + next[2]), part[2]))
     }
 }
 
@@ -342,7 +351,7 @@ fn picture(volume: &Coarse, grid: &Grid, of: &Offered) -> Option<Vec<u8>> {
     let deep = corners.iter().map(|c| (c[1] - center[1]).abs());
     let deep = deep.fold(0.0, f64::max);
     let pixel = 2.0 * radius / SIDE as f64;
-    let step = pixel.min(2.0 * deep.max(pixel) / 24.0);
+    let step = (2.0 * radius / STEPS).min(2.0 * deep.max(pixel) / 24.0);
     let steps = (2.0 * deep / step).ceil() as usize;
     // Of the voxels at these ways in patient space.
     let ways =

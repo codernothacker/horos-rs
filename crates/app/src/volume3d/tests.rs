@@ -15,7 +15,7 @@ use crate::mpr::look::Look;
 use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
 use dicom_dictionary_std::tags;
 use eframe::egui::accesskit::Toggled;
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use make_test_data::volume3d as data;
 use std::path::Path;
@@ -100,6 +100,26 @@ pub fn click(p: &mut Program, label: &str) {
     p.get_by_label(label).click();
     // The dock may have got other tools, and is in the middle again one picture later.
     p.run_steps(4);
+}
+
+const PRESETS: &str = "3D Presets: opacity and colours for tissues, with small pictures";
+
+/// Opens the panel with the presets, if it is not there yet.
+pub fn open_presets(p: &mut Program, tab: u32) {
+    if scene(p, tab).panel != Some(Panel::Presets) {
+        tool(p, PRESETS);
+    }
+    p.run_steps(4);
+    assert_eq!(scene(p, tab).panel, Some(Panel::Presets));
+}
+
+/// Clicks a preset in the panel, which stays open.
+pub fn preset(p: &mut Program, tab: u32, name: &str) {
+    open_presets(p, tab);
+    p.get_by_label(name).scroll_to_me();
+    p.run_steps(8);
+    click(p, name);
+    assert_eq!(scene(p, tab).panel, Some(Panel::Presets));
 }
 
 #[test]
@@ -266,7 +286,7 @@ fn the_curve_and_the_crop_box_follow_the_mouse() {
     click(&mut p, "Remove this point (Delete)");
     let s = scene(&mut p, tab);
     assert_eq!((s.curve.opacity(), s.chosen), (old.opacity(), None));
-    choose(&mut p, "3D Presets", "Skin");
+    preset(&mut p, tab, "Skin");
     assert_ne!(scene(&mut p, tab).curve, old);
     tool(&mut p, "Window Level (W, or hold Alt)");
     choose(&mut p, "CLUT", "Hot");
@@ -1191,9 +1211,7 @@ fn presets_of_the_user_are_kept() {
     s.curve.drag(40.0, 25.0);
     s.curve.add_opacity(0.41);
     let mine = s.curve.clone();
-    testing::open_menu(&mut p, "3D Presets");
-    // The menu takes its place with a known height.
-    p.step();
+    open_presets(&mut p, tab);
     p.get_by_label("Save as preset…").click();
     p.run_steps(3);
     p.event(Event::Text("Thin bone".into()));
@@ -1211,15 +1229,15 @@ fn presets_of_the_user_are_kept() {
     let again = crate::settings::Settings::load(&library).volume3d.presets;
     assert_eq!(again.len(), 1);
 
-    choose(&mut p, "3D Presets", "Skin");
+    preset(&mut p, tab, "Skin");
     assert_eq!(scene(&mut p, tab).curve.name, "Skin");
-    choose(&mut p, "3D Presets", "Thin bone");
+    preset(&mut p, tab, "Thin bone");
     let mut theirs = mine;
     theirs.name = "Thin bone".into();
     assert_eq!(scene(&mut p, tab).curve, theirs);
     // The same name replaces it.
     scene(&mut p, tab).naming = Some("Thin bone".into());
-    choose(&mut p, "3D Presets", "Replace");
+    preset(&mut p, tab, "Replace");
     let own = |p: &mut Program| {
         let own = app(p).with_features(|_, cx| cx.settings.volume3d.presets.len());
         own.unwrap()
@@ -1301,23 +1319,15 @@ fn the_preset_in_use_is_marked() {
     tool(&mut p, "Mode");
     click(&mut p, "VR");
     let marked = |p: &mut Program| {
-        testing::open_menu(p, "3D Presets");
-        p.run_steps(3);
+        open_presets(p, tab);
         let names = ["Muscles, vessels, bone", "Bone", "Skin"];
-        let on = names.map(|n| {
+        names.map(|n| {
             let node = p.get_by_label(n).accesskit_node();
             node.toggled() == Some(Toggled::True)
-        });
-        for _ in 0..3 {
-            if eframe::egui::Popup::is_any_open(&p.ctx) {
-                p.key_press(Key::Escape);
-                p.run_steps(3);
-            }
-        }
-        on
+        })
     };
     assert_eq!(marked(&mut p), [true, false, false]);
-    choose(&mut p, "3D Presets", "Skin");
+    preset(&mut p, tab, "Skin");
     scene(&mut p, tab).drag_window(20.0, 5.0);
     assert_eq!(marked(&mut p), [false, false, true]);
     // It is there for the next time too.
@@ -2601,4 +2611,185 @@ fn a_series_is_as_it_was_left() {
     let kept = folder.path().join("library/3d-kept");
     let files = std::fs::read_dir(&kept).map_or(0, |f| f.count());
     assert_eq!(files, 0, "nothing was changed, so nothing is kept");
+}
+
+fn picture_and_dock(p: &mut Program, tab: u32) -> (Rect, Rect) {
+    let id = crate::toolbar::floating::id(super::bar::NAME, tab);
+    let dock = p.ctx.memory(|m| m.area_rect(id.with("dock")));
+    let [x, y, w, h] = scene(p, tab).place.map(|n| n as f32);
+    let picture = Rect::from_min_size(pos2(x, y), vec2(w, h));
+    (picture, dock.expect("a dock"))
+}
+
+/// The tools have names, and are in the window with what is not rare.
+#[test]
+fn the_tools_have_room_for_their_names() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    scene(&mut p, tab).mode = Mode::Volume;
+    let rare = ["Stereo", "Text on images", "Surface:", "Perspective:"];
+    for (wide, high, control) in [
+        (500.0, 640.0, 40.0),
+        (1000.0, 700.0, 40.0),
+        (1600.0, 960.0, 52.0),
+        (2752.0, 1100.0, 52.0),
+    ] {
+        p.set_size(vec2(wide, high));
+        p.run_steps(8);
+        let (picture, dock) = picture_and_dock(&mut p, tab);
+        assert!(picture.contains_rect(dock), "{wide}: {dock:?}");
+        // As high as without the names.
+        assert!((dock.height() - control - 20.0).abs() < 1.0, "{dock:?}");
+        let more = p.get_by_label(crate::overflow::MORE).rect();
+        assert!(dock.contains_rect(more), "{wide}: {more:?}");
+        // The names have room: nothing lies over what is beside it.
+        let nodes = p.query_all_by_role(eframe::egui::accesskit::Role::Button);
+        let mut buttons: Vec<Rect> = nodes.map(|n| n.rect()).collect();
+        buttons.retain(|r| dock.contains_rect(*r));
+        buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert!(buttons.windows(2).all(|b| b[0].right() <= b[1].left()));
+        assert!(buttons.len() >= 8, "{wide}: {}", buttons.len());
+        let shown = |p: &Program, name: &str| {
+            let mut all = p.query_all_by_role(eframe::egui::accesskit::Role::Button);
+            all.any(|n| {
+                let label = n.accesskit_node().label().unwrap_or_default();
+                label.starts_with(name)
+            })
+        };
+        for name in rare {
+            assert_eq!(shown(&p, name), wide > 2000.0, "{wide}: {name}");
+        }
+        for name in ["Mode", "3D Presets", "Reset", "View as at the start"] {
+            let known = shown(&p, name) || name == "Reset" || wide < 600.0;
+            assert!(known, "{wide}: {name}");
+        }
+    }
+    // What is not in the dock comes first in the menu, below the names of the groups.
+    p.set_size(vec2(1000.0, 700.0));
+    p.run_steps(8);
+    p.get_by_label(crate::overflow::MORE).click();
+    p.run_steps(6);
+    let top = |p: &Program, name: &str| p.get_by_label(name).rect().top();
+    let surface = "Surface: triangles for other programs, as STL or OBJ";
+    assert!(top(&p, "Save") < top(&p, surface));
+    assert!(top(&p, surface) < top(&p, "Mouse"));
+    p.key_press(Key::Escape);
+    p.run_steps(4);
+    // A rare one that is in use is in the dock.
+    scene(&mut p, tab).panel = Some(Panel::Surface);
+    p.run_steps(6);
+    assert!(p.query_by_label(surface).is_some());
+    // And its panel can be closed without it.
+    click(&mut p, "Close the panel");
+    assert_eq!(scene(&mut p, tab).panel, None);
+}
+
+/// What is chosen among the presets is seen at once: they are beside the picture.
+#[test]
+fn the_presets_are_beside_the_picture() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    scene(&mut p, tab).mode = Mode::Volume;
+    for (wide, high) in [(1000.0, 700.0), (1600.0, 960.0), (2752.0, 1100.0)] {
+        p.set_size(vec2(wide, high));
+        open_presets(&mut p, tab);
+        let (picture, _) = picture_and_dock(&mut p, tab);
+        let bone = p.get_by_label("Bone").rect();
+        assert!((110.0..=120.0).contains(&bone.width()), "{bone:?}");
+        assert!(bone.right() < picture.left(), "{wide}: {picture:?}");
+        assert!(picture.width() > 0.65 * wide, "{wide}: {picture:?}");
+    }
+    preset(&mut p, tab, "Skin");
+    preset(&mut p, tab, "Bone");
+    assert_eq!(scene(&mut p, tab).curve.name, "Bone");
+    // There are none for a projection.
+    scene(&mut p, tab).mode = Mode::Mip;
+    p.run_steps(4);
+    assert!(p.query_by_label("Skin").is_none());
+}
+
+/// Below the picture with all of the width, or in the panel at the side.
+#[test]
+fn the_curve_has_the_width_of_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    scene(&mut p, tab).mode = Mode::Volume;
+    for (wide, high) in [(1000.0, 700.0), (1600.0, 960.0), (2752.0, 1100.0)] {
+        p.set_size(vec2(wide, high));
+        scene(&mut p, tab).panel = None;
+        p.run_steps(8);
+        let alone = picture_and_dock(&mut p, tab).0.height();
+        scene(&mut p, tab).panel = Some(Panel::Editor);
+        p.run_steps(8);
+        let field = p.get_by_label("Opacity curve").rect();
+        let (picture, dock) = picture_and_dock(&mut p, tab);
+        assert!(field.width() > 0.65 * wide, "{wide}: {field:?}");
+        assert!(field.top() > picture.bottom() && dock.bottom() <= picture.bottom());
+        assert!(picture.height() > 0.6 * alone, "{high}: {picture:?}");
+    }
+    // Nothing but a drag changes its height, however often it is opened.
+    let height = |p: &mut Program| {
+        let height = app(p).with_features(|_, cx| cx.settings.mpr.editor_height);
+        height.unwrap()
+    };
+    assert_eq!(
+        height(&mut p),
+        crate::mpr::Settings::default().editor_height
+    );
+    // It has a handle, which can be dragged.
+    let before = p.get_by_label("Opacity curve").rect();
+    let (picture, _) = picture_and_dock(&mut p, tab);
+    let edge = pos2(picture.center().x, picture.bottom() + 8.0);
+    drag(&mut p, PointerButton::Primary, edge, vec2(0.0, -120.0));
+    p.run_steps(6);
+    let field = p.get_by_label("Opacity curve").rect();
+    assert!(
+        field.height() > before.height() + 60.0,
+        "{field:?} {before:?}"
+    );
+
+    assert!(height(&mut p) > 270.0);
+
+    // Without a mouse: from point to point, and the arrows move it.
+    let old = scene(&mut p, tab).curve.clone();
+    click(&mut p, "Next point");
+    click(&mut p, "Next point");
+    assert_eq!(scene(&mut p, tab).chosen, Some(Chosen::Opacity(1)));
+    p.get_by_label("Opacity curve").focus();
+    p.run_steps(2);
+    p.key_press(Key::ArrowRight);
+    p.run_steps(2);
+    p.key_press(Key::ArrowUp);
+    p.run_steps(2);
+    let s = scene(&mut p, tab);
+    let (was, is) = (old.opacity()[1], s.curve.opacity()[1]);
+    assert!(is.at > was.at && is.opacity > was.opacity, "{was:?} {is:?}");
+    let node = p.get_by_label("Opacity curve");
+    let text = node.accesskit_node().value().unwrap_or_default();
+    assert!(
+        text.starts_with("Point 2 of ") && text.contains("HU"),
+        "{text}"
+    );
+    let focus = p.ctx.memory(|m| m.focused()).expect("the curve");
+    p.ctx.memory_mut(|m| m.surrender_focus(focus));
+    p.run_steps(2);
+    click(&mut p, "Add");
+    let s = scene(&mut p, tab);
+    assert_eq!(s.curve.opacity().len(), old.opacity().len() + 1);
+    assert_eq!(s.chosen, Some(Chosen::Opacity(2)));
+
+    click(&mut p, "Move to the side");
+    p.run_steps(4);
+    let (picture, _) = picture_and_dock(&mut p, tab);
+    let field = p.get_by_label("Opacity curve").rect();
+    assert!(field.right() < picture.left() && field.height() > 180.0);
+    click(&mut p, "Wide, below the picture");
+    p.run_steps(4);
+    let (picture, _) = picture_and_dock(&mut p, tab);
+    assert!(p.get_by_label("Opacity curve").rect().top() > picture.bottom());
+    click(&mut p, "Close the panel");
+    assert!(p.query_by_label("Opacity curve").is_none());
 }

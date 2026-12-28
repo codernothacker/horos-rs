@@ -8,7 +8,7 @@ use super::scene::{SavedScene, Tool};
 use super::tests::{compare, gfx, open, program, scene, settled};
 use super::*;
 use crate::testing::make_test_data::volume3d::CUBE;
-use crate::testing::{self, Program, app, until};
+use crate::testing::{Program, app, until};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role, vec2};
 use egui_kittest::kittest::Queryable;
 use viewer_render::ViewFrom;
@@ -296,7 +296,7 @@ fn a_ready_made_look_sets_everything() {
     let tab = open(&mut p, 4000, "Straight");
     scene(&mut p, tab).mode = Mode::Volume;
     drawn(&mut p);
-    testing::open_menu(&mut p, "3D Presets");
+    super::tests::open_presets(&mut p, tab);
     let all = |p: &mut Program| scene(p, tab).small.shown().len() >= 5 + 29;
     let begun = std::time::Instant::now();
     while !all(&mut p) {
@@ -319,7 +319,7 @@ fn a_ready_made_look_sets_everything() {
         compare(&mut p, tab, "Pencil");
     }
 
-    testing::open_menu(&mut p, "3D Presets");
+    super::tests::open_presets(&mut p, tab);
     p.get_by_label("Black & White").scroll_to_me();
     p.run_steps(8);
     p.get_by_label("Black & White").click();

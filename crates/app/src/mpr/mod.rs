@@ -72,6 +72,10 @@ pub struct Settings {
     pub curved_toolbar: crate::toolbar::Look,
     /// Of the 3D window.
     pub volume_toolbar: crate::toolbar::Look,
+    /// The CLUT editor of the 3D window is in the panel at the side, and not below the picture.
+    pub editor_at_side: bool,
+    /// Of the editor below the picture, in points.
+    pub editor_height: f32,
 }
 
 impl Default for Settings {
@@ -86,6 +90,8 @@ impl Default for Settings {
             toolbar: Default::default(),
             curved_toolbar: Default::default(),
             volume_toolbar: Default::default(),
+            editor_at_side: false,
+            editor_height: 210.0,
         }
     }
 }

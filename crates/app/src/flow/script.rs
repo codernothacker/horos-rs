@@ -14,7 +14,7 @@ use crate::app::App;
 use crate::feature::{Command as Ask, FeatureTab, Kind, Request};
 use crate::mpr;
 use crate::viewer::{Content, StudyView, Tile, ViewId};
-use crate::volume3d::{Mode, Tool as Tool3d};
+use crate::volume3d::{Mode, Panel, Tool as Tool3d};
 use eframe::egui;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -125,6 +125,9 @@ enum Do {
         /// Clicks here with the tool that removes what is connected, for example bone, and
         /// has at least this value.
         remove: Option<([f64; 3], f64)>,
+        /// The panel that is open: `presets` or `editor`.
+        #[serde(default)]
+        panel: Option<String>,
     },
     /// The mouse, the wheel and keys, as a person uses them, on the first image of a tile.
     Hand {
@@ -653,7 +656,11 @@ impl Work {
 
     fn set_camera(&self, app: &mut App) -> Result<(), String> {
         let Do::Volume {
-            mode, from, window, ..
+            mode,
+            from,
+            window,
+            panel,
+            ..
         } = &self.entry.action
         else {
             return Ok(());
@@ -678,6 +685,12 @@ impl Work {
                 _ => scene.look.window = window,
             }
         }
+        scene.panel = match panel.as_deref() {
+            None => None,
+            Some("presets") => Some(Panel::Presets),
+            Some("editor") => Some(Panel::Editor),
+            Some(other) => return Err(format!("unknown panel {other}")),
+        };
         Ok(())
     }
 
