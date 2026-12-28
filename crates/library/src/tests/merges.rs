@@ -232,6 +232,7 @@ fn what_is_found() {
     let same = t.library.studies_of_patient(a).unwrap();
     assert_eq!(same.iter().map(|s| s.id).collect::<Vec<_>>(), [a]);
     assert!(t.library.earlier_studies(a, 9).unwrap().is_empty());
+    assert!(t.library.other_studies(a, 9).unwrap().is_empty());
 }
 
 #[test]

@@ -580,7 +580,7 @@ fn screen(ctx: &egui::Context) -> Result<egui::Vec2, String> {
 /// Another width of the window, or that of before. The screen of the machine is not as wide as
 /// the widest, so everything is made smaller there instead.
 /// With the panel for the 3D position, if that is wanted.
-struct Width(Option<f32>, bool, u32);
+pub(super) struct Width(pub Option<f32>, pub bool, pub u32);
 
 impl Step for Width {
     fn resizes(&self) -> bool {

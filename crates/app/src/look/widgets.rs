@@ -26,7 +26,22 @@ pub fn tip(response: Response, words: &str, keys: &str) -> Response {
     })
 }
 
-fn focus(ui: &Ui, response: &Response, rect: Rect, round: f32) {
+/// Up to so many lines of words, that end in "…" when they do not fit.
+pub fn lines(
+    ui: &Ui,
+    words: &str,
+    size: f32,
+    weight: Weight,
+    color: Color32,
+    width: f32,
+    rows: usize,
+) -> Arc<Galley> {
+    let mut job = egui::text::LayoutJob::simple(words.to_owned(), text(size, weight), color, width);
+    job.wrap.max_rows = rows;
+    ui.painter().layout_job(job)
+}
+
+pub fn focus(ui: &Ui, response: &Response, rect: Rect, round: f32) {
     if response.has_focus() {
         let line = Stroke::new(2.0, INK);
         ui.painter()
@@ -305,6 +320,20 @@ pub fn thumbnail(
     let enabled = ui.is_enabled();
     let on = frame.is_some();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
+    framed(ui, &response, rect, texture, frame, instead);
+    response
+}
+
+/// The same as a part of something larger that is clicked.
+pub fn framed(
+    ui: &Ui,
+    response: &Response,
+    rect: Rect,
+    texture: Option<&TextureHandle>,
+    frame: Option<Color32>,
+    instead: &str,
+) {
+    let side = rect.width();
     picture(ui, rect, texture, instead);
     let round = radius(side * ROUND);
     let (width, color) = match frame {
@@ -314,8 +343,7 @@ pub fn thumbnail(
     };
     ui.painter()
         .rect_stroke(rect, round, Stroke::new(width, color), StrokeKind::Outside);
-    focus(ui, &response, rect, side * ROUND);
-    response
+    focus(ui, response, rect, side * ROUND);
 }
 
 /// A small picture that fills a square with round corners.

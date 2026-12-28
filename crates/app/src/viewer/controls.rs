@@ -7,7 +7,7 @@ use super::settings::{Annotations, Settings};
 use super::toolbar::{DOCK, InDock};
 use super::true_size::PIXEL_BY_PIXEL;
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
-use crate::browser::series_thumbnail;
+use crate::browser::{Card, series_thumbnail};
 use crate::keys;
 use crate::look::widgets::{self, plain, round, segment};
 use crate::look::{self, DIM, Glyph, INK, SMALL, Size, Weight, text};
@@ -624,30 +624,44 @@ impl StudyView {
         }
     }
 
-    /// The series of the study, those on the screen with a frame in its colour.
+    /// The series of the study, those on the screen with a frame in its colour, and below them
+    /// the other studies of the patient.
     fn thumbnails(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
         const SPACE: f32 = 12.0;
+        /// Around the list, on its ground.
+        const MARGIN: f32 = 4.0;
+        self.follow_others(ui.ctx(), cx);
         let (edge, side) = (stage.size.edge(), stage.size.thumbnail());
-        let count = self.series.len() as f32;
-        let whole = count * (side + SPACE) - SPACE;
+        let width = stage.size.series();
         let room = stage.free(stage.all).y_range().shrink(6.0);
-        let height = whole.min(room.span()).max(side);
-        let top = room.center() - height / 2.0;
-        let at = pos2(stage.all.left() + edge - 4.0, top - 4.0);
+        // From the top, so that nothing moves when a study is unfolded.
+        let images = stage.all.left() + edge + side + edge / 2.0;
+        let at = pos2(images - edge / 6.0 - width - 2.0 * MARGIN, room.min);
         let mut float = self.float("series", at, Align2::LEFT_TOP);
         float.faded = self.draws(ui);
         let color = look::of_study(cx.place);
+        let height = (room.span() - 2.0 * MARGIN).max(side);
         let mut open = None;
-        float.show(ui, |ui| {
+        let ground = |ui: &mut Ui, content: &mut dyn FnMut(&mut Ui)| {
+            let ground = ui.painter().add(egui::Shape::Noop);
+            let frame = egui::Frame::new().inner_margin(Margin::same(MARGIN as i8));
+            let shown = frame.show(ui, content);
+            let shape = look::shape(ui.ctx(), shown.response.rect, 16.0);
+            ui.painter().set(ground, shape);
+        };
+        let mut content = |ui: &mut Ui| {
             ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-            ui.set_width(side + 8.0);
+            ui.set_width(width);
+            let below = self.others.bar_height();
             let list = ScrollArea::vertical()
-                .max_height(height + 8.0)
-                .min_scrolled_height(height + 8.0)
-                .auto_shrink(false);
-            list.show(ui, |ui| {
+                .max_height(height - below)
+                .min_scrolled_height(height - below)
+                .auto_shrink([false, true]);
+            let shown = list.show(ui, |ui| {
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space(4.0);
+                // For the frame of the first one.
+                ui.add_space(3.0);
                 ui.spacing_mut().item_spacing.y = SPACE;
                 for s in &self.series {
                     let is_it = |t: &Tile| t.series() == Some(s.id);
@@ -657,12 +671,13 @@ impl StudyView {
                         _ => self.tiles.iter().position(is_it),
                     };
                     let on = on.filter(|i| self.is_visible(*i));
-                    let frame = on.map(|_| color);
-                    let row = ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        series_thumbnail(ui, s, side, frame, cx.thumbnails)
-                    });
-                    let response = row.inner;
+                    let card = Card {
+                        width,
+                        side,
+                        frame: on.map(|_| color),
+                        of: None,
+                    };
+                    let (response, picture) = series_thumbnail(ui, s, card, cx.thumbnails);
                     #[cfg(test)]
                     if on == Some(self.active) {
                         self.seen_thumbnail = Some((ui.clip_rect(), response.rect));
@@ -676,7 +691,7 @@ impl StudyView {
                         ui.scroll_to_rect_animation(around, None, at_once);
                     }
                     if let Some(tile) = on {
-                        tile_mark(ui, response.rect, tile, tile == self.active, color);
+                        tile_mark(ui, picture, tile, tile == self.active, color);
                     }
                     if roi::is_roi_series(s) {
                         response.on_hover_text("ROIs of this study. They are shown on its images.");
@@ -697,8 +712,12 @@ impl StudyView {
                         open = Some(s.id);
                     }
                 }
+                self.other_studies(ui, [width, side], cx);
             });
-        });
+            let overflows = shown.content_size.y > height + 0.5;
+            self.others.bar(ui, width, overflows);
+        };
+        float.show(ui, |ui| ground(ui, &mut content));
         if let Some(id) = open {
             self.show_series(self.active, id, cx.services);
         }
@@ -1065,7 +1084,7 @@ impl StudyView {
 }
 
 /// The number of the tile that shows a series, full for the one that is used.
-fn tile_mark(ui: &Ui, picture: Rect, tile: usize, active: bool, color: Color32) {
+pub(super) fn tile_mark(ui: &Ui, picture: Rect, tile: usize, active: bool, color: Color32) {
     let at = picture.right_bottom() - vec2(13.0, 13.0);
     let (ground, ink) = if active {
         (color, look::ON_LIGHT)

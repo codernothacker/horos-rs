@@ -60,6 +60,39 @@ fn earlier_studies_of_the_same_id_and_kind() {
     for none in ["1.2", "1.5", "1.6", "1.7", "1.11"] {
         assert!(found(none, 10).is_empty(), "{none}");
     }
+    // Of any date and kind, but of nobody else: the rule for the patient is the same.
+    let others = |uid: &str, limit| -> Vec<String> {
+        let rows = t.library.other_studies(row(&t, uid).id, limit).unwrap();
+        let uids = rows.into_iter().map(|s| s.study_instance_uid.unwrap());
+        uids.collect()
+    };
+    let all = [
+        "1.4", "1.10", "1.1", "1.9", "1.5", "1.3", "1.8", "1.2", "1.7",
+    ];
+    for this in all {
+        let rest: Vec<_> = all.iter().filter(|u| **u != this).copied().collect();
+        assert_eq!(others(this, 20), rest, "{this}");
+    }
+    assert_eq!(others("1.2", 3), ["1.4", "1.10", "1.1"]);
+    // One rule for both: what is compared as an earlier study is what these are, without those
+    // that are later or of another kind.
+    for i in 1..=12 {
+        let this = row(&t, &format!("1.{i}"));
+        let when = |s: &StudyRow| (s.study_date.clone(), s.study_time.clone());
+        let mut rest = t.library.other_studies(this.id, 20).unwrap();
+        rest.retain(|s| {
+            let dated = !s.study_date.is_empty() && !this.study_date.is_empty();
+            let kind = |m: &String| m != "SR" && this.modalities.contains(m);
+            dated && when(s) < when(&this) && s.modalities.iter().any(kind)
+        });
+        assert!(
+            rest == t.library.earlier_studies(this.id, 20).unwrap(),
+            "{i}"
+        );
+    }
+    for none in ["1.6", "1.11", "1.12"] {
+        assert!(others(none, 20).is_empty(), "{none}");
+    }
 }
 
 #[test]

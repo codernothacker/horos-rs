@@ -36,6 +36,9 @@ mod notes;
 #[cfg(test)]
 mod notes_tests;
 pub mod order;
+mod others;
+#[cfg(test)]
+mod others_tests;
 mod own;
 #[cfg(test)]
 mod own_tests;
@@ -137,6 +140,8 @@ pub enum ViewRequest {
     OtherPatient(bool),
     /// Opens the study beside this one and links them.
     OpenBeside(StudyId),
+    /// The same with this series in front, also when the study is compared already.
+    SeriesBeside(StudyId, SeriesId),
     /// With another open study.
     Link(ViewId),
     /// Both studies of the pair next to each other in the main window.
@@ -168,6 +173,10 @@ pub enum Answer {
     Earlier(u64, Result<Vec<StudyRow>, String>),
     /// The earlier study that a protocol wants beside this one.
     Previous(u64, Option<StudyId>),
+    /// The other studies of the patient, see `others.rs`.
+    Others(u64, Result<Vec<StudyRow>, String>),
+    /// The series of one of them.
+    OthersSeries(u64, StudyId, Result<Vec<SeriesRow>, String>),
     Rois(roi::Answer),
     Phases(u64, phases::Answer),
     Parts(u64, Box<arranged::Parts>),
@@ -178,6 +187,10 @@ pub enum Answer {
 /// Dragged from the list of series onto a tile.
 #[derive(Clone, Copy)]
 struct DraggedSeries(ViewId, SeriesId);
+
+/// The same of another study of the patient. Its images are only shown in the view of that study.
+#[derive(Clone, Copy)]
+struct DraggedOther(StudyId, SeriesId);
 
 pub struct StudyView {
     pub id: ViewId,
@@ -224,6 +237,7 @@ pub struct StudyView {
     volumes: fusion::Volumes,
     dropped: Option<fusion::Dropped>,
     pairing: pair::Pairing,
+    others: others::Others,
     /// What the pill above the tools is about, instead of the mouse.
     extra: Option<controls::Panel>,
     /// What was there before all phases of a series were laid out.
@@ -295,6 +309,10 @@ pub struct ViewContext<'a> {
     pub loaded: Option<(SeriesId, Arc<viewer_mpr::SeriesVolume>)>,
     /// Among the studies in sight, the newest first, for its colour.
     pub place: usize,
+    /// The other open studies of the patient, and their places.
+    pub open: Vec<(StudyId, usize)>,
+    /// Another number after every change of the library.
+    pub library_changes: u64,
     /// What has to be visible in every window, and why.
     pub notes: Vec<(String, String)>,
     /// The plug-ins that are switched on.
@@ -393,6 +411,7 @@ impl StudyView {
             saving: roi::derived::Saving::default(),
             dropped: None,
             pairing: pair::Pairing::default(),
+            others: others::Others::default(),
             plugins: preview::Held::default(),
         };
         view.read(services);
@@ -481,6 +500,10 @@ impl StudyView {
             Answer::Comments(request, texts) => self.comments_arrived(request, texts),
             Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
             Answer::Previous(request, study) => self.previous_found(request, study, services),
+            Answer::Others(request, rows) => self.others.arrived(request, rows),
+            Answer::OthersSeries(request, study, series) => {
+                self.others.series_arrived(request, study, series);
+            }
             Answer::Rois(answer) => self.rois.receive(answer),
             Answer::Monitor(request, report) => self.monitor_reported(request, report),
             Answer::Phases(request, answer) => self.phases_arrived(request, answer, services),
@@ -658,6 +681,10 @@ impl StudyView {
             let frames = library.frame_entries(id).map_err(|e| e.to_string());
             bus.send(Message::View(view, Answer::Frames(request, frames)));
         });
+    }
+
+    pub fn show_in_active(&mut self, id: SeriesId, services: Services) {
+        self.show_series(self.active, id, services);
     }
 
     /// As soon as the series are known: a document has led to it.
@@ -1391,6 +1418,17 @@ impl StudyView {
             {
                 ui.painter()
                     .rect_filled(rect, 0.0, theme::ACCENT.gamma_multiply(0.25));
+            }
+            // First, as a question about one kind of what is dropped takes any kind away.
+            if let Some(d) = response.dnd_hover_payload::<DraggedOther>() {
+                others::drop_hint(ui, rect, d.0 == self.study);
+                if let Some(d) = response.dnd_release_payload::<DraggedOther>() {
+                    if d.0 == self.study {
+                        dropped = Some((i, d.1, ui.input(|i| i.pointer.interact_pos())));
+                    } else {
+                        cx.requests.push(ViewRequest::SeriesBeside(d.0, d.1));
+                    }
+                }
             }
             if let Some(d) = response.dnd_release_payload::<DraggedSeries>()
                 && mine(&d)

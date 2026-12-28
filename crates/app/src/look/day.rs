@@ -49,6 +49,50 @@ fn title(date: &str, today: NaiveDate) -> String {
     }
 }
 
+/// How long before or after the first day the second one is, such as "7 months earlier".
+pub fn apart(from: &str, to: &str) -> Option<String> {
+    let (from, to) = (read(from)?, read(to)?);
+    let (first, last) = (from.min(to), from.max(to));
+    let days = (last - first).num_days();
+    let mut months = (last.year() - first.year()) * 12 + last.month() as i32 - first.month() as i32;
+    if last.day() < first.day() {
+        // Not a whole one yet.
+        months -= 1;
+    }
+    let (n, unit) = match days {
+        0 => return Some("Same day".into()),
+        1..14 => (days, "day"),
+        14..60 => (days / 7, "week"),
+        _ if months < 24 => (months.into(), "month"),
+        _ => ((months / 12).into(), "year"),
+    };
+    let many = if n == 1 { "" } else { "s" };
+    let way = if to < from { "earlier" } else { "later" };
+    Some(format!("{n} {unit}{many} {way}"))
+}
+
+#[test]
+fn how_far_apart_two_days_are() {
+    let now = "20260601";
+    for (day, wanted) in [
+        ("20260601", "Same day"),
+        ("20260531", "1 day earlier"),
+        ("20260614", "13 days later"),
+        ("20260515", "2 weeks earlier"),
+        ("20260403", "8 weeks earlier"),
+        ("20260402", "1 month earlier"),
+        ("20251201", "6 months earlier"),
+        ("20251202", "5 months earlier"),
+        ("20240701", "23 months earlier"),
+        ("20240601", "2 years earlier"),
+        ("20230602", "2 years earlier"),
+        ("20270601", "12 months later"),
+    ] {
+        assert_eq!(apart(now, day).as_deref(), Some(wanted), "{day}");
+    }
+    assert_eq!((apart(now, ""), apart("unknown", now)), (None, None));
+}
+
 #[test]
 fn days_are_said_without_doubt() {
     let today = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
