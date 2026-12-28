@@ -42,7 +42,7 @@ struct SurfaceState {
 
     /// Added for the viewer.
     shown: crate::unchanged::Shown,
-    under_way: crate::under_way::UnderWay<wgpu::SubmissionIndex>,
+    under_way: crate::under_way::UnderWay<(wgpu::SubmissionIndex, crate::counts::Followed)>,
 }
 
 impl SurfaceState {
@@ -971,7 +971,11 @@ impl Painter {
         let before = web_time::Instant::now();
         surface_state
             .under_way
-            .make_room(|frame| crate::under_way::finish(&render_state.device, &frame));
+            .make_room(|(frame, followed)| {
+                if crate::under_way::finish(&render_state.device, &frame) {
+                    followed.ended();
+                }
+            });
         let waited = before.elapsed();
         vsync_sec += waited.as_secs_f32();
         crate::counts::count(|c| c.waited_ms += waited.as_secs_f64() * 1e3);
@@ -1157,8 +1161,8 @@ impl Painter {
             submission
         };
 
-        surface_state.under_way.add(submission.clone());
-        crate::counts::follow(&render_state.queue, windows);
+        let followed = crate::counts::follow(&render_state.queue, windows);
+        surface_state.under_way.add((submission.clone(), followed));
 
         // Ensure that the queue guard does not do unnecessary work when dropped
         render_queue_guard.commands_submitted = true;

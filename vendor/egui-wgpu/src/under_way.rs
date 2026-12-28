@@ -41,15 +41,19 @@ impl<T> UnderWay<T> {
 /// from it for so long.
 const PIECE: Duration = Duration::from_millis(1);
 
-/// Waits until a frame is finished, but no longer than [`PATIENCE`].
-pub fn finish(device: &wgpu::Device, frame: &wgpu::SubmissionIndex) {
+/// Waits until a frame is finished, but no longer than [`PATIENCE`]. Whether it is.
+pub fn finish(device: &wgpu::Device, frame: &wgpu::SubmissionIndex) -> bool {
     let in_pieces = device.adapter_info().backend == wgpu::Backend::Gl;
+    let mut finished = false;
     wait(PATIENCE, in_pieces, |timeout| {
-        device.poll(wgpu::PollType::Wait {
+        let answer = device.poll(wgpu::PollType::Wait {
             submission_index: Some(frame.clone()),
             timeout: Some(timeout),
-        })
+        });
+        finished = answer.is_ok();
+        answer
     });
+    finished
 }
 
 /// Tells those who wait for work that it is finished.

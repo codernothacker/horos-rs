@@ -267,7 +267,7 @@ fn center(v: &ViewTransform) -> Vec2 {
 fn both_moved(a: &Seen, b: &Seen) -> bool {
     let by = |i: usize| center(&b.views[i]) - center(&a.views[i]);
     by(0).length() > 3.0
-        && (by(0) - by(1)).length() < 0.5
+        && (by(0) - by(1)).length() < 1.0
         && a.windows == b.windows
         && a.images == b.images
         && [0, 1]

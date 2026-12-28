@@ -782,7 +782,17 @@ fn ends(ui: &mut Ui, scene: &mut Scene, unit: &Unit) {
     let mut changed = false;
     for (hint, end) in ["From", "To"].into_iter().zip(&mut ends) {
         let field = DragValue::new(end).speed(speed).max_decimals(digits);
-        let field = ui.add_sized(vec2(MENU / 2.0 - 2.0, toolbar::line(ui)), field);
+        // The menu shows no names of rows, and two bare numbers say nothing there.
+        let field = if egui::containers::menu::is_in_menu(ui) {
+            let name = if hint == "From" {
+                "Opacity from "
+            } else {
+                "to "
+            };
+            ui.add(field.prefix(name))
+        } else {
+            ui.add_sized(vec2(MENU / 2.0 - 2.0, toolbar::line(ui)), field)
+        };
         let hint = format!("{hint}, {}", unit.name);
         let field = field.on_hover_text(hint.trim_end_matches(", "));
         changed |= field.changed();

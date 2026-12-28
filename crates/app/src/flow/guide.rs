@@ -241,7 +241,7 @@ fn script(chapter: &str) -> Vec<Vec<Act>> {
                 on_image(app, [0.0, 0.0, 90.0, 20.0], LEFT, NONE)
             })],
             vec![Ring, Click("Left")],
-            vec![Ring, Click("High Contrast")],
+            vec![Ring, Click("Vessels and bone")],
             vec![Ring, Click("MIP")],
         ],
         "compare" => vec![

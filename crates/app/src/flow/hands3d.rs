@@ -384,9 +384,20 @@ pub fn steps() -> Steps {
                 is(
                     dot(s.camera().direction, wanted) > 0.999,
                     "not from the left",
-                )?;
-                s.look_from(ViewFrom::Anterior);
-                Ok(())
+                )
+            },
+        ),
+        // A step of its own: the rectangle of the next one is measured on the picture that is shown.
+        hand(
+            "front-again",
+            |_, app, _| {
+                scene(app, TAB)?.look_from(ViewFrom::Anterior);
+                Ok(Vec::new())
+            },
+            |_, app| {
+                let [wanted, _] = ViewFrom::Anterior.axes();
+                let seen = scene(app, TAB)?.seen().direction;
+                is(dot(seen, wanted) > 0.999, "not from the front")
             },
         ),
         hand(
