@@ -227,21 +227,31 @@ fn they_are_found_in_small_windows() {
     let a = study(&mut p, "Now", 5);
     let go = "Go to 5 other studies of the patient";
     let bar = p.get_by_label(go).rect();
-    // How much earlier is said in full.
+    // Dates, ages and numbers are said in full, and nothing is taken from the images.
+    let ends = [
+        " earlier", " images", " series", " studies", " 2023", " 2025", " 2026",
+    ];
     let cut = |p: &Program| {
         let shapes = p.output().shapes.iter();
         let text = |s: &eframe::egui::epaint::ClippedShape| match &s.shape {
-            eframe::egui::Shape::Text(t) if t.galley.text().ends_with(" earlier") => {
-                Some(t.galley.elided)
+            eframe::egui::Shape::Text(t) if ends.iter().any(|e| t.galley.text().ends_with(e)) => {
+                Some((t.galley.text().to_owned(), t.galley.elided))
             }
             _ => None,
         };
         shapes.filter_map(text).collect::<Vec<_>>()
     };
-    let ages = cut(&p);
-    assert!(!ages.is_empty() && !ages.contains(&true), "{ages:?}");
+    let whole = |p: &Program, some: &str| {
+        let all = cut(p);
+        assert!(all.iter().any(|t| t.0.ends_with(some)), "{some}: {all:?}");
+        assert!(all.iter().all(|t| !t.1), "{all:?}");
+    };
+    whole(&p, " images");
+    whole(&p, " studies");
     p.get_by_label(go).click();
     p.run_steps(4);
+    whole(&p, " earlier");
+    whole(&p, " series");
     let first = "Compare with the study of 1 Jan 2026";
     let heading = p.get_by_label_contains(first).rect();
     assert!(

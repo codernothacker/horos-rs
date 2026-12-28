@@ -119,11 +119,12 @@ impl Size {
         }
     }
 
-    /// How wide the list of the series is, with the words below the thumbnails.
+    /// How wide the list of the series is, with the words below the thumbnails. It takes what is
+    /// free beside the thumbnails and nothing of the images: panels are placed by their size.
     pub fn series(self) -> f32 {
         match self {
-            Self::Usual => 116.0,
-            Self::Small => 92.0,
+            Self::Usual => 104.0,
+            Self::Small => 68.0,
         }
     }
 

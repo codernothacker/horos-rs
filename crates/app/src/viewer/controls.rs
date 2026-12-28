@@ -90,7 +90,7 @@ impl Stage {
         }
         let (edge, control) = (self.size.edge(), self.size.control());
         let left = if self.series {
-            self.all.left() + edge + self.size.series() + edge / 2.0
+            self.all.left() + edge + self.size.thumbnail() + edge / 2.0
         } else {
             self.all.left() + edge
         };
@@ -629,13 +629,14 @@ impl StudyView {
     fn thumbnails(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
         const SPACE: f32 = 12.0;
         /// Around the list, on its ground.
-        const MARGIN: f32 = 6.0;
+        const MARGIN: f32 = 4.0;
         self.follow_others(ui.ctx(), cx);
         let (edge, side) = (stage.size.edge(), stage.size.thumbnail());
         let width = stage.size.series();
         let room = stage.free(stage.all).y_range().shrink(6.0);
         // From the top, so that nothing moves when a study is unfolded.
-        let at = pos2(stage.all.left() + edge - MARGIN, room.min);
+        let images = stage.all.left() + edge + side + edge / 2.0;
+        let at = pos2(images - edge / 6.0 - width - 2.0 * MARGIN, room.min);
         let mut float = self.float("series", at, Align2::LEFT_TOP);
         float.faded = self.draws(ui);
         let color = look::of_study(cx.place);

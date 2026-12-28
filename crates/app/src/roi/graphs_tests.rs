@@ -622,10 +622,6 @@ fn xml_that_is_no_file_of_rois_changes_nothing() {
 fn the_histogram_can_be_made_larger() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
-    // The images have 1122 points, beside the list of the series.
-    p.set_size(vec2(1232.0, 800.0));
-    p.run_steps(4);
-    settle(&mut p);
     go_to(&mut p, 0);
     take(&mut p, Key::Q);
     pull(&mut p, &[(169.5, 39.5), (179.5, 44.5)]);

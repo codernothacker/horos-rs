@@ -23,7 +23,7 @@ const AGAIN: Duration = Duration::from_secs(2);
 /// Of the words in a heading.
 const WORDS: f32 = 12.0;
 /// The button that leads to the headings when they are out of sight.
-const BAR: f32 = 28.0;
+const BAR: f32 = 36.0;
 
 #[derive(Default)]
 pub(super) struct Others {
@@ -112,7 +112,7 @@ impl Others {
                 false => look::hovered(),
             };
             ui.painter().rect_filled(rect, look::radius(10.0), light);
-            let words = widgets::line(ui, &words, WORDS, Weight::Semi, INK, width - 4.0);
+            let words = widgets::lines(ui, &words, WORDS, Weight::Semi, INK, width - 8.0, 2);
             let at = rect.center() - words.size() / 2.0;
             ui.painter().galley(at, words, INK);
             widgets::focus(ui, &response, rect, 10.0);
@@ -345,28 +345,23 @@ enum Clicked {
 
 /// The upper part opens the study, and the line below it unfolds its series.
 fn heading(ui: &mut Ui, width: f32, about: &About, unfolded: bool) -> (Rect, Option<Clicked>) {
-    const FOLD: f32 = 24.0;
-    let (left, right) = (10.0, 4.0);
+    let (left, right) = (9.0, 1.0);
     let room = width - left - right;
     let line = |ui: &Ui, words: &str, color, rows| {
         widgets::lines(ui, words, WORDS, Weight::Medium, color, room, rows)
     };
-    let mut texts = vec![widgets::line(
-        ui,
-        &about.date,
-        SMALL,
-        Weight::Semi,
-        INK,
-        room,
-    )];
+    let date = widgets::lines(ui, &about.date, SMALL, Weight::Semi, INK, room, 2);
+    let mut texts = vec![date];
     // Never without its end, which says whether it is earlier or later.
-    texts.extend(about.age.as_ref().map(|a| line(ui, a, DIM, 2)));
+    texts.extend(about.age.as_ref().map(|a| line(ui, a, DIM, 3)));
     if !about.what.is_empty() {
         texts.push(line(ui, &about.what, INK, 2));
     }
     texts.extend(about.differs.as_ref().map(|d| line(ui, d, WARN, 2)));
     let height = 10.0 + texts.iter().map(|t| t.size().y).sum::<f32>();
-    let (all, _) = ui.allocate_exact_size(vec2(width, height + FOLD), Sense::hover());
+    let count = widgets::lines(ui, &about.series, WORDS, Weight::Semi, DIM, room - 16.0, 2);
+    let fold = count.size().y + 9.0;
+    let (all, _) = ui.allocate_exact_size(vec2(width, height + fold), Sense::hover());
     let split = all.top() + height;
     let (above, below) = (all.with_max_y(split), all.with_min_y(split));
     // By what it is, and not by its place: another study may come in above it.
@@ -401,11 +396,10 @@ fn heading(ui: &mut Ui, width: f32, about: &About, unfolded: bool) -> (Rect, Opt
             painter.galley(at, text, INK);
             at.y += height;
         }
-        let words = widgets::line(ui, &about.series, WORDS, Weight::Semi, DIM, room - 18.0);
         let middle = below.center().y - 2.0;
-        painter.galley(pos2(at.x, middle - words.size().y / 2.0), words, DIM);
+        painter.galley(pos2(at.x, middle - count.size().y / 2.0), count, DIM);
         let glyph = if unfolded { Glyph::Down } else { Glyph::Next };
-        glyph.paint(painter, pos2(all.right() - 12.0, middle), 13.0, DIM);
+        glyph.paint(painter, pos2(all.right() - 9.0, middle), 13.0, DIM);
         widgets::focus(ui, &open, above, 10.0);
         widgets::focus(ui, &fold, below, 10.0);
     }

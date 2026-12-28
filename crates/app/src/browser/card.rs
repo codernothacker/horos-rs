@@ -47,8 +47,8 @@ pub fn series_thumbnail(
     let line = |ui: &Ui, words: &str, color, rows| {
         widgets::lines(ui, words, SIZE, Weight::Medium, color, width, rows)
     };
-    let of = card.of.map(|(date, color)| line(ui, date, color, 1));
-    let texts = [line(ui, &title, whose, 2), line(ui, detail.trim(), DIM, 1)];
+    let of = card.of.map(|(date, color)| line(ui, date, color, 2));
+    let texts = [line(ui, &title, whose, 2), line(ui, detail.trim(), DIM, 2)];
     let above = of.as_ref().map_or(0.0, |g| g.size().y + 3.0);
     let below = 4.0 + texts.iter().map(|g| g.size().y).sum::<f32>();
     let size = vec2(width, above + side + below);
