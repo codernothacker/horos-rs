@@ -54,6 +54,7 @@ mod phases;
 mod phases_tests;
 mod planes;
 mod presets;
+mod resting;
 pub mod save;
 mod scene;
 mod stereo;

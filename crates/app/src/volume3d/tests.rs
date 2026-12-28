@@ -725,6 +725,58 @@ fn move_and_rest(pace: Pace) {
     assert!(app(&mut p).features.volume3d.settled());
 }
 
+/// A thread hands out the full picture when nothing moves. It ends when something does, and
+/// then no picture of the view before is taken for the present one.
+#[test]
+fn a_full_picture_at_rest_gives_way_to_the_next_view() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let pace = Pace {
+        least: 0.01,
+        work: Duration::from_millis(12),
+        quiet: 1.5,
+        ..SLOW
+    };
+    let Some(_guard) = gfx(&mut p, pace) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    for mode in [Mode::Mip, Mode::Volume] {
+        scene(&mut p, tab).mode = mode;
+        p.step();
+        until(&mut p, "the full picture", settled);
+        let mut interrupted = 0;
+        for i in 0..200 {
+            if interrupted == 5 {
+                break;
+            }
+            scene(&mut p, tab).turn([20.0 + f64::from(i), 7.0]);
+            let camera = scene(&mut p, tab).camera();
+            let begun = Instant::now();
+            loop {
+                p.step();
+                let picture = &scene(&mut p, tab).picture;
+                let (rests, shown) = (picture.rests(), picture.shown().unwrap());
+                if shown.is_full() && shown.wanted.camera == camera {
+                    break;
+                }
+                // The first draft is there, and the thread is at work.
+                if rests {
+                    assert!(!shown.is_full() && shown.wanted.camera == camera);
+                    interrupted += 1;
+                    break;
+                }
+                assert!(begun.elapsed() < Duration::from_secs(60));
+            }
+        }
+        assert_eq!(interrupted, 5, "{mode:?}");
+        until(&mut p, "the full picture", settled);
+        let s = scene(&mut p, tab);
+        assert_eq!(s.seen(), s.camera());
+        compare(&mut p, tab, "handed out by a thread");
+    }
+}
+
 #[test]
 fn a_full_adapter_closes_nothing_and_offers_less() {
     let folder = tempfile::tempdir().unwrap();

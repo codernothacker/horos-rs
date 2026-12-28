@@ -5,13 +5,69 @@
 //! one of a few sizes. Besides, a card that has little to do lowers its clock, and then seems to
 //! be slow. So whole drafts are timed here, and are handed out in one go.
 
-use super::gpu::DRAFTS;
 use std::time::{Duration, Instant};
 use viewer_render::Quality;
 
 /// Drafts after a trial until its times are known: it is there while the next one begins, and the
 /// one in the middle of three counts.
 const UNTIL: u32 = 4;
+/// From good to bad, with more sizes than where drafts are not timed: a step is small enough to be
+/// tried.
+const DRAFTS: [Quality; 13] = [
+    Quality {
+        gap: 1.0,
+        pixels: 2,
+    },
+    Quality {
+        gap: 1.5,
+        pixels: 2,
+    },
+    Quality {
+        gap: 2.0,
+        pixels: 2,
+    },
+    Quality {
+        gap: 1.5,
+        pixels: 3,
+    },
+    Quality {
+        gap: 2.0,
+        pixels: 3,
+    },
+    Quality {
+        gap: 1.5,
+        pixels: 4,
+    },
+    Quality {
+        gap: 2.0,
+        pixels: 4,
+    },
+    Quality {
+        gap: 1.5,
+        pixels: 5,
+    },
+    Quality {
+        gap: 2.0,
+        pixels: 5,
+    },
+    Quality {
+        gap: 1.5,
+        pixels: 6,
+    },
+    Quality {
+        gap: 2.0,
+        pixels: 6,
+    },
+    Quality {
+        gap: 2.0,
+        pixels: 7,
+    },
+    Quality {
+        gap: 2.0,
+        pixels: 8,
+    },
+];
+
 /// The draft before may stay with so many times the budget: the size must not change again and
 /// again.
 const STAY: f64 = 1.2;
