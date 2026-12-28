@@ -143,6 +143,14 @@ impl Fly {
         self.playing = None;
     }
 
+    /// Of a usual screen, that each image is there while it plays, or 1.
+    pub fn frames(&self) -> u32 {
+        match self.playing {
+            Some(_) => (60.0 / self.rate.clamp(0.5, 60.0)) as u32,
+            None => 1,
+        }
+    }
+
     pub fn is_finding(&self) -> bool {
         self.finding.is_some()
     }
@@ -337,7 +345,10 @@ impl Scene {
             }
         };
         self.go_to_frame(next);
-        self.fly.playing = Some(Instant::now());
+        // A frame of the window is always a bit late. That must not add up.
+        let due = since + gap;
+        let is_late = due.elapsed() > gap / 2;
+        self.fly.playing = Some(if is_late { Instant::now() } else { due });
         ctx.request_repaint_after_for(gap, ViewportId::ROOT);
     }
 

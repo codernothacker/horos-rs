@@ -7,6 +7,7 @@
 //! the screen is always one whole picture, never a mixture; [`Picture::shown`] says from where
 //! it was made, and everything drawn over it has to follow that.
 
+use super::moving::{self, Seen, Trial};
 use super::resting::Resting;
 use crate::mpr::coarse::coarser;
 use crate::mpr::gpu::{Looks, Tables};
@@ -53,6 +54,10 @@ pub struct Pace {
     pub beyond: f64,
     /// Work of a draft, compared with that of a frame of a full picture.
     pub draft: f64,
+    /// How long a whole draft may take, once it is known how long they do: less than a frame of
+    /// the screen, which also has the window to draw. Zero: they are never timed, and get the work
+    /// of a frame. See [`moving`].
+    pub moving: Duration,
     /// The same of a frame of a full picture when nothing has moved for a while, at most. See
     /// [`Self::filled`].
     pub quiet: f64,
@@ -70,6 +75,7 @@ impl Pace {
         work: Duration::from_millis(12),
         beyond: 4.0,
         draft: 1.3,
+        moving: Duration::from_millis(12),
         quiet: 1.5,
         in_time: Duration::ZERO,
     };
@@ -84,6 +90,7 @@ impl Pace {
         // Most rays end early, and then it does several times as much as in the trial.
         beyond: 4.0,
         draft: 1.5,
+        moving: Duration::ZERO,
         // Its frames wait for the work, whatever they last.
         quiet: 1.0,
         // As long as a draft may take.
@@ -161,6 +168,8 @@ pub struct Gfx {
     /// The same when a thread hands out a full picture. The adapter does more in the same time
     /// when it gets much at once, and a draft that counted on that would come late.
     resting: Mutex<[Option<Speed>; 4]>,
+    /// What whole drafts have shown.
+    seen: Mutex<[Seen; 4]>,
     /// What `viewer-render` measured, samples in a second.
     trials: Mutex<[Option<f64>; 4]>,
     /// What each shader took, for the output of `--flow`.
@@ -325,6 +334,7 @@ impl Gfx {
             pace,
             speeds: Mutex::new([Speed::START; 4]),
             resting: Mutex::new([None; 4]),
+            seen: Mutex::default(),
             trials: Mutex::default(),
             shaders: Mutex::default(),
             pictures: AtomicU64::new(0),
@@ -1024,6 +1034,8 @@ struct Work {
     quality: Quality,
     /// With that of the series on top, if it has its own.
     parts: Vec<Part>,
+    /// A draft that is handed out in one go.
+    at_once: bool,
     /// Has the parts while it hands them out.
     resting: Option<Resting>,
     /// Made because nothing moved, so it is of no use when something does.
@@ -1091,6 +1103,10 @@ struct Waiting {
     began: Option<Instant>,
     /// Finished work, when it is news.
     done: Option<Done>,
+    /// Samples and time of the draft that is being computed, of its frames until now ...
+    part: (u64, Duration),
+    /// ... and of one that is finished, with its kind.
+    draft: Option<(usize, u64, Duration)>,
     /// Asks for a frame as soon as something is finished.
     wanted: bool,
 }
@@ -1171,6 +1187,9 @@ pub struct Picture {
     ready: Option<Shown>,
     /// It is for one of two eyes.
     pub paired: bool,
+    /// Frames of a usual screen from one picture to the next: more than one while a flight is
+    /// played that has no more pictures. Then each has more time.
+    pub frames: u32,
     work: Option<Work>,
     /// Used again when they have the right size and format.
     spare: Vec<RaycastTarget>,
@@ -1180,6 +1199,7 @@ pub struct Picture {
     let_go: bool,
     /// Samples that the last draft could have, while something moves.
     moving: Option<u64>,
+    trial: Trial,
     waiting: Arc<Mutex<Waiting>>,
     watch: Watch,
     error: Option<RenderError>,
@@ -1239,7 +1259,14 @@ impl Picture {
             let Some(quality) = self.next(gfx, wanted, ctx) else {
                 return Ok(());
             };
+            let at_once = self.is_at_once(gfx, wanted, quality);
+            if at_once && !self.is_time(gfx, ctx)? {
+                return Ok(());
+            }
             self.start(gfx, wanted, quality)?;
+            if let Some(work) = &mut self.work {
+                work.at_once = at_once;
+            }
         }
         let go_on = self.advance(gfx)?;
         // Until the next piece, or for what is wanted now.
@@ -1271,9 +1298,21 @@ impl Picture {
     fn next(&self, gfx: &Gfx, wanted: &Wanted, ctx: &egui::Context) -> Option<Quality> {
         let shown = self.latest().filter(|s| s.wanted == *wanted);
         let Some(shown) = shown else {
+            let shown_before = self.latest().map(|s| s.quality);
             let limited = |budget| in_steps(budget, self.moving);
             if wanted.cost(FULL) <= limited(gfx.budget(wanted, false)) {
                 return Some(FULL);
+            }
+            if let Some(budget) = self.timed(gfx, wanted) {
+                let before = self.moving.and(shown_before);
+                let found = moving::choose(
+                    |q| wanted.cost(q),
+                    limited(budget),
+                    before,
+                    &self.trial,
+                    (self.frames > 1).then(Instant::now),
+                );
+                return Some(found.unwrap_or(DRAFTS[DRAFTS.len() - 1]));
             }
             let budget = limited(gfx.budget(wanted, true));
             let fits = |q: &&Quality| wanted.cost(**q) <= budget;
@@ -1303,6 +1342,47 @@ impl Picture {
         Some(*DRAFTS.iter().find(finer).unwrap_or(&FULL))
     }
 
+    /// Samples of a draft that takes as long as it may. None as long as nothing is known, and
+    /// where drafts are not timed.
+    fn timed(&self, gfx: &Gfx, wanted: &Wanted) -> Option<u64> {
+        // Projections are so little work that their times are mostly those of the clock. A hand
+        // that goes on after a rest then waited twice as long.
+        if self.frames <= 1 && wanted.kind() == PROJECTION {
+            return None;
+        }
+        // Both eyes together have the time of one picture.
+        let eyes = if self.paired { 2 } else { 1 };
+        let time = gfx.pace.moving * self.frames.clamp(1, 2) / eyes;
+        let seen = lock(&gfx.seen)[wanted.kind()];
+        (!time.is_zero()).then(|| seen.budget(time)).flatten()
+    }
+
+    /// A draft that is known to be done soon is not handed out in parts.
+    fn is_at_once(&self, gfx: &Gfx, wanted: &Wanted, quality: Quality) -> bool {
+        let cost = wanted.cost(quality);
+        let first = self.latest().is_none_or(|s| s.wanted != *wanted);
+        // One that is kept or tried has a bit more than the budget.
+        let timed = || self.timed(gfx, wanted);
+        quality != FULL && first && timed().is_some_and(|b| cost as f64 <= moving::TRY * b as f64)
+    }
+
+    /// Whether such a draft can begin. With one of its images in the queue an adapter that has
+    /// little time for each never waits for the window: without, some in sixty are lost. Those of
+    /// a flight have time to spare, and begin when it is free. False also has a frame come when it
+    /// can.
+    fn is_time(&mut self, gfx: &Gfx, ctx: &egui::Context) -> Result<bool, RenderError> {
+        self.poll(gfx)?;
+        let mut waiting = lock(&self.waiting);
+        let most = if self.frames > 1 { 1 } else { WAITING };
+        if waiting.frames >= most {
+            waiting.wanted = true;
+            self.counts.held += 1;
+            ctx.request_repaint_after_for(LOST, ViewportId::ROOT);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn start(
         &mut self,
         gfx: &Arc<Gfx>,
@@ -1325,7 +1405,15 @@ impl Picture {
             });
         }
         let is_first = self.latest().is_none_or(|s| s.wanted != *wanted);
-        self.moving = is_first.then(|| in_steps(gfx.budget(wanted, true), self.moving).max(1));
+        let budget = self.timed(gfx, wanted);
+        let budget = budget.unwrap_or_else(|| gfx.budget(wanted, true));
+        let before = self.moving.and(self.latest().map(|s| s.quality));
+        self.moving = is_first.then(|| in_steps(budget, self.moving).max(1));
+        if is_first && quality != FULL {
+            let now = Instant::now();
+            let over = wanted.cost(quality) > budget;
+            self.trial.follow(quality, before, over, now);
+        }
         if quality == FULL {
             self.counts.fulls += 1;
         } else {
@@ -1343,6 +1431,7 @@ impl Picture {
             }
         }
         self.work = Some(Work {
+            at_once: false,
             resting,
             finer: shown || quality == FULL,
             wanted: wanted.clone(),
@@ -1355,15 +1444,31 @@ impl Picture {
         Ok(())
     }
 
+    /// Learns what is finished. Only a call does. It panics when the driver reports a loss.
+    fn poll(&mut self, gfx: &Gfx) -> Result<(), RenderError> {
+        let poll = || gfx.device.poll(wgpu::PollType::Poll);
+        if catch_unwind(AssertUnwindSafe(poll)).is_err() {
+            return Err(RenderError::DeviceLost);
+        }
+        let mut waiting = lock(&self.waiting);
+        if let Some(done) = waiting.done.take() {
+            let mut speeds = lock(&gfx.speeds);
+            speeds[done.kind].learn(done.samples, done.took, done.whole, &gfx.pace);
+            self.counts.took = done.took;
+        }
+        if let Some((kind, samples, took)) = waiting.draft.take() {
+            lock(&gfx.seen)[kind].learn(samples, took);
+        }
+        Ok(())
+    }
+
     /// Hands out the work for one frame.
     /// False when the adapter has enough to do. Then no frame is needed before it has done
     /// some of that: each would only make its queue longer.
     fn advance(&mut self, gfx: &Gfx) -> Result<bool, RenderError> {
         let quiet = self.quiet();
-        let Some(work) = &mut self.work else {
-            return Ok(true);
-        };
-        if let Some(resting) = &work.resting {
+        let resting = self.work.as_ref().and_then(|w| w.resting.as_ref());
+        if let Some(resting) = resting {
             let Some(done) = resting.done() else {
                 // It asks for a frame when it is done.
                 return Ok(false);
@@ -1372,19 +1477,13 @@ impl Picture {
             self.finish(gfx);
             return Ok(true);
         }
-        // Only a call learns what is finished. It panics when the driver reports a loss.
-        let poll = || gfx.device.poll(wgpu::PollType::Poll);
-        if catch_unwind(AssertUnwindSafe(poll)).is_err() {
-            return Err(RenderError::DeviceLost);
-        }
+        self.poll(gfx)?;
+        let Some(work) = &mut self.work else {
+            return Ok(true);
+        };
         let idle;
         {
             let mut waiting = lock(&self.waiting);
-            if let Some(done) = waiting.done.take() {
-                let mut speeds = lock(&gfx.speeds);
-                speeds[done.kind].learn(done.samples, done.took, done.whole, &gfx.pace);
-                self.counts.took = done.took;
-            }
             idle = waiting.frames == 0;
             waiting.wanted = waiting.frames >= WAITING;
             if waiting.wanted {
@@ -1405,6 +1504,10 @@ impl Picture {
             work.filled = gfx.pace.filled(work.filled, idle, self.counts.took);
             budget = (budget as f64 * work.filled) as u64;
         }
+        if work.at_once {
+            // More than all, so that no rest is left.
+            budget = budget.max(work.wanted.cost(work.quality) * 2);
+        }
         let piece = lock(&gfx.speeds)[kind].piece(&gfx.pace);
         let waiting = Arc::clone(&self.waiting);
         gfx.queue.on_submitted_work_done(move || {
@@ -1414,6 +1517,7 @@ impl Picture {
         // thinks is right for the adapter.
         let samples = |parts: &[Part]| parts.iter().map(Part::done).sum::<u64>();
         let before = samples(&work.parts);
+        let is_begin = before == 0;
         let mut handed = 0;
         let mut whole = false;
         for _ in 0..PIECES {
@@ -1450,6 +1554,17 @@ impl Picture {
                 kind,
                 whole,
             });
+            if let Some(done) = waiting.done.filter(|_| is_draft) {
+                let (samples, took) = if is_begin {
+                    Default::default()
+                } else {
+                    waiting.part
+                };
+                waiting.part = (samples + done.samples, took + done.took);
+                if finished {
+                    waiting.draft = Some((kind, waiting.part.0, waiting.part.1));
+                }
+            }
             if std::mem::take(&mut waiting.wanted) {
                 wake();
             }

@@ -50,6 +50,7 @@ mod key_pictures;
 mod measure;
 #[cfg(test)]
 mod measure_tests;
+mod moving;
 mod phases;
 #[cfg(test)]
 mod phases_tests;
