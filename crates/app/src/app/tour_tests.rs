@@ -83,7 +83,8 @@ fn every_step_finds_its_control() {
     marked(&mut p, LIST);
     let (place, study, _) = longest(app(&mut p));
     app(&mut p).browser.select(place, study);
-    until(&mut p, "page", |a| a.browser.settled());
+    // It comes after the rest of the page, and the button for it with it.
+    until(&mut p, "earlier study", |a| a.browser.has_earlier(study));
     p.run_steps(20);
     marked(&mut p, PAGE);
 

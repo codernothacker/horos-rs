@@ -888,6 +888,36 @@ impl PrintPage {
             && !self.is_running()
     }
 
+    /// What is not done yet, for a test that has waited too long.
+    #[cfg(test)]
+    pub fn waits_for(&self) -> String {
+        let asked = self.asked.as_ref() == Some(&self.order());
+        let collecting = self
+            .collecting
+            .as_ref()
+            .map(|c| (c.number, c.done, c.total));
+        let film = self
+            .film
+            .as_ref()
+            .map(|f| (f.0 == self.wanted(), f.1.is_ok()));
+        format!(
+            "page {}: order {} asked {asked}, collecting {collecting:?}, collected {:?}, film {} \
+             (as wanted, whole) {film:?}, drawing {:?}, drawn {:?}, checked {:?}, renew {}, \
+             printer awaited {}, running {}, trouble {:?}",
+            self.page,
+            self.orders,
+            self.collected.as_ref().map(Result::is_ok),
+            self.films,
+            self.drawing.as_ref().map(|d| d.0),
+            self.drawn.as_ref().map(|d| d.0),
+            self.checked.map(|c| c.0),
+            self.renew,
+            self.waiting,
+            self.is_running(),
+            self.trouble(),
+        )
+    }
+
     fn order(&self) -> Order {
         Order {
             study: self.study,

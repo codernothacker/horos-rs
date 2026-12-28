@@ -100,7 +100,12 @@ pub fn until(p: &mut Program, what: &str, done: impl Fn(&App) -> bool) {
             "{what}: {:?}",
             a.library_error()
         );
-        assert!(started.elapsed() < Duration::from_secs(120), "{what}");
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "{what}: {}; {}",
+            a.browser.waits_for(),
+            a.features.print.waits_for()
+        );
         std::thread::sleep(Duration::from_millis(3));
     }
 }

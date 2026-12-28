@@ -623,6 +623,22 @@ impl Browser {
         self.shown == self.generation && self.total.is_some()
     }
 
+    /// Whether an earlier study was found that this one can be compared with.
+    #[cfg(test)]
+    pub fn has_earlier(&self, study: StudyId) -> bool {
+        let earlier = self.earlier.filter(|e| e.0 == study);
+        earlier.is_some_and(|e| self.history.iter().any(|r| r.id == e.1))
+    }
+
+    /// What the list waits for, for a test that has waited too long.
+    #[cfg(test)]
+    pub fn waits_for(&self) -> String {
+        format!(
+            "list {} of {}, total {:?}, pages asked for {:?}, seen {:?}",
+            self.shown, self.generation, self.total, self.requested, self.visible
+        )
+    }
+
     /// Nothing is being read or changed.
     /// Work that changes the library, or brings files into it, has not ended.
     pub fn is_changing(&self) -> bool {

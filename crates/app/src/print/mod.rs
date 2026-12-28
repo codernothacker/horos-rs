@@ -156,6 +156,14 @@ fn choose_certificate(
 }
 
 impl Print {
+    /// For a test that has waited too long.
+    #[cfg(test)]
+    pub fn waits_for(&self) -> String {
+        let pages = self.pages.iter();
+        let all = pages.map(|(tab, p)| format!("print {tab}: {}", p.waits_for()));
+        all.collect::<Vec<_>>().join("; ")
+    }
+
     /// Before each frame, and before anything that waits is printed: compares the pages with
     /// the ROIs of the studies that are open.
     pub fn look_at_rois<'a>(
