@@ -1095,6 +1095,8 @@ impl PrintPage {
                     }
                 }
             }
+            // Two may be under way, and the one of the older pages may end last.
+            Step::Checked(film, _) if film != self.films => {}
             Step::Checked(film, unseen) => self.checked = Some((film, unseen)),
             Step::Usual(printer) => {
                 self.waiting = false;

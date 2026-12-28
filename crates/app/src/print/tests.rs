@@ -996,6 +996,20 @@ fn rois_that_change_while_the_preview_is_made_lock_it() {
     assert_eq!(texts(&marks(&mut p)).len(), 13);
 }
 
+/// The printer may answer when the first pages are being checked, which makes new ones.
+#[test]
+fn a_late_check_of_older_pages_does_not_stop_the_new_ones() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), Some(MadeUp::default()));
+    let study = study(&mut p, "EX-6001");
+    ask(&mut p, study, None);
+    change(&mut p, |page, cx| {
+        assert!(page.ready(Target::Printer));
+        page.receive(Step::Checked(0, viewer_film::Unseen::default()), cx);
+        assert!(page.settled() && page.ready(Target::Printer));
+    });
+}
+
 #[test]
 fn several_pages_on_a_sheet_are_no_true_size() {
     let ticket = |n: &str| {
