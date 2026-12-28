@@ -45,6 +45,7 @@ pub(super) fn counted(mut source: String) -> String {
                 "fn trilinear(t: texture_3d<f32>, a: vec3i, b: vec3i, f: vec3f) -> f32 {",
                 "8u",
             ),
+            ("fn voxel(x: i32, y: i32, z: i32) -> f32 {", "1u"),
             ("fn body_voxel(i: vec3i) -> vec4f {", "1u"),
         ],
     };
@@ -362,7 +363,7 @@ fn leaving_out_what_is_clear_changes_no_picture() {
             (ViewFrom::Head, 1.1),
         ] {
             for (from, opacity) in [(-1.0, 0.01), (150.0, 0.05), (420.0, 1.0), (5000.0, 1.0)] {
-                for extra in 0..7 {
+                for extra in 0..9 {
                     let projection = match extra {
                         1 => Projection::Perspective { distance: 90.0 },
                         _ => Projection::Orthographic,
@@ -387,9 +388,13 @@ fn leaving_out_what_is_clear_changes_no_picture() {
                             job = job.with_top(Top { volume, transfer }, quality);
                         }
                         5 => job.solids = Some(solids(Some(&body), 0.5)),
-                        6 => {
+                        6..9 => {
+                            job.mask = (extra == 8).then_some(&mask);
                             job.mode = RayMode::Projection {
-                                mode: SlabMode::Max,
+                                mode: match extra {
+                                    7 => SlabMode::Min,
+                                    _ => SlabMode::Max,
+                                },
                                 outside: -1000.0,
                             }
                         }

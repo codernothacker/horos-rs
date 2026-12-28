@@ -7,6 +7,7 @@
 //! the screen is always one whole picture, never a mixture; [`Picture::shown`] says from where
 //! it was made, and everything drawn over it has to follow that.
 
+use super::resting::Resting;
 use crate::mpr::coarse::coarser;
 use crate::mpr::gpu::{Looks, Tables};
 use crate::mpr::look::{CLUTS, Look, Opacity};
@@ -104,6 +105,8 @@ const FINER: u64 = 4;
 const STEP: u64 = 2;
 /// Without a sign of the adapter for this long, the next frame looks whether it is there.
 const LOST: Duration = Duration::from_secs(1);
+/// Frames while a thread hands out the full picture.
+const TOLD: Duration = Duration::from_millis(100);
 /// So long the shader for volume rendering waits for the first projection.
 const FIRST_PICTURE: Duration = Duration::from_millis(500);
 /// In one frame, at most. Each takes some time of this thread.
@@ -151,10 +154,13 @@ pub struct Gfx {
     pub caster: Raycaster,
     /// Of [`CLUTS`], those that were needed until now.
     cluts: Mutex<BTreeMap<(usize, Opacity), GpuClut>>,
-    pace: Pace,
+    pub(super) pace: Pace,
     /// For projections, for volume rendering, for that with another series in it, and for that
     /// with bodies or surfaces.
     speeds: Mutex<[Speed; 4]>,
+    /// The same when a thread hands out a full picture. The adapter does more in the same time
+    /// when it gets much at once, and a draft that counted on that would come late.
+    resting: Mutex<[Option<Speed>; 4]>,
     /// What `viewer-render` measured, samples in a second.
     trials: Mutex<[Option<f64>; 4]>,
     /// What each shader took, for the output of `--flow`.
@@ -180,7 +186,7 @@ pub struct Gfx {
 /// time that the adapter spent on it alone. When it is done after its submission says nothing:
 /// the queue can hold many frames of the window, and then the least work seems to take a second.
 #[derive(Clone, Copy, Debug)]
-struct Speed {
+pub(super) struct Speed {
     now: f64,
     /// That of the slow rows of the last picture. The outer rows often miss the volume and cost
     /// nothing. What they seem to say would be far too much for the rows in the middle.
@@ -216,7 +222,7 @@ impl Speed {
     }
 
     /// The adapter did `samples` in `took`. `whole` when that was all a frame may have.
-    fn learn(&mut self, samples: u64, took: Duration, whole: bool, pace: &Pace) {
+    pub(super) fn learn(&mut self, samples: u64, took: Duration, whole: bool, pace: &Pace) {
         let fits = pace.work.as_secs_f64() / took.as_secs_f64().max(1e-6);
         let new = samples as f64 * fits / pace.frame as f64;
         if new < self.now && took <= pace.in_time {
@@ -318,6 +324,7 @@ impl Gfx {
             cluts: Mutex::default(),
             pace,
             speeds: Mutex::new([Speed::START; 4]),
+            resting: Mutex::new([None; 4]),
             trials: Mutex::default(),
             shaders: Mutex::default(),
             pictures: AtomicU64::new(0),
@@ -506,6 +513,39 @@ impl Gfx {
         )
     }
 
+    pub fn wake(&self) {
+        (self.wake)();
+    }
+
+    /// For [`super::resting`]: what the picture before has taught.
+    pub(super) fn speed(&self, kind: usize) -> Speed {
+        lock(&self.resting)[kind].unwrap_or(lock(&self.speeds)[kind])
+    }
+
+    /// Nothing more is handed out of a picture.
+    pub(super) fn learned(&self, kind: usize, mut speed: Speed) {
+        speed.finish(&self.pace);
+        lock(&self.resting)[kind] = Some(speed);
+    }
+
+    /// Samples that take so long, and how many of them a submission may have.
+    pub(super) fn chunk(
+        &self,
+        kind: usize,
+        speed: &mut Speed,
+        long: Duration,
+        parts: &[Part],
+    ) -> (u64, u64) {
+        for tried in parts.iter().filter_map(|p| p.passes.speed()) {
+            speed.tried(tried, &self.pace);
+            lock(&self.speeds)[kind].tried(tried, &self.pace);
+            lock(&self.trials)[kind] = Some(tried);
+        }
+        let part = long.as_secs_f64() / self.pace.work.as_secs_f64().max(1e-3);
+        let budget = self.pace.frame as f64 * speed.now * part;
+        ((budget as u64).max(1), speed.piece(&self.pace))
+    }
+
     /// Samples for one frame.
     fn budget(&self, wanted: &Wanted, draft: bool) -> u64 {
         let speed = lock(&self.speeds)[wanted.kind()].now;
@@ -557,7 +597,7 @@ impl Drop for OnGpu {
     }
 }
 
-fn caught<T>(work: impl FnOnce() -> Result<T, RenderError>) -> Result<T, RenderError> {
+pub(super) fn caught<T>(work: impl FnOnce() -> Result<T, RenderError>) -> Result<T, RenderError> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or(Err(RenderError::Gpu("it failed unexpectedly".into())))
 }
@@ -943,9 +983,9 @@ impl Wanted {
 pub struct Efforts(Arc<OnceLock<[Option<Effort>; 2]>>);
 
 /// One of the pictures that make the one on the screen.
-struct Part {
+pub(super) struct Part {
     target: RaycastTarget,
-    passes: RaycastPasses,
+    pub passes: RaycastPasses,
 }
 
 /// Samples that the next draft may have while something moves, when it was `before` for the last
@@ -963,8 +1003,18 @@ fn is_enough(handed: u64, row: Option<u64>, budget: u64) -> bool {
 
 impl Part {
     /// Samples that were handed out.
-    fn done(&self) -> u64 {
+    pub fn done(&self) -> u64 {
         self.passes.samples().0
+    }
+
+    pub fn all(&self) -> u64 {
+        self.passes.samples().1
+    }
+
+    /// The one after the last pixel says that there is no more.
+    pub fn is_done(&self) -> bool {
+        let (done, all) = self.passes.progress();
+        done == all
     }
 }
 
@@ -974,6 +1024,8 @@ struct Work {
     quality: Quality,
     /// With that of the series on top, if it has its own.
     parts: Vec<Part>,
+    /// Has the parts while it hands them out.
+    resting: Option<Resting>,
     /// Made because nothing moved, so it is of no use when something does.
     finer: bool,
     began: Instant,
@@ -984,12 +1036,16 @@ struct Work {
 impl Work {
     /// 0 to 1.
     fn progress(&self) -> f64 {
-        let all: u64 = self.parts.iter().map(|p| p.passes.samples().1).sum();
+        if let Some(resting) = &self.resting {
+            return resting.progress();
+        }
+        let all: u64 = self.parts.iter().map(Part::all).sum();
         self.parts.iter().map(Part::done).sum::<u64>() as f64 / all.max(1) as f64
     }
 
     fn targets(self) -> Vec<RaycastTarget> {
-        self.parts.into_iter().map(|p| p.target).collect()
+        let given = self.resting.iter().flat_map(Resting::parts);
+        given.chain(self.parts).map(|p| p.target).collect()
     }
 }
 
@@ -1120,6 +1176,8 @@ pub struct Picture {
     spare: Vec<RaycastTarget>,
     /// What was wanted last, and since when.
     asked: Option<(Wanted, Instant)>,
+    /// The mouse was let go since then, or nothing was there before: nobody waits for more to come.
+    let_go: bool,
     /// Samples that the last draft could have, while something moves.
     moving: Option<u64>,
     waiting: Arc<Mutex<Waiting>>,
@@ -1140,11 +1198,13 @@ impl Picture {
             // It may be a changed copy of another one.
             let efforts = Efforts::default();
             let wanted = Wanted { efforts, ..wanted };
+            self.let_go = self.latest().is_none();
             self.asked = Some((wanted, Instant::now()));
             self.counts.asked += 1;
             self.steps.clear();
             self.error = None;
         }
+        self.let_go |= ctx.input(|i| i.pointer.any_released());
         if self.error.is_some() {
             return;
         }
@@ -1185,7 +1245,11 @@ impl Picture {
         // Until the next piece, or for what is wanted now.
         let done = |s: &Shown| s.is_full() && s.wanted == *wanted;
         if !self.latest().is_some_and(done) {
-            if go_on {
+            let rests = self.work.as_ref().is_some_and(|w| w.resting.is_some());
+            if rests {
+                // For the words that say how far it is.
+                ctx.request_repaint_after_for(TOLD, ViewportId::ROOT);
+            } else if go_on {
                 ctx.request_repaint_of(ViewportId::ROOT);
             } else {
                 // The adapter asks for one before that. This is for a lost device.
@@ -1193,6 +1257,14 @@ impl Picture {
             }
         }
         Ok(())
+    }
+
+    /// For how long nothing has moved.
+    fn quiet(&self) -> Duration {
+        match &self.asked {
+            Some((_, since)) if !self.let_go => since.elapsed(),
+            _ => QUIET,
+        }
     }
 
     /// Which picture is due, if any.
@@ -1215,7 +1287,7 @@ impl Picture {
         if shown.is_full() {
             return None;
         }
-        let quiet = self.asked.as_ref().map_or(QUIET, |a| a.1.elapsed());
+        let quiet = self.quiet();
         if quiet < QUIET {
             ctx.request_repaint_after_for(QUIET - quiet, ViewportId::ROOT);
             return None;
@@ -1231,7 +1303,12 @@ impl Picture {
         Some(*DRAFTS.iter().find(finer).unwrap_or(&FULL))
     }
 
-    fn start(&mut self, gfx: &Gfx, wanted: &Wanted, quality: Quality) -> Result<(), RenderError> {
+    fn start(
+        &mut self,
+        gfx: &Arc<Gfx>,
+        wanted: &Wanted,
+        quality: Quality,
+    ) -> Result<(), RenderError> {
         let size = quality.size(wanted.size);
         let format = gfx.caster.format_of(&wanted.mode)?;
         let fits = |t: &RaycastTarget| t.image().size() == size && t.texture().format() == format;
@@ -1255,7 +1332,18 @@ impl Picture {
             self.counts.drafts += 1;
         }
         let shown = self.latest().is_some_and(|s| s.wanted == *wanted);
+        // One eye after the other has its turn in each frame. Without a graphics card the frames
+        // wait for the work, whoever hands it out.
+        let rests = shown && quality == FULL && !self.paired && gfx.pace.quiet > 1.0;
+        let mut resting = None;
+        if rests {
+            match Resting::start(gfx, wanted.kind(), parts) {
+                Ok(started) => (resting, parts) = (Some(started), Vec::new()),
+                Err(back) => parts = back,
+            }
+        }
         self.work = Some(Work {
+            resting,
             finer: shown || quality == FULL,
             wanted: wanted.clone(),
             quality,
@@ -1271,9 +1359,19 @@ impl Picture {
     /// False when the adapter has enough to do. Then no frame is needed before it has done
     /// some of that: each would only make its queue longer.
     fn advance(&mut self, gfx: &Gfx) -> Result<bool, RenderError> {
+        let quiet = self.quiet();
         let Some(work) = &mut self.work else {
             return Ok(true);
         };
+        if let Some(resting) = &work.resting {
+            let Some(done) = resting.done() else {
+                // It asks for a frame when it is done.
+                return Ok(false);
+            };
+            done.clone()?;
+            self.finish(gfx);
+            return Ok(true);
+        }
         // Only a call learns what is finished. It panics when the driver reports a loss.
         let poll = || gfx.device.poll(wgpu::PollType::Poll);
         if catch_unwind(AssertUnwindSafe(poll)).is_err() {
@@ -1301,10 +1399,7 @@ impl Picture {
             lock(&gfx.trials)[kind] = Some(speed);
         }
         let is_draft = work.quality != FULL;
-        let is_quiet = self
-            .asked
-            .as_ref()
-            .is_some_and(|a| a.1.elapsed() >= QUIET && a.0 == work.wanted);
+        let is_quiet = quiet >= QUIET && self.asked.as_ref().is_some_and(|a| a.0 == work.wanted);
         let mut budget = gfx.budget(&work.wanted, is_draft);
         if is_quiet && !is_draft {
             work.filled = gfx.pace.filled(work.filled, idle, self.counts.took);
@@ -1319,15 +1414,10 @@ impl Picture {
         // thinks is right for the adapter.
         let samples = |parts: &[Part]| parts.iter().map(Part::done).sum::<u64>();
         let before = samples(&work.parts);
-        // The one after the last pixel says that there is no more.
-        let is_done = |part: &Part| {
-            let (done, all) = part.passes.progress();
-            done == all
-        };
         let mut handed = 0;
         let mut whole = false;
         for _ in 0..PIECES {
-            let Some(part) = work.parts.iter_mut().find(|p| !is_done(p)) else {
+            let Some(part) = work.parts.iter_mut().find(|p| !p.is_done()) else {
                 break;
             };
             // As much at once as is left, because every submission costs time of its own.
@@ -1347,7 +1437,7 @@ impl Picture {
                 break;
             }
         }
-        let finished = work.parts.iter().all(is_done);
+        let finished = work.parts.iter().all(Part::is_done);
         lock(&self.waiting).frames += 1;
         self.counts.frames += 1;
         let (waiting, wake) = (Arc::clone(&self.waiting), Arc::clone(&gfx.wake));
@@ -1365,8 +1455,16 @@ impl Picture {
             }
         });
         self.watch.begin(&gfx.device, &self.waiting);
-        if finished && let Some(work) = self.work.take() {
-            lock(&gfx.speeds)[kind].finish(&gfx.pace);
+        if finished {
+            self.finish(gfx);
+        }
+        Ok(true)
+    }
+
+    /// All work of the picture is handed out.
+    fn finish(&mut self, gfx: &Gfx) {
+        if let Some(work) = self.work.take() {
+            lock(&gfx.speeds)[work.wanted.kind()].finish(&gfx.pace);
             if work.quality == FULL {
                 let ms = work.began.elapsed().as_millis();
                 self.full_ms = Some(ms.min(u32::MAX.into()) as u32);
@@ -1390,7 +1488,6 @@ impl Picture {
             });
             self.spare = before.map(Shown::free).unwrap_or_default();
         }
-        Ok(true)
     }
 
     /// What was finished last, whether it is on the screen or waits for the other eye.
@@ -1410,6 +1507,12 @@ impl Picture {
             let before = self.shown.replace(ready);
             self.spare = before.map(Shown::free).unwrap_or_default();
         }
+    }
+
+    /// A thread hands out the full picture.
+    #[cfg(test)]
+    pub fn rests(&self) -> bool {
+        self.work.as_ref().is_some_and(|w| w.resting.is_some())
     }
 
     /// A picture is on its way.

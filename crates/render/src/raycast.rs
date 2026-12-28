@@ -23,7 +23,7 @@ pub use scene::{Camera, CropBox, Projection, Ray, ViewFrom};
 pub use solid::{Bodies, Isosurface, MOST_BODIES, MOST_SURFACES, Paint, Solids};
 pub use transfer::{Preset, Shading, TransferFunction, TransferPoint, VolumeLook};
 
-use crate::blocks::{WORDS, everything};
+use crate::blocks::{WORDS, everything, without_bounds};
 use crate::device::{checked, create_texture, wait};
 use crate::memory::Reservation;
 use crate::reslice::{
@@ -594,6 +594,29 @@ impl RaycastJob<'_> {
         }
     }
 
+    /// What the shader needs to leave out blocks. For a maximum or minimum they are larger ones,
+    /// with a bound in place of a bit; see [`crate::blocks::Bounds`].
+    fn blocks(&self, kind: Kind, params: &Params, table: &[[f32; 4]]) -> (Params, Arc<Vec<u32>>) {
+        let (RayMode::Projection { mode, .. }, Kind::Project | Kind::ProjectBits) =
+            (&self.mode, kind)
+        else {
+            return (*params, self.seen(params, table));
+        };
+        let bounds = self.volume.blocks.bounds(*mode == SlabMode::Min);
+        let words = Arc::clone(&bounds.words);
+        #[cfg(test)]
+        let words = match counting::reads_all() {
+            true => Arc::new(without_bounds()),
+            false => words,
+        };
+        let params = Params {
+            blocks: bounds.grid.map(|n| n as i32),
+            block_shift: bounds.shift,
+            ..*params
+        };
+        (params, words)
+    }
+
     /// Of one sample, compared with one of a reslice.
     fn cost(&self) -> u32 {
         let shaded = matches!(&self.mode, RayMode::Volume(look) if look.shading.is_some());
@@ -760,6 +783,24 @@ impl Kind {
 /// after them.
 fn shader(kind: Kind, bricks: u32, masked: bool) -> String {
     let mut source = String::from(include_str!("raycast.wgsl")) + &brick_source(bricks, 2);
+    source += match bricks {
+        1 => include_str!("raycast_slope.wgsl"),
+        // The voxels around a place can be in another brick. One loop, because Direct3D copies the
+        // sampling of 16 bricks to every place that calls it.
+        _ => {
+            "
+            fn slope_at(v: vec3f) -> vec3f {
+                var slope = vec3f(0.0);
+                for (var i = 0; i < 6; i++) {
+                    let axis = i >> 1u;
+                    let side = f32(i & 1) * 2.0 - 1.0;
+                    let along = vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
+                    slope += side * sample_volume(v + side * along) * along;
+                }
+                return slope;
+            }"
+        }
+    };
     source += &if masked {
         let binding = bricks + 2;
         format!(
@@ -1488,7 +1529,7 @@ impl Raycaster {
             Some(solids) => Some(solids.params(&job.volume.shape)?),
             None => None,
         };
-        let seen = job.seen(params, table);
+        let (params, seen) = &job.blocks(kind, params, table);
         let group = checked(device, "a 3D view", || {
             let uniforms = (params, table, over.as_ref(), &seen[..]);
             let bodies = job.solids.as_ref().map(|s| match s.bodies {
@@ -1879,7 +1920,11 @@ impl Trial {
             let bodies = places.solids.then(body);
             let volumes = (volume, top);
             // As if there was something everywhere.
-            let seen = everything();
+            let (params, _) = job.blocks(kind, &params, &table);
+            let seen = match kind {
+                Kind::Project | Kind::ProjectBits => without_bounds(),
+                Kind::Render | Kind::Pick => everything(),
+            };
             let uniforms = (&params, &table[..], over.as_ref(), &seen[..]);
             let others = (mask.as_ref(), solids.as_ref().zip(bodies.as_ref()));
             let group = group(device, queue, layout, volumes, places, others, uniforms);
@@ -2041,8 +2086,9 @@ fn best_speed<E>(
             break;
         }
         // Should that clock say much too little, the time of all of it still tells before a
-        // submission takes the two seconds that Windows allows.
-        let factor = if took.whole < Duration::from_millis(400) {
+        // submission takes the two seconds that Windows allows. By that clock a portion that was
+        // long enough says as much as a longer one, and somebody waits for the first picture.
+        let factor = if took.whole < Duration::from_millis(400) && !enough {
             4
         } else {
             1

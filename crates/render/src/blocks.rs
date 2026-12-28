@@ -5,7 +5,7 @@
 //! each block. They are in a uniform buffer, as every place for a texture can be taken.
 
 use crate::{ScalarFormat, VolumeShape};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Of the buffer, which every adapter allows.
 pub(crate) const WORDS: usize = 16384;
@@ -29,7 +29,22 @@ pub(crate) struct Blocks {
     high: Vec<f32>,
     /// For the last curve, as a volume is mostly turned with the same one.
     last: Mutex<Option<(Curve, Arc<Vec<u32>>)>>,
+    /// For a maximum and for a minimum, once somebody wants them.
+    bounds: [OnceLock<Bounds>; 2],
 }
+
+/// No sample in a block is larger than its bound. For a minimum all values are negative, so that
+/// nothing is smaller.
+#[derive(Debug)]
+pub(crate) struct Bounds {
+    /// [`BOUNDS`] numbers in ascending order, and then a byte for each block: which of them.
+    pub(crate) words: Arc<Vec<u32>>,
+    pub(crate) grid: [u32; 3],
+    pub(crate) shift: u32,
+}
+
+const BOUNDS: usize = 256;
+const MOST_BOUNDS: u64 = 4 * (WORDS - BOUNDS) as u64;
 
 /// All of a table that decides about the bits: what of it is clear, and where it is.
 #[derive(Debug, PartialEq)]
@@ -59,6 +74,7 @@ impl Blocks {
             low: Vec::new(),
             high: Vec::new(),
             last: Mutex::default(),
+            bounds: Default::default(),
         }
     }
 
@@ -161,6 +177,46 @@ impl Blocks {
         bits
     }
 
+    pub(crate) fn bounds(&self, negative: bool) -> &Bounds {
+        self.bounds[usize::from(negative)].get_or_init(|| {
+            let grid = |shift: u32| self.dims.map(|n| n.div_ceil(1 << shift));
+            let count = |shift| grid(shift).iter().map(|n| u64::from(*n)).product::<u64>();
+            let shift = (self.shift..32).find(|s| count(*s) <= MOST_BOUNDS);
+            let shift = shift.unwrap_or(31);
+            let ([gx, gy, _], [nx, ny, _]) = (grid(shift), self.grid);
+            let mut bounds = vec![f32::NEG_INFINITY; count(shift) as usize];
+            for (i, [low, high]) in (0..).zip(&self.ranges) {
+                let at = [i % nx, i / nx % ny, i / (nx * ny)].map(|n| n >> (shift - self.shift));
+                let bound = &mut bounds[(at[0] + gx * (at[1] + gy * at[2])) as usize];
+                // Whatever is rounded in a value mixed from eight. No number says nothing.
+                let error = low.abs().max(high.abs()) * 2e-6;
+                *bound = bound.max(match (low <= high, negative) {
+                    (false, _) => f32::MAX,
+                    (true, false) => high + error,
+                    (true, true) => error - low,
+                });
+            }
+            let mut sorted = bounds.clone();
+            sorted.sort_by(f32::total_cmp);
+            let last = BOUNDS - 1;
+            let steps = (0..BOUNDS).map(|i| sorted[(i * (sorted.len() - 1)).div_ceil(last)]);
+            let steps: Vec<f32> = steps.map(|v| v.min(f32::MAX)).collect();
+            let mut words = vec![0; WORDS];
+            for (word, step) in words.iter_mut().zip(&steps) {
+                *word = step.to_bits();
+            }
+            for (i, bound) in bounds.iter().enumerate() {
+                let place = steps.partition_point(|s| s < bound).min(last);
+                words[BOUNDS + i / 4] |= (place as u32) << (i % 4 * 8);
+            }
+            Bounds {
+                words: Arc::new(words),
+                grid: grid(shift),
+                shift,
+            }
+        })
+    }
+
     fn bits(&self, curve: &Curve) -> Vec<u32> {
         let Curve {
             before,
@@ -206,6 +262,13 @@ pub(crate) fn is_set(bits: &[u32], block: usize) -> bool {
 /// For a picture that leaves out nothing.
 pub(crate) fn everything() -> Vec<u32> {
     vec![u32::MAX; WORDS]
+}
+
+/// The same for a projection.
+pub(crate) fn without_bounds() -> Vec<u32> {
+    let mut words = everything();
+    words[..BOUNDS].fill(f32::MAX.to_bits());
+    words
 }
 
 #[cfg(test)]
@@ -263,6 +326,35 @@ mod tests {
             let all = voxels.iter().copied();
             let low = all.clone().fold(f32::INFINITY, f32::min);
             assert_eq!(blocks.range(), [low, all.fold(f32::NEG_INFINITY, f32::max)]);
+        }
+    }
+
+    /// Also where blocks are joined because there are too many.
+    #[test]
+    fn no_value_is_beyond_the_bound_of_its_block() {
+        for dims in [[1, 1, 1], [21, 16, 3], [40, 70, 65], [1, 2056, 2056]] {
+            let [nx, ny, nz] = dims.map(|n| n as usize);
+            let voxels = values(nx * ny * nz);
+            let mut blocks = Blocks::new(&shape(dims));
+            blocks.add(0, &voxels);
+            for negative in [false, true] {
+                let bounds = blocks.bounds(negative);
+                let [gx, gy, gz] = bounds.grid;
+                assert!(u64::from(gx * gy * gz) <= MOST_BOUNDS);
+                assert_eq!(bounds.words.len(), WORDS);
+                let steps: Vec<f32> = bounds.words[..BOUNDS]
+                    .iter()
+                    .map(|w| f32::from_bits(*w))
+                    .collect();
+                assert!(steps.is_sorted());
+                let sign = if negative { -1.0 } else { 1.0 };
+                for (i, v) in voxels.iter().enumerate() {
+                    let at = [i % nx, i / nx % ny, i / (nx * ny)].map(|n| n >> bounds.shift);
+                    let n = at[0] + gx as usize * (at[1] + gy as usize * at[2]);
+                    let place = bounds.words[BOUNDS + n / 4] >> (n % 4 * 8) & 255;
+                    assert!(sign * v <= steps[place as usize], "{dims:?} {i}");
+                }
+            }
         }
     }
 

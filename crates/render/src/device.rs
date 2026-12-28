@@ -83,7 +83,7 @@ pub(crate) fn deferred<T>(device: &wgpu::Device, calls: impl FnOnce() -> T) -> T
 const PIECE: Duration = Duration::from_millis(1);
 
 /// Waits for a submission, or for everything submitted.
-pub(crate) fn wait(
+pub fn wait(
     device: &wgpu::Device,
     submission_index: Option<wgpu::SubmissionIndex>,
 ) -> Result<(), RenderError> {

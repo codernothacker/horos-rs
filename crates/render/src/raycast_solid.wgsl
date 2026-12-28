@@ -91,16 +91,16 @@ fn among_bodies(ray: Ray) -> vec2i {
 // As `shade`, also for a body, whose light is that of all surfaces.
 fn shade_solid(color: vec3f, v: vec3f, direction: vec3f, what: i32) -> vec3f {
     var slope = vec3f(0.0);
-    let b = to_body(v);
-    for (var i = 0; i < 6; i++) {
-        let axis = i >> 1u;
-        let side = f32(i & 1) * 2.0 - 1.0;
-        let offset = side * vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
-        if what < SURFACE {
+    if what < SURFACE {
+        let b = to_body(v);
+        for (var i = 0; i < 6; i++) {
+            let axis = i >> 1u;
+            let side = f32(i & 1) * 2.0 - 1.0;
+            let offset = side * vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
             slope += side * bodies_at(b + offset)[what] * solids.inverse[axis].xyz;
-        } else {
-            slope += side * sample_volume(v + offset) * params.inverse[axis].xyz;
         }
+    } else {
+        slope = per_mm(slope_at(v));
     }
     let size = length(slope);
     var light = solids.light;

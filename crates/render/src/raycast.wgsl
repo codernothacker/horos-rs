@@ -1,5 +1,5 @@
-// raycast.rs adds the textures of the volume, `seen`, `interpolate`, `hidden` and `fs_main`, which
-// calls one of `project`, `render` and `pick`.
+// raycast.rs adds the textures of the volume, `seen`, `interpolate`, `slope_at`, `hidden` and
+// `fs_main`, which calls one of `project`, `render` and `pick`.
 
 struct Params {
     // Voxel coordinates of a pixel's ray at 0 mm: origin + column * origin_col + row * origin_row.
@@ -54,6 +54,7 @@ const TABLE_LAST: i32 = 1023;
 // The opacity of 1 mm of a veil, and how many samples of it have one light in a draft.
 const FAINT: f32 = 0.02;
 const FAINT_STEP: i32 = 8;
+const LARGEST: f32 = 3.4e38;
 
 @group(0) @binding(0) var<uniform> params: Params;
 // Colour, and the opacity of 1 mm.
@@ -164,17 +165,23 @@ fn after_block(ray: Ray, j: i32, block: vec3i) -> i32 {
     // To where the ray leaves the block, less a hundredth of a voxel, whatever is rounded. A
     // block at the end of the volume has no wall there.
     let side = f32(1u << params.block_shift);
-    var leaves = 1e9;
-    for (var i = 0; i < 3; i++) {
-        let speed = ray.move_by[i];
-        if speed > 1e-7 && block[i] + 1 < params.blocks[i] {
-            leaves = min(leaves, (f32(block[i] + 1) * side - 0.01 - ray.start[i]) / speed);
-        } else if speed < -1e-7 && block[i] > 0 {
-            leaves = min(leaves, (f32(block[i]) * side + 0.01 - ray.start[i]) / speed);
-        }
-    }
+    let ahead = ray.move_by > vec3f(0.0);
+    let more = select(block > vec3i(0), block + 1 < params.blocks, ahead);
+    let has_wall = more & (abs(ray.move_by) > vec3f(1e-7));
+    let wall = select(vec3f(block) * side + 0.01, vec3f(block + 1) * side - 0.01, ahead);
+    let speed = select(vec3f(1.0), ray.move_by, has_wall);
+    let walls = select(vec3f(1e9), (wall - ray.start) / speed, has_wall);
+    let leaves = min(walls.x, min(walls.y, walls.z));
     let samples = ceil((leaves - ray.enter) / ray.gap - 0.5);
     return max(j + 1, i32(min(samples, f32(ray.count))));
+}
+
+// For a maximum or minimum `seen` has 256 numbers, and then for each block the place of one: no
+// sample in it is larger, or for a minimum none of the negative values.
+fn bound_of(block: vec3i) -> f32 {
+    let n = u32(block.x + params.blocks.x * (block.y + params.blocks.y * block.z));
+    let place = (seen[64u + (n >> 4u)][(n >> 2u) & 3u] >> (8u * (n & 3u))) & 255u;
+    return bitcast<f32>(seen[place >> 2u][place & 3u]);
 }
 
 fn classify(x: f32) -> vec4f {
@@ -191,19 +198,15 @@ fn over(opacity: f32, gap: f32) -> f32 {
     return 1.0 - exp(gap * log(1.0 - opacity));
 }
 
+fn per_mm(slope: vec3f) -> vec3f {
+    let rows = params.inverse;
+    return slope.x * rows[0].xyz + slope.y * rows[1].xyz + slope.z * rows[2].xyz;
+}
+
 // A light at the viewer, on both sides of a surface: how much the surface faces it, and how much
 // of a surface there is.
 fn light_at(v: vec3f, direction: vec3f) -> vec2f {
-    var slope = vec3f(0.0);
-    // Differences over two voxels. One loop, because Direct3D copies the sampling of 16
-    // bricks to every place that calls it.
-    for (var i = 0; i < 6; i++) {
-        let axis = i >> 1u;
-        let side = f32(i & 1) * 2.0 - 1.0;
-        let offset = side * vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
-        let row = params.inverse[axis].xyz;
-        slope += side * sample_volume(v + offset) * row;
-    }
+    let slope = per_mm(slope_at(v));
     let size = length(slope);
     if size == 0.0 {
         return vec2f(0.0);
@@ -223,34 +226,59 @@ fn shade(color: vec3f, v: vec3f, direction: vec3f) -> vec3f {
     return lit_by(color, light_at(v, direction));
 }
 
+// The largest value of a ray, or its mean, or for a minimum the largest of the negative values:
+// that is the same with fewer signs. The block that can have the largest goes first. After it
+// most of the others can have nothing larger and are left out.
 fn project(p: vec2f) -> vec4f {
     let ray = ray_of(p);
-    var acc = 0.0;
+    let is_mean = params.mode == MEAN;
+    let sign = select(1.0, -1.0, params.mode == MIN);
+    var first = vec2i(0);
+    if !is_mean {
+        var highest = -LARGEST;
+        var at = 0;
+        while at < ray.count {
+            let block = block_of(ray.start + distance_of(ray, at) * ray.move_by);
+            let after = after_block(ray, at, block);
+            let bound = bound_of(block);
+            if bound > highest {
+                highest = bound;
+                first = vec2i(at, after);
+            }
+            at = after;
+        }
+    }
+    var acc = select(-LARGEST, 0.0, is_mean);
     var count = 0.0;
-    for (var j = 0; j < ray.count; j++) {
+    // The samples of that block, and then all from the beginning. One loop, because Direct3D
+    // copies the sampling of 16 bricks to every place that calls it, and with `continue` as in
+    // `render`.
+    let ahead = first.y - first.x;
+    var known = ahead;
+    for (var i = 0; i < ahead + ray.count; i++) {
+        let j = select(i - ahead, first.x + i, i < ahead);
         let v = ray.start + distance_of(ray, j) * ray.move_by;
+        var next = i;
+        if i >= known {
+            let block = block_of(v);
+            known = ahead + after_block(ray, j, block);
+            next = select(known, i, is_mean || bound_of(block) > acc);
+        }
+        if next > i {
+            i = next - 1;
+            continue;
+        }
         if hidden(v) {
             continue;
         }
-        let x = sample_volume(v);
-        if count == 0.0 {
-            acc = x;
-        } else if params.mode == MEAN {
-            acc += x;
-        } else if params.mode == MAX {
-            acc = max(acc, x);
-        } else {
-            acc = min(acc, x);
-        }
+        let x = sign * sample_volume(v);
+        acc = select(max(acc, x), acc + x, is_mean);
         count += 1.0;
     }
     if count == 0.0 {
         return vec4f(params.outside, 0.0, 0.0, 1.0);
     }
-    if params.mode == MEAN {
-        acc /= count;
-    }
-    return vec4f(acc, 0.0, 0.0, 1.0);
+    return vec4f(select(sign * acc, acc / count, is_mean), 0.0, 0.0, 1.0);
 }
 
 fn render(p: vec2f) -> vec4f {
