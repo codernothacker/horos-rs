@@ -586,3 +586,19 @@ fn a_tiff_file_with_too_many_rows_is_an_error() {
         "{source:?}"
     );
 }
+
+/// Found by the fuzz target `pictures`: the height of the second page is said to have 2^26 bytes,
+/// for which the library took 2 GB of memory.
+#[test]
+fn a_tiff_file_with_a_long_field_is_an_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.tif");
+    let found = include_bytes!("../../../fuzz/findings/08-pictures-tiff-long-value");
+    std::fs::write(&path, found).unwrap();
+    let source = Source::open(&path);
+    // It is refused before the memory is taken: after that the end of the file is the reason.
+    let Err(Error::Page(2, why)) = &source else {
+        panic!("{source:?}");
+    };
+    assert!(matches!(**why, Error::TooLarge(_)), "{why:?}");
+}

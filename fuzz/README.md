@@ -69,6 +69,7 @@ what is found with `SEED_CORPUS` stays in `target/`.
 | 5 | A damaged `library.sqlite-wal` is taken for an empty one, so the library opens without its studies and says nothing. The main file stays nearly empty, as `db` is closed before `reader`, which may only read. By hand | repaired in `crates/library`: a damaged log is noticed |
 | 6 | A sequence header of MPEG-2 that is too short ends in an index out of range. The program catches it on the thread of the film and says that the decoder failed, but the reason is wrong | repaired in `crates/video/src/units.rs`: refused as damaged |
 | 7 | A TIFF file of 207 bytes with 4 294 967 278 rows and three planes: the library `tiff` 0.11.3 counts the strips in 32 bits and panics, or without overflow checks has a wrong number | caught by `guarded` in `crates/formats`, and a wrong number ends at the limit for the size: the file is refused as damaged or too large. In `KNOWN` until there is a newer library |
+| 8 | A TIFF file of 236 bytes whose second page has a field of 67 108 864 bytes: the library `tiff` makes 2 GB of them, as it uses the limit for pictures for the fields | repaired in `crates/formats/src/tiffs.rs`: fields have a limit of their own, 64 MB in memory |
 
 When one is repaired: remove it from `KNOWN`, and say so here.
 

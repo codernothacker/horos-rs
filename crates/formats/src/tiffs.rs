@@ -31,12 +31,21 @@ fn failed(e: TiffError) -> Error {
 
 fn open(path: &Path) -> Result<Tiff> {
     let decoder = Decoder::new(BufReader::new(File::open(path)?)).map_err(failed)?;
-    // The size of a page is compared with MAX_VALUES before it is read. A value may have 8 bytes.
+    Ok(decoder.with_limits(limits(FIELD)))
+}
+
+/// Bytes in memory for what a field says. Places of the smallest tiles, 16 x 16 pixels, of the
+/// largest picture need half of it.
+const FIELD: usize = 64 << 20;
+
+/// The library takes the limit for pictures for the fields, too, whatever `ifd_value_size` says,
+/// and makes 32 bytes of each byte. So a file of some bytes could ask for 2 GB.
+fn limits(decoded: usize) -> Limits {
     let mut limits = Limits::default();
-    limits.decoding_buffer_size = MAX_VALUES as usize * 8;
+    limits.decoding_buffer_size = decoded;
     limits.intermediate_buffer_size = MAX_VALUES as usize;
-    limits.ifd_value_size = 64 << 20;
-    Ok(decoder.with_limits(limits))
+    limits.ifd_value_size = FIELD;
+    limits
 }
 
 fn way(tiff: &mut Tiff) -> Result<Orientation> {
@@ -168,7 +177,10 @@ pub fn read(path: &Path, index: usize) -> Result<Picture> {
     let multiplied = extra.is_some_and(|e| e.first() == Some(&1));
     let jpeg = compression == Some(CompressionMethod::ModernJPEG.to_u16().into());
     let mut data = DecodingResult::U8(Vec::new());
+    // The size of the page was compared with MAX_VALUES. A value may have 8 bytes.
+    let mut tiff = tiff.with_limits(limits(MAX_VALUES as usize * 8));
     let layout = tiff.read_image_to_buffer(&mut data).map_err(failed)?;
+    let mut tiff = tiff.with_limits(limits(FIELD));
     if data.as_buffer(0).as_bytes().len() < layout.complete_len {
         return Err(Error::TooLarge("the picture"));
     }
