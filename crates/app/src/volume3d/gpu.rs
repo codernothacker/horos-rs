@@ -1264,7 +1264,8 @@ impl Picture {
                     |q| wanted.cost(q),
                     limited(budget),
                     before,
-                    (&self.trial, Instant::now()),
+                    &self.trial,
+                    (self.frames > 1).then(Instant::now),
                 );
                 return Some(found.unwrap_or(DRAFTS[DRAFTS.len() - 1]));
             }
@@ -1315,12 +1316,15 @@ impl Picture {
         quality != FULL && first && timed().is_some_and(|b| cost as f64 <= moving::TRY * b as f64)
     }
 
-    /// Whether such a draft can begin. It would wait behind the work that the adapter has, and
-    /// show what was wanted before that. False also has a frame come when it can.
+    /// Whether such a draft can begin. With one of its images in the queue an adapter that has
+    /// little time for each never waits for the window: without, some in sixty are lost. Those of
+    /// a flight have time to spare, and begin when it is free. False also has a frame come when it
+    /// can.
     fn is_time(&mut self, gfx: &Gfx, ctx: &egui::Context) -> Result<bool, RenderError> {
         self.poll(gfx)?;
         let mut waiting = lock(&self.waiting);
-        if waiting.frames > 0 {
+        let most = if self.frames > 1 { 1 } else { WAITING };
+        if waiting.frames >= most {
             waiting.wanted = true;
             self.counts.held += 1;
             ctx.request_repaint_after_for(LOST, ViewportId::ROOT);

@@ -107,12 +107,14 @@ impl Trial {
 }
 
 /// The best draft for a budget, after the one `before` if it was seen just now. Or the next finer
-/// one than that, when it may be tried.
+/// one than that, when it may be tried `now`. A trial that fails makes some pictures late, so there
+/// are none while a hand waits for each of them.
 pub fn choose(
     cost: impl Fn(Quality) -> u64,
     budget: u64,
     before: Option<Quality>,
-    (trial, now): (&Trial, Instant),
+    trial: &Trial,
+    now: Option<Instant>,
 ) -> Option<Quality> {
     let within = |i: &usize, part: f64| cost(DRAFTS[*i]) as f64 <= budget as f64 * part;
     let best = DRAFTS.iter().position(|q| cost(*q) <= budget);
@@ -124,7 +126,7 @@ pub fn choose(
     let finer = || {
         kept?
             .checked_sub(1)
-            .filter(|i| trial.is_due(now) && within(i, TRY))
+            .filter(|i| now.is_some_and(|now| trial.is_due(now)) && within(i, TRY))
     };
     let kept = finer().or(kept);
     let found = match (best, kept) {
@@ -146,7 +148,7 @@ mod tests {
     }
 
     /// Eighty drafts, one after the other, that take the time that is said for their samples: their
-    /// pixels.
+    /// pixels. Finer ones are tried when there is more time than for sixty in a second.
     fn drafts(
         seen: &mut Seen,
         full: f64,
@@ -158,7 +160,13 @@ mod tests {
         let one = |i| {
             let now = start + EVERY * i as u32;
             let budget = seen.budget(time).unwrap_or(1);
-            let quality = choose(cost(full), budget, before, (&trial, now));
+            let quality = choose(
+                cost(full),
+                budget,
+                before,
+                &trial,
+                (time > TIME).then_some(now),
+            );
             let quality = quality.unwrap_or(DRAFTS[DRAFTS.len() - 1]);
             let samples = cost(full)(quality);
             trial.follow(quality, before, samples > budget, now);
@@ -178,7 +186,7 @@ mod tests {
     fn a_draft_is_as_fine_as_the_adapter_allows() {
         // A CT of the abdomen with a small and a good graphics card.
         let end = |speed| turn(&mut Seen::default(), 9e9, |_| speed)[79];
-        assert_eq!([1e8, 5e9, 30e9].map(end), [8, 6, 3]);
+        assert_eq!([1e8, 5e9, 30e9].map(end), [8, 7, 3]);
         // One that becomes ten times slower gives coarser drafts after two of them.
         let mut seen = Seen::default();
         let pixels = turn(&mut seen, 9e9, |i| if i < 20 { 14e9 } else { 1.4e9 });
@@ -195,18 +203,25 @@ mod tests {
     }
 
     /// Numbers of a small card: at full clock it does 5.4 thousand million samples in a second,
-    /// but with less work it is only as fast as it has to be. With step 8 a projection took as
-    /// long as with 4.
+    /// but with less work it is only as fast as it has to be. A projection took as long with step
+    /// 8 as with 4.
     #[test]
     fn a_clock_that_follows_the_work_does_not_keep_drafts_coarse() {
-        for (full, time, least, wanted) in [
-            (8.6e9, TIME, 0.013, 6),
-            (8.6e9, 2 * TIME, 0.022, 4),
-            (2.17e9, TIME, 0.013, 4),
-        ] {
+        for (full, least, wanted) in [(8.6e9, 0.022, 4), (2.17e9, 0.022, 3)] {
             let took = |_, samples: f64| (samples / 5.4e9).max(least);
-            let pixels = drafts(&mut Seen::default(), full, time, took);
+            let pixels = drafts(&mut Seen::default(), full, 2 * TIME, took);
             assert!(pixels[60..].iter().all(|p| *p <= wanted), "{pixels:?}");
+        }
+    }
+
+    /// The same card while a hand turns the volume. No picture is late for a finer one that is
+    /// tried.
+    #[test]
+    fn nothing_is_tried_while_a_hand_waits() {
+        for full in [8.6e9, 2.17e9] {
+            let took = |_, samples: f64| (samples / 5.4e9).max(0.013);
+            let pixels = drafts(&mut Seen::default(), full, TIME, took);
+            assert!(pixels.windows(2).all(|p| p[0] == p[1]), "{pixels:?}");
         }
     }
 
@@ -214,10 +229,11 @@ mod tests {
     /// tried a few times, and else nothing changes.
     #[test]
     fn the_size_does_not_go_back_and_forth() {
-        for i in 0..60 {
+        for (i, time) in (0..60).flat_map(|i| [(i, TIME), (i, 2 * TIME)]) {
             let speed = 2e9 * 1.05f64.powi(i);
             let noise = |i: usize| [1.0, 1.08, 0.93, 1.03, 0.95][i % 5];
-            let pixels = turn(&mut Seen::default(), 9e9, |i| speed * noise(i));
+            let took = |i, samples: f64| samples / speed / noise(i);
+            let pixels = drafts(&mut Seen::default(), 9e9, time, took);
             let changes = pixels[5..].windows(2).filter(|p| p[0] != p[1]).count();
             assert!(changes <= 4, "{pixels:?}");
         }
