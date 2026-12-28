@@ -61,6 +61,15 @@ impl Default for Shares {
     }
 }
 
+impl Shares {
+    /// For values of a file, which can be anything.
+    pub fn limit(&mut self) {
+        for share in [&mut self.three, &mut self.large] {
+            *share = share.clamp(0.0, 1.0);
+        }
+    }
+}
+
 /// Of the planes, in points.
 const NARROWEST: f32 = 150.0;
 /// What the picture keeps, in points, and as a part of the room for both.
