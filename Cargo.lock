@@ -4508,6 +4508,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-cmp8"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "viewer-engine",
+ "viewer-flight",
+ "viewer-library",
+ "viewer-roi",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-control"
 version = "0.0.1"
 dependencies = [
