@@ -1369,3 +1369,30 @@ fn the_library_of_another_viewer() {
     assert_eq!(library.study(study).unwrap().unwrap().image_count, 12);
     drop(server);
 }
+
+/// M is chosen and does not answer; then G is chosen, compared and confirmed; then M answers.
+#[test]
+fn sec9_late_answer_replaces_the_confirmed_pin() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    // Both accept connections and stay silent, so nothing but this test answers.
+    let (m, g) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+    let (m, g) = (m.local_addr().unwrap().to_string(), g.local_addr().unwrap().to_string());
+    with_desk(&mut p, |d, _| {
+        use super::shared::Step;
+        d.shared.choose("Ward 3", &m, &d.common);
+        d.shared.choose("Ward 3", &g, &d.common);
+        // Both questions had the number 1.
+        d.shared.receive(Step::Certificate(1, Ok([7; 32])), &d.common);
+        let form = d.shared.form.as_mut().unwrap();
+        (form.user, form.password) = ("friend".into(), "made up".into());
+        assert_eq!(form.check.agreed(), None);
+        form.check.same = true;
+        assert_eq!(form.check.agreed(), Some([7; 32]), "the confirmed one");
+        d.shared.receive(Step::Certificate(1, Ok([8; 32])), &d.common);
+        let config = d.shared.form.as_ref().unwrap().read().unwrap();
+        let web = config.web.unwrap();
+        println!("SEC9 address {} pin {:?}", web.address == format!("https://{g}/dicom-web"), web.certificate.map(|c| c[0]));
+        assert_eq!(web.certificate, Some([7; 32]), "another one than was confirmed");
+    });
+}

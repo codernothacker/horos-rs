@@ -585,3 +585,41 @@ fn nodes_of_the_version_before() {
         assert_eq!(config.retrieve, RetrieveMethod::Move);
     }
 }
+
+#[test]
+fn sec9_redirect_to_another_server() {
+    let side = Side::new();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    let other = web(move |target, lines| {
+        seen.lock().unwrap().push(format!("{target} auth={}", lines.contains("Authorization")));
+        json("[]")
+    });
+    let to = other.replace("/rs", "/admin?do=reboot");
+    let address = web(move |_, _| (format!("302 Found\r\nLocation: {to}"), Vec::new()));
+    let node = add(&side, &address, |c| {
+        let web = c.web.as_mut().unwrap();
+        web.user = "a".into();
+        web.password = Secret::new("b").unwrap();
+    });
+    let job = side.service.query(&[node], &StudySearch::default()).unwrap();
+    let _: Vec<_> = job.events.iter().collect();
+    println!("SEC9 other server got {:?}", asked.lock().unwrap());
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn sec9_memory() {
+    let kind = std::env::var("SEC9_KIND").unwrap_or_default();
+    let one = match kind.as_str() { "null" => "0,", "seq" => "[],", _ => "{}," };
+    let mut body = String::from("[");
+    while body.len() < (16 << 20) - 16 { body.push_str(one); }
+    body.pop(); body.push(']');
+    let side = Side::new();
+    let address = web(move |_, _| json(&body));
+    let node = add(&side, &address, |_| ());
+    let t = std::time::Instant::now();
+    let job = side.service.query(&[node], &StudySearch::default()).unwrap();
+    let n = job.events.iter().count();
+    println!("SEC9 memory {kind}: {n} events {:?}", t.elapsed());
+}
